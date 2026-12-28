@@ -1,0 +1,157 @@
+"""Offline checks for the release archive and the native app's identity."""
+import hashlib
+import io
+import json
+import stat
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]), *sys.path]):
+    import native
+
+
+class NativeTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    @patch.object(native, "run")
+    @patch("sys.stdout", new=io.StringIO())
+    def test_fetch_verifies_download_and_rechecks_cached_bytes(self, run):
+        # The differing byte is beyond the first digest block.
+        data = b"a" * (1024 * 1024) + b"b"
+        wrong = data[:-1] + b"c"
+        expected = hashlib.sha256(data).hexdigest()
+        args = (self.root, "https://example.invalid", "runtime.zip", expected)
+        target = self.root / "runtime.zip"
+
+        def download(*command, **kwargs):
+            Path(command[command.index("-o") + 1]).write_bytes(content)
+
+        run.side_effect = download
+        content = wrong
+        with self.assertRaisesRegex(ValueError, "digest"):
+            native.fetch(*args)
+        self.assertEqual(list(self.root.iterdir()), [])
+        content = data
+        self.assertEqual(native.fetch(*args), target)
+        self.assertEqual(target.read_bytes(), data)
+        run.reset_mock()
+        self.assertEqual(native.fetch(*args), target)
+        target.write_bytes(wrong)
+        with self.assertRaises(ValueError):
+            native.fetch(*args)
+        target.unlink()
+        linked = self.root / "linked.zip"
+        linked.write_bytes(data)
+        target.symlink_to(linked)
+        with self.assertRaises(ValueError):
+            native.fetch(*args)
+        run.assert_not_called()
+
+    def archive(self, *members):
+        archive = self.root / "payload.tar.gz"
+        with tarfile.open(archive, "w:gz") as package:
+            for name, kind, mode in members:
+                entry = tarfile.TarInfo(name)
+                entry.type = kind
+                entry.mode = mode
+                if entry.issym() or entry.islnk():
+                    entry.linkname = "../outside"
+                data = b"payload" if entry.isreg() else b""
+                entry.size = len(data)
+                package.addfile(entry, io.BytesIO(data))
+        return archive, hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    def test_unpack_checks_digest_and_rejects_linked_archive_before_writing(self):
+        archive, expected = self.archive(("app.asar", tarfile.REGTYPE, 0o644))
+        target = self.root / "assets"
+        with self.assertRaisesRegex(ValueError, "digest"):
+            native.unpack(archive, target, "0" * 64)
+        self.assertFalse(target.exists())
+        linked = self.root / "linked.tar.gz"
+        linked.symlink_to(archive)
+        with self.assertRaises(ValueError):
+            native.unpack(linked, target, expected)
+        self.assertFalse(target.exists())
+
+    def test_unpack_restricts_file_permissions_and_preserves_executability(self):
+        archive, expected = self.archive(
+            ("./bin", tarfile.DIRTYPE, 0o777),
+            ("./bin/cli", tarfile.REGTYPE, 0o6755),
+            ("./app.asar", tarfile.REGTYPE, 0o666),
+        )
+        target = self.root / "assets"
+        native.unpack(archive, target, expected)
+        for name, mode in [("bin/cli", 0o700), ("app.asar", 0o600)]:
+            self.assertEqual((target / name).read_bytes(), b"payload")
+            self.assertEqual(stat.S_IMODE((target / name).stat().st_mode), mode)
+
+    def test_unpack_rejects_traversal_links_and_special_files(self):
+        outside = self.root / "outside"
+        members = [
+            (str(outside), tarfile.REGTYPE),
+            ("../outside", tarfile.REGTYPE),
+            ("nested/../../outside", tarfile.DIRTYPE),
+            ("link", tarfile.SYMTYPE),
+            ("link", tarfile.LNKTYPE),
+            ("pipe", tarfile.FIFOTYPE),
+            ("device", tarfile.CHRTYPE),
+            ("device", tarfile.BLKTYPE),
+        ]
+        for index, (name, kind) in enumerate(members):
+            with self.subTest(name=name, kind=kind):
+                archive, expected = self.archive((name, kind, 0o700))
+                target = self.root / str(index)
+                with self.assertRaisesRegex(ValueError, "Unsafe payload member"):
+                    native.unpack(archive, target, expected)
+                self.assertFalse(outside.exists())
+                if target.exists():
+                    self.assertEqual(list(target.iterdir()), [])
+
+    def test_unpack_cannot_overwrite_an_earlier_member(self):
+        archive, expected = self.archive(
+            ("app.asar", tarfile.REGTYPE, 0o600),
+            ("./app.asar", tarfile.REGTYPE, 0o700),
+        )
+        with self.assertRaises((FileExistsError, ValueError)):
+            native.unpack(archive, self.root / "assets", expected)
+
+    def test_metadata_requires_the_requested_app_and_matching_cli(self):
+        revision = "1" * 40
+        app = dict(name=native.PRODUCT, appId=native.APP_ID, repository=native.REPOSITORY,
+                   revision=revision, source=native.SOURCE, electron=native.ELECTRON,
+                   version="2.3.4", roomSha256="a" * 64)
+        cli = dict(commit=native.SOURCE, version=app["version"])
+        manifest = self.root / "build-point.json"
+        package = self.root / "app.asar.unpacked/out/package.json"
+        package.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps(app))
+        package.write_text(json.dumps(cli))
+        self.assertEqual(native.validate_metadata(self.root, revision), app)
+        for key, value in [
+            ("name", "Another app"), ("appId", "example.other"),
+            ("repository", "example/other"), ("revision", "2" * 40),
+            ("source", "3" * 40), ("electron", "0.0.0"),
+            ("roomSha256", "a" * 63), ("roomSha256", "z" * 64),
+        ]:
+            with self.subTest(app_field=key, value=value):
+                manifest.write_text(json.dumps({**app, key: value}))
+                with self.assertRaises(ValueError):
+                    native.validate_metadata(self.root, revision)
+        manifest.write_text(json.dumps(app))
+        for key, value in [("commit", "4" * 40), ("version", "2.3.5")]:
+            with self.subTest(cli_field=key):
+                package.write_text(json.dumps({**cli, key: value}))
+                with self.assertRaisesRegex(ValueError, "Mismatched CLI"):
+                    native.validate_metadata(self.root, revision)
+        # Agreement between the files cannot make an invalid release version valid.
+        for path, data in [(manifest, app), (package, cli)]:
+            path.write_text(json.dumps({**data, "version": "2.3.4-dev"}))
+        with self.assertRaisesRegex(ValueError, "Bad version"):
+            native.validate_metadata(self.root, revision)

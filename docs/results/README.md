@@ -4,7 +4,7 @@ On 28 December 2026, the [desktop adapter](https://github.com/kapilnchauhan77/bu
 
 **Reuse accounted for most of the improvement on repeated pages.** On Linux, decoding an overlapping mixed page was 4.82× faster with Blood and reuse than with plain TypeScript. Giving TypeScript the same cache narrowed that to 1.08×. Replaying the whole page narrowed the matched comparison to 1.02×. No full replay reached 2×.
 
-Keep both choices opt-in. Reuse retains private room content in memory, and readers moving through fresh pages see little benefit from it. On the Mac, Blood with reuse was slower than TypeScript with reuse on overlapping mixed pages. The Mac also showed high timing variability, including a 29.06 ms p95 for mixed page replays in the original app path. Rerun on your hardware before making a default decision.
+That development build kept both choices opt-in. The packaged 0.2 desktop uses Blood with fallback and leaves reuse off. Reuse retains private room content in memory, and readers moving through fresh pages see little benefit from it. On the Mac, Blood with reuse was slower than TypeScript with reuse on overlapping mixed pages. The Mac also showed high timing variability, including a 29.06 ms p95 for mixed page replays in the original app path. Rerun on your hardware before making a default decision.
 
 ## Relative speed on the first run
 

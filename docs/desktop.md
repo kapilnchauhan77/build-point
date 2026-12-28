@@ -1,4 +1,6 @@
-# Try the desktop port
+# Build the development desktop
+
+For the installed application, follow [Install Build Point](install.md). Development and packaged copies have different profiles and defaults. Quit one before using the other on the same port.
 
 Build Point uses the shared-session desktop from [the pinned source](https://github.com/kapilnchauhan77/orca/tree/374d6ec20f99d31fa998c1b15df45f8460bf9ad4). The overlay embeds your local WebAssembly build in the host’s room database module. Both the direct SQLite store and the worker-backed room reader call the same decoder. Guests can use an ordinary browser.
 
@@ -39,7 +41,7 @@ Use only one mode at a time. Quit the app between launches. The inline environme
 | `BUILD_POINT_BLOOD=1 pnpm dev` | Blood validation and guest restoration plan, with TypeScript fallback |
 | `BUILD_POINT_BLOOD=1 BUILD_POINT_REUSE=1 pnpm dev` | Same path with reuse for unchanged records |
 
-**Reuse retains message text in memory.** Each decoder keeps up to 128 entries, each containing a sequence and the exact stored record of at most 32,768 JavaScript code units. On the second identical read the entry can also keep a private decoded template. Later reads copy that template so changing one result cannot change another. Closing a room does not clear those entries. An entry can remain until replacement or process exit. Leave reuse off for sensitive rooms. Each read creates fresh message objects and fetches worker links separately. Access checks and attachment filtering remain in the host.
+**Reuse retains message text in memory.** Each decoder keeps up to 128 entries, each containing a sequence and the exact stored record of at most 32,768 JavaScript code units. On the second identical read the entry can also keep a private decoded template. Later reads copy that template so changing one result cannot change another. Closing a room does not clear those entries. The decoder clears all entries 60 seconds after the first eligible record is retained, or earlier on explicit clearing, replacement or process exit. Repeated reads do not extend the deadline. Leave reuse off for sensitive rooms. Each read creates fresh message objects and fetches worker links separately. Access checks and attachment filtering remain in the host.
 
 ## Check one shared room by hand
 

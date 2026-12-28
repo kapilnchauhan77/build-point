@@ -13,7 +13,8 @@ function fallback(row) {
   fallbackCalls++;
   return reference.decodeBotGroupMessageRow(row);
 }
-function unavailable(error) { throw error; }
+const failures = [];
+function unavailable(error) { failures.push(error); }
 const fresh = createRoomDecoder(bytes, fallback, unavailable);
 const reusable = createRoomDecoder(bytes, fallback, unavailable, { reuse: true });
 const paths = [["fresh", fresh], ["reuse", reusable], ["reread", reusable]];
@@ -58,6 +59,7 @@ function compare(label, input, expectedPlan, sequence = 17) {
 }
 
 after((context) => {
+  assert.deepEqual(failures, [], "No decoder should have failed during replay");
   const count = totals.preserved + totals.restored + totals.delegated;
   context.diagnostic(count + " differential rows " + JSON.stringify(totals));
 });

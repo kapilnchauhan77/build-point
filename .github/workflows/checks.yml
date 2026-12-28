@@ -24,9 +24,9 @@ jobs:
           package-manager-cache: false
       - name: Install compiler and pinned test dependencies
         run: |
-          if ! command -v clang || ! command -v wasm-ld; then
+          if ! command -v clang || ! command -v wasm-ld || ! command -v desktop-file-validate; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends clang lld
+            sudo apt-get install -y --no-install-recommends clang lld desktop-file-utils
           fi
           npm run bootstrap
           npm ci --ignore-scripts --no-audit --no-fund
@@ -34,6 +34,7 @@ jobs:
         run: |
           npm test
           npm run demo
+          npm run test:release
       - name: Fetch pinned reference sources
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -52,3 +53,7 @@ jobs:
         run: |
           node desktop/stage.mjs "$RUNNER_TEMP/build-point-app" .work/orca
           node desktop/smoke.mjs "$RUNNER_TEMP/build-point-app"
+      - name: Exercise production startup and guest isolation
+        run: |
+          node desktop/stage.mjs --production "$RUNNER_TEMP/build-point-production" .work/orca
+          node desktop/smoke.mjs "$RUNNER_TEMP/build-point-production"

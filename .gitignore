@@ -13,3 +13,7 @@
 **/.blood-anything/
 blood/room/recorded-from.json
 blood/room/REPORT.md
+
+# Python installer tests
+__pycache__/
+*.pyc

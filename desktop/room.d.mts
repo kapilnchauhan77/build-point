@@ -3,4 +3,7 @@ export function createRoomDecoder<T>(
   original: (row: Record<string, unknown>) => T,
   onUnavailable?: (error: unknown) => void,
   options?: { reuse?: boolean }
-): (row: Record<string, unknown>) => T
+): {
+  (row: Record<string, unknown>): T
+  clearPlans(): void
+}

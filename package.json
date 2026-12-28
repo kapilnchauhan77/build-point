@@ -1,7 +1,7 @@
 {
   "name": "build-point",
-  "version": "0.1.0",
-  "description": "The focal point for creative building. A Blood decoder for shared coding sessions.",
+  "version": "0.2.0",
+  "description": "The focal point for creative building. Shared coding sessions and durable agents.",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -16,6 +16,7 @@
     "bootstrap": "bash tools/bootstrap.sh",
     "build": "bash tools/build.sh",
     "test": "bash tools/build.sh --check && node --test --test-concurrency=1 test/runtime.test.mjs",
+    "test:release": "python3 -B -m unittest discover -s desktop/release/tests",
     "test:parity": "node --test --test-concurrency=1 test/parity.mjs",
     "benchmark": "node tools/benchmark.mjs",
     "demo": "node examples/guest-room.mjs"

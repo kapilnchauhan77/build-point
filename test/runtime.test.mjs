@@ -15,6 +15,15 @@ const example = {
 const row = (updates = {}, sequence = 1) => ({ record: JSON.stringify({ ...example, ...updates }), sequence });
 function unexpected() { assert.fail("The validated fast path should have handled this row"); }
 
+// Replace individual exports while keeping the actual module, memory and allocator.
+function overrideExports(context, overrides) {
+  const Instance = WebAssembly.Instance;
+  context.mock.method(WebAssembly, "Instance", function (...args) {
+    const { exports } = new Instance(...args);
+    return { exports: { ...exports, ...overrides(exports) } };
+  });
+}
+
 test("the compiled module has no ambient capabilities", () => {
   assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(bytes)), []);
 });
@@ -62,6 +71,65 @@ test("a missing or damaged module falls back once and preserves the original err
   assert.equal(diagnoses, 1);
 });
 
+test("a failed diagnostic cannot replace the original decoder or its error", async () => {
+  const input = row();
+  const marker = new Error("original failure");
+  for (const report of [
+    () => { throw new Error("logger failed"); },
+    async () => { throw new Error("async logger failed"); },
+  ]) {
+    const decode = createRoomDecoder(new Uint8Array(), (value) => {
+      assert.equal(value, input);
+      throw marker;
+    }, report);
+    assert.throws(() => decode(input), (error) => error === marker);
+  }
+  // Give unhandled promise rejections a chance to surface in the test runner.
+  await new Promise((resolve) => setImmediate(resolve));
+});
+
+test("a trap retires the module and drops previously reused rows", (context) => {
+  const trap = new WebAssembly.RuntimeError("trap");
+  let calls = 0;
+  overrideExports(context, (wasm) => ({
+    bp_plan(...args) {
+      if (++calls === 3) throw trap;
+      return wasm.bp_plan(...args);
+    },
+  }));
+  const reports = [];
+  const decode = createRoomDecoder(bytes, (input) => input, (error) => {
+    reports.push(error);
+    throw new Error("logging failed");
+  }, { reuse: true });
+  const first = row();
+  for (let i = 0; i < 3; i++) assert.equal(decode(first).text, example.text);
+  const second = row({ text: "next" }, 2);
+  assert.equal(decode(second), second);
+  assert.equal(decode(first), first);
+  assert.deepEqual(reports, [trap]);
+  assert.equal(calls, 3);
+});
+
+test("inconsistent plans and invalid scratch allocations disable the module", (context) => {
+  let broken;
+  overrideExports(context, (wasm) => broken(wasm));
+  for (broken of [
+    () => ({ bp_plan: () => -1 }),
+    () => ({ bp_plan: () => 2 }), // This row has no stored guest.
+    (wasm) => ({ blood_alloc: () => wasm.memory.buffer.byteLength - 16 }),
+    () => ({ blood_alloc: () => 0 }),
+  ]) {
+    const reports = [];
+    const decode = createRoomDecoder(bytes, (input) => input, (error) => reports.push(error));
+    const input = row();
+    assert.equal(decode(input), input);
+    assert.equal(decode(input), input);
+    assert.equal(reports.length, 1);
+    assert(reports[0] instanceof Error);
+  }
+});
+
 test("unsupported rows reach the reference exactly once and unchanged", () => {
   const calls = [];
   const decode = createRoomDecoder(bytes, (input) => { calls.push(input); return input; }, unexpected);
@@ -98,6 +166,49 @@ test("growth, interleaving and UTF-8 boundaries preserve memory across calls", (
   }
 });
 
+test("scratch space does not retain a row after a decode, refusal, partial write or trap", (context) => {
+  let memory;
+  let ptr;
+  let trap = false;
+  overrideExports(context, (wasm) => {
+    memory = wasm.memory;
+    return {
+      blood_alloc(...args) {
+        ptr = wasm.blood_alloc(...args);
+        return ptr;
+      },
+      bp_plan(...args) {
+        if (!trap) return wasm.bp_plan(...args);
+        memory.grow(1);
+        throw new WebAssembly.RuntimeError("trap after growth");
+      },
+      bp_decode(...args) {
+        if (!trap) return wasm.bp_decode(...args);
+        new Uint8Array(memory.buffer, args[3], 8).fill(0x55);
+        throw new WebAssembly.RuntimeError("partial output");
+      },
+    };
+  });
+  function erased(length) {
+    assert(new Uint8Array(memory.buffer, ptr, length).every((byte) => byte === 0));
+  }
+  const room = compileRoom(bytes);
+  const { record } = row();
+  const output = room.decode(record, 1);
+  erased(record.length + JSON.stringify(output).length);
+  assert.equal(room.plan(record), 1);
+  erased(record.length);
+  assert.equal(room.plan(record + "!"), 0);
+  erased(record.length + 1);
+  assert.equal(room.plan("雪".repeat(350_000)), 0);
+  erased(1_048_575);
+  trap = true;
+  assert.throws(() => room.plan(record), WebAssembly.RuntimeError);
+  erased(record.length);
+  assert.throws(() => room.decode(record, 1), WebAssembly.RuntimeError);
+  erased(record.length + 8);
+});
+
 test("repeated reads never share mutable results or stale authors, replies or sequences", () => {
   const decode = createRoomDecoder(bytes, () => "fallback", unexpected, { reuse: true });
   const guest = { kind: "guest", id: "g", name: "Mira", targets: ["a"] };
@@ -114,8 +225,36 @@ test("repeated reads never share mutable results or stale authors, replies or se
   assert.equal(decode(row({ text: "reply arrived" })).text, "reply arrived");
   assert.equal(decode(row({ text: "new room", groupId: "other" }, 129)).groupId, "other");
   assert.equal(decode({ ...saved, sequence: 129 }).sequence, 129);
-  decode.clearPlans();
+  assert.equal(decode.clearPlans(), undefined);
   assert.deepEqual(decode(saved), { ...example, author: guest, sequence: 1 });
+});
+
+test("idle and busy caches expire, and clearing cancels the old expiry", (context) => {
+  // Advance timers and the wall clock independently to exercise both paths.
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 1;
+  context.mock.method(Date, "now", () => now);
+  let calls = 0;
+  const decode = reuseValidatedRows(({ sequence }) => ({ sequence, visit: ++calls }));
+  const input = row();
+  assert.equal(decode(input).visit, 1);
+  assert.equal(decode(input).visit, 2);
+  context.mock.timers.tick(59_999);
+  assert.equal(decode(input).visit, 2);
+  context.mock.timers.tick(1);
+  assert.equal(decode(input).visit, 3);
+  context.mock.timers.tick(30_000);
+  assert.equal(decode.clearPlans(), undefined);
+  assert.equal(decode(input).visit, 4);
+  assert.equal(decode(input).visit, 5);
+  context.mock.timers.tick(30_000);
+  assert.equal(decode(input).visit, 5);
+  context.mock.timers.tick(30_000);
+  assert.equal(decode(input).visit, 6);
+  // A long synchronous read loop can postpone the timer callback.
+  now += 60_000;
+  assert.equal(decode(input).visit, 7);
+  assert.equal(decode(input).visit, 8);
 });
 
 test("a cached snapshot stays private even across multiple modifying readers", () => {

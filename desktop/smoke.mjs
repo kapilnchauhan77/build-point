@@ -1,6 +1,7 @@
 // Run the actual staged SQLite store on synthetic rows across a close and reopen.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -75,7 +76,8 @@ observed.Instance = class {
 
 const evaluate = compileFunction(code, ["module", "exports", "require", "WebAssembly"]);
 function load(mode, reuse = "0") {
-  process.env.BUILD_POINT_BLOOD = mode;
+  if (mode === undefined) delete process.env.BUILD_POINT_BLOOD;
+  else process.env.BUILD_POINT_BLOOD = mode;
   process.env.BUILD_POINT_REUSE = reuse;
   const mod = { exports: {} };
   evaluate(mod, mod.exports, require, observed);
@@ -116,6 +118,14 @@ try {
     store.bindBotGroupWorker("worker-1", "op-1");
   });
   assert.deepEqual(counts, [0, 0, 0]);
+
+  const defaults = load();
+  const row = { record: JSON.stringify(owner), sequence: 2 };
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual(defaults.decodeBotGroupMessageRow(row), baseline.decodeBotGroupMessageRow(row));
+  }
+  assert.deepEqual(counts, app.buildPointProduction ? [0, 3, 0] : [0, 0, 0]);
+  counts.fill(0);
 
   const experiment = load("1");
   const restored = { ...guest, sequence: 1, turns: [{ ...turn, workerDispatchIds: ["worker-1"] }] };
@@ -165,4 +175,189 @@ try {
   console.log("Desktop SQLite replay passed", { delegated: counts[0], kept: counts[1], restored: counts[2] });
 } finally {
   rmSync(data, { recursive: true, force: true });
+}
+
+// Evaluate the staged source with a synthetic Electron boundary. Never read the
+// host clipboard, contact an SSH host, create a window or touch a real profile.
+function isolatedModule(file, platform, env, mocks, log = console) {
+  const source = readFileSync(join(stage, "src/main", file), "utf8");
+  const { code } = esbuild.transformSync(source, { loader: "ts", format: "cjs", target: "node22" });
+  const run = compileFunction(code, ["module", "exports", "require", "process", "console"]);
+  const mod = { exports: {} };
+  run(mod, mod.exports, (name) => {
+    assert(Object.hasOwn(mocks, name), "Unmocked dependency " + name);
+    return mocks[name];
+  }, { platform, env }, log);
+  return mod.exports;
+}
+
+function verifyProfile(platform, xdg, expected) {
+  const env = {
+    ORCA_CLI_COMMAND: "sibling", ORCA_USER_DATA_PATH: "sibling", ORCA_DEV_USER_DATA_PATH: "sibling",
+    APPIMAGE: "sibling", ORCA_E2E_USER_DATA_DIR: "sibling", ORCA_TELEMETRY_DISABLED: "0",
+    XDG_CONFIG_HOME: xdg, ORCA_BACKGROUND_LAUNCH: "1", BUILD_POINT_ISOLATED_ROOMS: "1",
+    ORCA_DISABLE_GPU: "1", ORCA_ORCAD_SIDECAR: "1", ORCA_DISABLE_BUN_AOT_RUNTIME: "0",
+  };
+  const paths = {};
+  const directories = [];
+  isolatedModule("startup/build-point-environment.ts", platform, env, {
+    electron: { app: { isPackaged: true, setPath: (key, value) => { paths[key] = value; } } },
+    "node:fs": { mkdirSync: (path) => directories.push(path) },
+    "node:os": { homedir: () => "/disposable" },
+    "node:path": require("node:path").posix,
+  });
+  assert.equal(paths.home, "/disposable");
+  assert.equal(paths.appData, expected);
+  assert.equal(paths.userData, expected + "/Build Point");
+  assert.equal(paths.sessionData, paths.userData);
+  assert.equal(paths.crashDumps, paths.userData + "/Crashpad");
+  assert(directories.includes(paths.crashDumps));
+  assert.equal(env.ORCA_USER_DATA_PATH, paths.userData);
+  assert(!Object.values(env).includes("sibling"));
+  assert.equal(env.ORCA_TELEMETRY_DISABLED, "1");
+  assert.equal(env.ORCA_DISABLE_BUN_AOT_RUNTIME, "1");
+  assert.equal(env.ORCA_AGENT_HOOKS_DISABLED, "1");
+  assert.equal(env.ORCA_DISABLE_GPU, "1");
+  assert.equal(env.ORCA_ORCAD_SIDECAR, "1");
+  assert.equal(env.ORCA_BACKGROUND_LAUNCH, "1");
+}
+
+async function verifyRooms(platform, isolated) {
+  const prefix = isolated ? "1" : "";
+  const remotePort = prefix + (platform === "darwin" ? "6772" : "6773");
+  const localPort = prefix + (platform === "darwin" ? "6773" : "6772");
+  const link = (port) => "http://127.0.0.1:" + port + "/web-index.html?room=" +
+    "00000000-1234-4321-9456-000000000000#" + "A".repeat(43);
+  const env = { ORCA_BACKGROUND_LAUNCH: "1", BUILD_POINT_ISOLATED_ROOMS: isolated ? "1" : "0" };
+  const children = [], rooms = [], partitions = [], logs = [];
+  const lifecycle = new EventEmitter();
+  let clipboard = link(remotePort);
+  const spawn = (file, args, options) => {
+    assert.equal(file, "/usr/bin/ssh");
+    assert.equal(args[args.indexOf("-L") + 1], "127.0.0.1:" + remotePort + ":127.0.0.1:" + remotePort);
+    assert(args.includes("StrictHostKeyChecking=yes") && args.includes("ExitOnForwardFailure=yes"));
+    assert.equal(options.env.SSH_ASKPASS_REQUIRE, "never");
+    assert(!JSON.stringify(args).includes("A".repeat(43)));
+    const child = Object.assign(new EventEmitter(), {
+      exitCode: null, killed: false, kill() { this.killed = true; },
+      stdin: Object.assign(new EventEmitter(), { end() {} }),
+      stdout: Object.assign(new EventEmitter(), { setEncoding() {} }),
+      stderr: new EventEmitter(),
+    });
+    children.push(child);
+    return child;
+  };
+  const session = {
+    fromPartition(id, options) {
+      assert(!id.startsWith("persist:") && !partitions.includes(id));
+      assert.equal(options.cache, false);
+      partitions.push(id);
+      return Object.assign(new EventEmitter(), {
+        async setProxy(proxy) { assert.equal(proxy.mode, "direct"); },
+        setPermissionCheckHandler(check) { assert.equal(check(), false); },
+        setPermissionRequestHandler(send) { send(null, "camera", (value) => assert.equal(value, false)); },
+        webRequest: { onBeforeRequest(handle) { this.handle = handle; } },
+        async clearStorageData() { this.cleared = true; },
+        async closeAllConnections() { this.disconnected = true; },
+      });
+    },
+  };
+  class BrowserWindow extends EventEmitter {
+    constructor({ show, webPreferences: prefs }) {
+      super();
+      assert.equal(show, false);
+      assert(prefs.sandbox && prefs.contextIsolation && prefs.webSecurity);
+      assert(!prefs.preload && !prefs.nodeIntegration && !prefs.webviewTag && !prefs.devTools);
+      this.session = prefs.session;
+      this.webContents = Object.assign(new EventEmitter(), {
+        setWindowOpenHandler(check) { assert.equal(check().action, "deny"); },
+      });
+      rooms.push(this);
+    }
+    async loadURL(url) { this.url = url; }
+    isDestroyed() { return Boolean(this.destroyed); }
+    destroy() { this.destroyed = true; this.emit("closed"); }
+  }
+  const { joinSharedRoom } = isolatedModule("menu/share-room.ts", platform, env, {
+    electron: { app: lifecycle, BrowserWindow, session, clipboard: { readText: async () => clipboard } },
+    "node:child_process": { spawn },
+    "node:crypto": require("node:crypto"),
+    "../window/activation/foreground-activation-policy": { isBackgroundLaunch: () => true },
+  }, { warn: (...args) => logs.push(args) });
+
+  await joinSharedRoom(); // Missing SSH alias.
+  env.BUILD_POINT_SSH_HOST = "-oUntrusted";
+  await joinSharedRoom();
+  env.BUILD_POINT_SSH_HOST = "trusted-peer";
+  for (const invalid of [link("9999"), link(remotePort).replace("127.0.0.1", "example.org"),
+    link(remotePort).slice(0, -1), link(remotePort) + "&redirect=1", link(isolated ? "6772" : "16772")]) {
+    clipboard = invalid;
+    await joinSharedRoom();
+  }
+  assert.equal(children.length, 0);
+  assert.equal(rooms.length, 0);
+  clipboard = link(localPort);
+  await joinSharedRoom();
+  assert.equal(children.length, 0);
+  assert.equal(rooms[0].url, clipboard);
+
+  clipboard = link(remotePort);
+  const joins = Promise.all([joinSharedRoom(), joinSharedRoom()]);
+  await new Promise(setImmediate);
+  assert.equal(children.length, 1);
+  assert.equal(rooms.length, 1, "No navigation before the SSH forward is ready");
+  const [first] = children;
+  first.stdout.emit("data", "build-point-");
+  first.stdout.emit("data", "ready\n");
+  await joins;
+  assert.equal(rooms.length, 3);
+  assert.equal(partitions.length, 3);
+  assert.equal(rooms[1].url, clipboard);
+  const filter = rooms[1].session.webRequest.handle;
+  const allowed = (url, method, resourceType) => {
+    let value;
+    filter({ url, method, resourceType }, ({ cancel }) => { value = !cancel; });
+    return value;
+  };
+  const origin = new URL(clipboard).origin;
+  assert(allowed(clipboard, "GET", "mainFrame"));
+  assert(allowed(origin + "/api/room", "POST", "xhr"));
+  assert(!allowed(origin + "/api/unrelated", "POST", "xhr"));
+  assert(!allowed(origin + "/other", "GET", "mainFrame"));
+  assert(!allowed("https://example.org/", "GET", "image"));
+  rooms[1].destroy();
+  assert(rooms[1].session.cleared && rooms[1].session.disconnected);
+  assert(!first.killed);
+  rooms[2].destroy();
+  assert(first.killed);
+  assert(!rooms[0].isDestroyed());
+  assert(!allowed(clipboard, "GET", "mainFrame"));
+  const failure = joinSharedRoom();
+  await new Promise(setImmediate);
+  children[1].emit("error", new Error("simulated port conflict"));
+  await failure;
+  assert.equal(rooms.length, 3);
+  const recovery = joinSharedRoom();
+  await new Promise(setImmediate);
+  children[2].stdout.emit("data", "build-point-ready\n");
+  await recovery;
+  first.emit("exit");
+  assert(!rooms[3].isDestroyed(), "Late exit of an older tunnel cannot close the replacement");
+  children[2].emit("exit");
+  assert(rooms[3].isDestroyed());
+  assert(!rooms[0].isDestroyed());
+  rooms[0].destroy();
+  lifecycle.emit("before-quit");
+  assert(!JSON.stringify(logs).includes("A".repeat(43)));
+}
+
+if (app.buildPointProduction) {
+  assert.equal(app.version, require(join(project, "package.json")).version);
+  verifyProfile("linux", "/xdg", "/xdg");
+  verifyProfile("linux", "relative", "/disposable/.config");
+  verifyProfile("darwin", "/xdg", "/disposable/Library/Application Support");
+  for (const platform of ["linux", "darwin"]) {
+    for (const isolated of [false, true]) await verifyRooms(platform, isolated);
+  }
+  console.log("Production profile and guest-window simulations passed on both port pairs");
 }

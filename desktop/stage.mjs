@@ -2,12 +2,15 @@
 import { execFileSync } from "node:child_process";
 import { constants, copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { prepareProduction } from "./production.mjs";
 
 const revision = "374d6ec20f99d31fa998c1b15df45f8460bf9ad4";
 const upstream = "https://github.com/kapilnchauhan77/orca.git";
-const [, , directory, local] = process.argv;
-if (!directory || process.argv.length > 4) {
-  throw new Error("Usage: node desktop/stage.mjs NEW_DIRECTORY [LOCAL_SOURCE_CHECKOUT]");
+const production = process.argv[2] === "--production";
+const args = process.argv.slice(production ? 3 : 2);
+const [directory, local] = args;
+if (!directory || directory.startsWith("--") || args.length > 2) {
+  throw new Error("Usage: node desktop/stage.mjs [--production] NEW_DIRECTORY [LOCAL_SOURCE_CHECKOUT]");
 }
 
 for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"]) {
@@ -67,7 +70,7 @@ import type Database`],
   ["export function decodeBotGroupMessageRow(", "function decodeOriginalRow("],
   ["export class BotGroupMessageStore", `// The worker-backed reader and the direct SQLite store share this boundary.
 export const decodeBotGroupMessageRow =
-  process.env.BUILD_POINT_BLOOD === '1'
+  process.env.BUILD_POINT_BLOOD ${production ? "!== '0'" : "=== '1'"}
     ? createRoomDecoder(
         Buffer.from(roomBase64, 'base64'),
         decodeOriginalRow,
@@ -88,6 +91,10 @@ Object.assign(app, {
   homepage: "https://github.com/kapilnchauhan77/build-point",
   author: "Build Point contributors",
 });
+if (production) {
+  app.version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+  app.buildPointProduction = true;
+}
 for (const name of Object.keys(app.scripts)) {
   if (/^(start$|dev[:-]|prepare$|install:release|publish|build:(mac|linux|win|unpack|release))/.test(name)) {
     delete app.scripts[name];
@@ -95,7 +102,7 @@ for (const name of Object.keys(app.scripts)) {
 }
 app.scripts["prepare:cli-output"] = "node config/scripts/cli-build/verify-cli-bin.mjs --fix-executable --fix-package-json";
 write("package.json", JSON.stringify(app, null, 2) + "\n");
-write("config/electron-builder.config.cjs", "throw new Error('Build Point is a local development build only')\n");
+write("config/electron-builder.config.cjs", "throw new Error('Use the Build Point packaging tools')\n");
 
 const main = "src/main/";
 const dev = "config/scripts/development/";
@@ -137,7 +144,7 @@ if (!profile) throw new Error("Review the desktop profile setup");
 edit(configure, [
   [profile[0], "  app.setPath('userData', join(app.getPath('appData'), 'build-point-dev'))\n"],
   ["  void isDev\n  // Codex hooks now target Orca-owned homes; retain installation until every agent has its own seam.\n  return true",
-    "  return !isDev"],
+    "  void isDev\n  return false"],
 ]);
 edit(main + "startup/runtime-startup/main-process-runtime-launch.ts", [
   ["!isE2E ? 6769 : undefined", "!isE2E ? 6772 : undefined"],
@@ -167,4 +174,5 @@ edit(main + "updater/updater-service-slot.ts", [
   return import('./updater-service')
 })`],
 ]);
-console.log(`Staged Build Point at ${dest} from ${revision}`);
+if (production) prepareProduction({ edit, write });
+console.log(`Staged Build Point${production ? " production" : ""} at ${dest} from ${revision}`);

@@ -19,4 +19,10 @@ Shared sessions can contain private messages, code, file paths and credentials. 
 - Keep access checks, attachment filtering, revocation and ordering in the app. A successful decode grants no permissions.
 - Report performance using matching input, warm-up, run counts and machine details. Include slowdowns and fallback frequency.
 
+## Reviewing a release change
+
+Run `npm run test:release` on Linux with Python 3.9+ and `desktop-file-validate`. After building the module and installing test dependencies, run `node desktop/stage.mjs --production ../build-point-check` and `node desktop/smoke.mjs ../build-point-check`. Use a new destination. The checks use invented data and do not install or launch a desktop.
+
+For changes to native packaging, run the [install and recovery checks](docs/install.md) on the affected platforms. Keep device aliases, usernames and signing material out of patches. Report what you ran on real devices separately from simulations.
+
 Contributions are licensed under the [MIT License](LICENSE). Keep copyright notices for code you reuse and credit its source.

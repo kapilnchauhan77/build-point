@@ -1,6 +1,7 @@
 // This module is shared by Node, Electron and the standalone replay tests.
 // Only instantiate a trusted, locally built room.wasm. Room data is untrusted.
 const MAX_RECORD = 1 << 20;
+const CACHE_LIFETIME_MS = 60_000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -42,7 +43,9 @@ export function compileRoom(wasmBytes) {
       capacity = 0;
       const size = Math.max(4096, 2 ** Math.ceil(Math.log2(required)));
       const next = wasm.blood_alloc(size, 16) >>> 0;
-      if (!next) throw new RangeError("Could not allocate Blood scratch space");
+      if (!next || next % 16 || next + size > wasm.memory.buffer.byteLength) {
+        throw new RangeError("Invalid Blood scratch allocation");
+      }
       ptr = next;
       capacity = size;
       view = null;
@@ -51,15 +54,34 @@ export function compileRoom(wasmBytes) {
       view = new Uint8Array(wasm.memory.buffer, ptr, Math.min(capacity, MAX_RECORD));
     }
     const { read, written } = encoder.encodeInto(record, view);
-    return read === record.length ? written : 0;
+    if (read === record.length) return written;
+    view.fill(0, 0, written);
+    return 0;
+  }
+
+  // Clear the used bytes before reusing this allocation. Growth can detach
+  // the input view, and decoded output can extend beyond that view.
+  function erase(length) {
+    if (view.buffer === wasm.memory.buffer && length <= view.byteLength) {
+      view.fill(0, 0, length);
+    } else {
+      new Uint8Array(wasm.memory.buffer, ptr, length).fill(0);
+    }
   }
 
   return {
     plan(record) {
       const length = write(record, false);
       if (!length) return 0;
-      const status = wasm.bp_plan(ptr, length);
-      return status === 1 || status === 2 ? status : 0;
+      try {
+        const status = wasm.bp_plan(ptr, length);
+        if (status !== 0 && status !== 1 && status !== 2) {
+          throw new TypeError("Invalid Blood room plan");
+        }
+        return status;
+      } finally {
+        erase(length);
+      }
     },
     decode(record, sequence) {
       if (!validSequence(sequence)) return null;
@@ -67,9 +89,17 @@ export function compileRoom(wasmBytes) {
       if (!length) return null;
       const offset = ptr + length;
       const size = capacity - length;
-      const count = wasm.bp_decode(ptr, length, BigInt(sequence), offset, size);
-      if (count <= 0 || count > size) return null;
-      return JSON.parse(decoder.decode(new Uint8Array(wasm.memory.buffer, offset, count)));
+      // If the module traps mid-write there is no trustworthy output length.
+      let used = capacity;
+      try {
+        const count = wasm.bp_decode(ptr, length, BigInt(sequence), offset, size);
+        if (!Number.isInteger(count) || count < 0 || count > size) return null;
+        used = length + count;
+        if (!count) return null;
+        return JSON.parse(decoder.decode(new Uint8Array(wasm.memory.buffer, offset, count)));
+      } finally {
+        erase(used);
+      }
     },
   };
 }
@@ -94,7 +124,18 @@ function freshCopy(value) {
  */
 export function reuseValidatedRows(decode) {
   const slots = Array(128).fill(null);
+  let expiry;
+  let deadline;
+  function clearPlans() {
+    slots.fill(null);
+    if (expiry !== undefined) clearTimeout(expiry);
+    expiry = undefined;
+  }
+
   function read(row) {
+    // A synchronous replay can delay timer delivery. Never renew a batch
+    // on access, or busy rooms could keep old entries alive indefinitely.
+    if (expiry !== undefined && Date.now() >= deadline) clearPlans();
     const { record, sequence } = row;
     if (typeof record !== "string" || !validSequence(sequence) || record.length > 32768) {
       return decode(row);
@@ -113,10 +154,15 @@ export function reuseValidatedRows(decode) {
       prior.snapshot = result;
       return freshCopy(result);
     }
+    if (expiry === undefined) {
+      deadline = Date.now() + CACHE_LIFETIME_MS;
+      expiry = setTimeout(clearPlans, CACHE_LIFETIME_MS);
+      expiry.unref?.();
+    }
     slots[index] = { record, sequence, snapshot: null };
     return result;
   }
-  read.clearPlans = () => slots.fill(null);
+  read.clearPlans = clearPlans;
   return read;
 }
 
@@ -127,12 +173,19 @@ export function reuseValidatedRows(decode) {
  */
 export function createRoomDecoder(wasmBytes, original, onUnavailable = () => {}, { reuse = false } = {}) {
   if (typeof original !== "function") throw new TypeError("Expected an original decoder");
+  async function report(error) {
+    try {
+      await onUnavailable(error);
+    } catch {
+      // A diagnostic must never interrupt the host's recovery path.
+    }
+  }
   let room;
   try {
     room = compileRoom(wasmBytes);
   } catch (error) {
-    onUnavailable(error);
     room = null;
+    void report(error);
   }
 
   function fromBlood({ record, sequence }) {
@@ -141,6 +194,9 @@ export function createRoomDecoder(wasmBytes, original, onUnavailable = () => {},
     // Blood validates the complete record. V8 can construct JS objects
     // from the original string without a second UTF-8 round trip.
     const message = JSON.parse(record);
+    if (Object.hasOwn(message, "guestAuthor") !== (plan === 2)) {
+      throw new TypeError("Inconsistent Blood guest plan");
+    }
     if (plan === 2) {
       const { guestAuthor, fromChat, ...rest } = message;
       rest.author = guestAuthor;
@@ -162,7 +218,7 @@ export function createRoomDecoder(wasmBytes, original, onUnavailable = () => {},
     } catch (error) {
       room = null;
       read.clearPlans?.();
-      onUnavailable(error);
+      void report(error);
     }
     return original(row);
   }

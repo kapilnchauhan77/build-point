@@ -7,11 +7,15 @@
 
 Build Point brings a [Blood](https://github.com/anomalyco/blood) room history decoder to the [shared sessions branch of Kapil Code](https://github.com/kapilnchauhan77/orca/tree/374d6ec20f99d31fa998c1b15df45f8460bf9ad4). A person joining a room should see the same authors, agent replies, interrupted turns and conversation order as everyone else.
 
-The port targets the [message decoder](https://github.com/kapilnchauhan77/orca/blob/374d6ec20f99d31fa998c1b15df45f8460bf9ad4/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts#L44). It runs as a native command or a self-contained WebAssembly module. The desktop integration is experimental. Use synthetic conversations when testing it.
+The port targets the [message decoder](https://github.com/kapilnchauhan77/orca/blob/374d6ec20f99d31fa998c1b15df45f8460bf9ad4/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts#L44). It runs as a native command or a self-contained WebAssembly module. The packaged desktop uses the module by default, with a TypeScript fallback. The development build keeps Blood opt-in.
 
-[Try the desktop integration](docs/desktop.md) · [Two-machine checks](docs/verification.md) · [Measurements](docs/results/README.md) · [Contribute a case](CONTRIBUTING.md)
+[Install on Linux and Mac](docs/install.md) · [Develop the desktop](docs/desktop.md) · [Two-machine checks](docs/verification.md) · [Measurements](docs/results/README.md) · [Contribute a case](CONTRIBUTING.md)
 
-## Try it
+## Share one room
+
+Open **Bots** on the host, create a group with two agents and click **Share**. Make a separate link for each guest. Choose **Contributor** only for people you trust to direct the host’s agents. On the paired Mac, copy the private link and choose **Rooms → Join Shared Room from Clipboard**. The [installation guide](docs/install.md) covers the Linux launcher, SSH setup, local Mac signing, upgrades, verification and rollback.
+
+## Try the decoder
 
 Use Node.js 22.13 or newer, Git, Bash, curl, tar, Clang and LLD with `wasm-ld`. The bootstrap script checks the SHA-256 of Blood 0.0.25 and installs it inside `.tools/`. It supports Linux x86-64, Linux ARM64 and Apple Silicon. Set `BLOOD_ARCHIVE` to use a downloaded archive. For Homebrew LLD, include `$(brew --prefix lld)/bin` in your PATH.
 
@@ -39,7 +43,7 @@ echo '[7,{"id":"m1","groupId":"r","author":{"kind":"owner"},"text":"Ready?","cre
 
 The result includes `"sequence":7`. An unsupported record returns `null`. For input larger than 1,048,704 bytes including the envelope, the CLI refuses the stream and exits with status 1. In the app, oversized rows go directly to the original TypeScript decoder.
 
-## Try a shared room
+## Check a development build
 
 Build the module above, then run the [desktop smoke test](docs/desktop.md). It checks a guest post, a pending operation, a worker assignment and a database reopen using the app's actual SQLite store. The staging script downloads the pinned source into a new directory and leaves installed apps alone.
 
@@ -49,7 +53,7 @@ node desktop/stage.mjs ../build-point-desktop
 node desktop/smoke.mjs ../build-point-desktop
 ```
 
-The [desktop guide](docs/desktop.md#launch-the-development-app) explains how to launch with `BUILD_POINT_BLOOD=1`, use **Share** and switch back to TypeScript. Both Blood and reuse are opt-in.
+The [desktop guide](docs/desktop.md#launch-the-development-app) explains how to launch with `BUILD_POINT_BLOOD=1`, use **Share** and switch back to TypeScript. In development, both Blood and reuse are opt-in.
 
 ## Use the decoder
 
@@ -65,7 +69,7 @@ const message = decode(row);
 
 - Blood validates known fields, restores guest authors stored behind a compatibility bot, and keeps agent operations and their outcomes. The JavaScript adapter uses V8 to materialize fresh objects from a validated record.
 - Unknown keys, unsupported metadata, malformed values, more than 32 turns and records over 1 MiB go to the app's original decoder. Missing optional fields stay distinct from explicit nulls. The wrapper also delegates after a module failure.
-- The optional fourth argument `{ reuse: true }` retains up to 128 records of at most 32,768 UTF-16 code units each. Reuse checks the exact text and sequence. On the second identical read it keeps a private decoded snapshot. Each reader gets independent objects. Use `decode.clearPlans()` when switching contexts. Leave reuse off for sensitive rooms.
+- The optional fourth argument `{ reuse: true }` retains up to 128 records of at most 32,768 UTF-16 code units each. Reuse checks the exact text and sequence. On the second identical read it keeps a private decoded snapshot. Each reader gets independent objects. A one-minute timer clears the batch, and reads do not renew it. Call `decode.clearPlans()` when switching contexts. Leave reuse off for sensitive rooms.
 - Access checks, revocation, attachment masking, ordering, agent lifecycle and the database remain with the host app. A decoded row conveys no permissions.
 
 ## Compare with the app
