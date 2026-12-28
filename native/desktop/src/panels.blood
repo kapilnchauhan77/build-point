@@ -211,6 +211,6 @@ priv fn panel(s: State, mut v: ui.View<Msg>) {
         .Archive => archive_view(s, mut v),
         .Events => event_view(s, mut v),
         .Computer => device_view(s, mut v),
-        .Chat | .Detail | .Preview | .Reader | .Files | .Messages => {},
+        .Chat | .Detail | .Preview | .Reader | .Files | .Messages | .Checks => {},
     }
 }

@@ -1,0 +1,90 @@
+namespace checks
+
+priv fn invisible(c: u32) -> bool {
+    c < 32 || (c >= 127 && c <= 159) || c == 0xad || c == 0x061c || c == 0xfeff ||
+        (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) ||
+        (c >= 0x2060 && c <= 0x206f)
+}
+
+priv fn visible(s: str) -> bool {
+    let i = 0u64
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if invisible(d.c) { return false }
+        i += d.len
+    }
+    true
+}
+
+priv fn executable_name(word: str) -> bool {
+    if word.is_empty() || word.len() > 96 || !std.text.is_ascii_alnum(word.byte(0)) { return false }
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' && c != '+' { return false }
+    }
+    true
+}
+
+priv fn operator(c: u32) -> bool {
+    c == '|' || c == '&' || c == ';' || c == '<' || c == '>' || c == '$' || c == 96 ||
+    c == '(' || c == ')' || c == '*' || c == '?' || c == '[' || c == ']' ||
+    c == '{' || c == '}' || c == '~' || c == '#'
+}
+
+// Single quotes are literal. A backslash quotes one following character
+// outside single quotes. Empty quoted arguments and adjacent segments are
+// significant. No substitutions, shell operators, comments or globbing.
+priv fn arguments(text: str) -> Vec<str> fails { Issue } {
+    if text.is_empty() || text.len() > 2_048 || !visible(text) { fail .Input }
+    let out: Vec<str> = []
+    let word = ""
+    let active = false
+    let quote = 0u32
+    let escaped = false
+    let i = 0u64
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let from = i
+        i += d.len
+        if escaped {
+            escaped = false
+        } else if d.c == '\\' && quote != 39 {
+            escaped = true
+            continue
+        } else if quote != 0 {
+            if d.c == quote { quote = 0; continue }
+        } else if d.c == '"' || d.c == 39 {
+            quote = if d.c == 39 { 39u32 } else { 34u32 }
+            active = true
+            continue
+        } else if d.c == ' ' {
+            if active {
+                out.push(word.clone())
+                if out.len() > 64 { fail .Input }
+                word = ""
+                active = false
+            }
+            continue
+        } else if operator(d.c) { fail .Syntax }
+        word.push(text[from..i])
+        active = true
+    }
+    if escaped || quote != 0 { fail .Quote }
+    if active { out.push(move word) }
+    if out.is_empty() || out.len() > 64 { fail .Input }
+    if !executable_name(out[0]) { fail .Program }
+    move out
+}
+
+priv fn preview_options(q: wire.CheckRequest) -> u64 fails { Issue } {
+    if q.op != "preview" || q.project == 0 || !q.ticket.is_empty() { fail .Invalid }
+    if q.timeout_ms == 0 { return 120_000 }
+    if q.timeout_ms < 1_000 || q.timeout_ms > 600_000 { fail .Timeout }
+    q.timeout_ms
+}
+
+priv fn confirmed(q: wire.CheckRequest, ticket: str) fails { Issue } {
+    if q.op == "cancel" { fail .Cancelled }
+    if q.op != "run" || q.ticket != ticket || ticket.is_empty() ||
+        q.project != 0 || !q.command.is_empty() || q.timeout_ms != 0 || q.progress { fail .Review }
+}

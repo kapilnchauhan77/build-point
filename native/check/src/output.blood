@@ -1,0 +1,77 @@
+namespace checks
+
+priv const RETAIN: u64 = 131_072
+priv const OUTPUT_CAP: u64 = 8_388_608
+
+priv struct Capture {
+    tail: std.bytes.Bytes = std.bytes.Bytes.new()
+    total: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum Escape { Plain, Intro, Sequence, Data, DataEnd }
+
+// Display ordinary text only. Discard CSI, OSC, DCS and other terminal
+// escape sequences, including hyperlink targets and clipboard controls.
+// Preserve newlines and tabs. Invalid UTF-8 is explicitly replaced.
+priv fn clean(raw: [u8]) -> str {
+    let text = std.text.from_utf8_lossy(raw)
+    let out = std.text.Builder.with_capacity(text.len())
+    let state = Escape.Plain
+    let i = 0u64
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let cp = d.c
+        i += d.len
+        if cp == '\n' || cp == '\r' {
+            state = .Plain
+            if cp == '\r' && i < text.len() && text.byte(i) == '\n' { continue }
+            out.push_byte('\n')
+            continue
+        }
+        if state == .Data || state == .DataEnd {
+            if cp == 7 || cp == 0x9c || (state == .DataEnd && cp == '\\') { state = .Plain }
+            else { state = if cp == 27 { .DataEnd } else { .Data } }
+            continue
+        }
+        if cp == 27 { state = .Intro; continue }
+        if state == .Intro {
+            if cp == '[' { state = .Sequence }
+            else if cp == ']' || cp == 'P' || cp == '^' || cp == '_' || cp == 'X' { state = .Data }
+            else { state = .Plain }
+            continue
+        }
+        if state == .Sequence {
+            if cp >= 0x40 && cp <= 0x7e { state = .Plain }
+            continue
+        }
+        if cp == 0x9b { state = .Sequence; continue }
+        if cp == 0x90 || cp == 0x98 || cp == 0x9d || cp == 0x9e || cp == 0x9f { state = .Data; continue }
+        if cp == '\t' || !invisible(cp) { out.push_char(cp) }
+    }
+    out.finish()
+}
+
+priv fn capture_text(log: Capture, limit: u64, mut reply: wire.CheckResponse) {
+    let from = if log.tail.len() > limit { log.tail.len() - limit } else { 0u64 }
+    let raw = log.tail.view_of()
+    if from > 0 {
+        while from < raw.len() && (raw[from] & 0xc0) == 0x80 { from += 1 }
+    }
+    let text = clean(log.tail.view_range(from, log.tail.len()))
+    reply.truncated = log.total > limit || text.len() > limit
+    if text.len() <= limit { reply.output = move text; return }
+    let first = text.len() - limit
+    while first < text.len() && (text.byte(first) & 0xc0) == 0x80 { first += 1 }
+    reply.output = text[first..text.len()].clone()
+}
+
+priv fn account(mut log: Capture, n: u64) fails { Issue } {
+    log.total += n
+    if log.tail.len() > 2 * RETAIN {
+        let offset = log.tail.len() - RETAIN
+        log.tail.copy_within(0, offset, RETAIN)
+        log.tail.truncate(RETAIN)
+    }
+    if log.total > OUTPUT_CAP { fail .Limit }
+}

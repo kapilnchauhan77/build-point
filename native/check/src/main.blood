@@ -1,0 +1,100 @@
+namespace checks
+
+priv bundle Access = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random,
+                       std.os.Libc, point.Native, Platform }
+
+@derive(Copy, Eq)
+priv enum Issue {
+    Invalid, Input, Program, Syntax, Quote, Timeout, Project, ReadOnly, Busy, Review,
+    Unavailable, Cancelled, Expired, TimedOut, Limit, Failed, Transport,
+}
+
+priv fn failure(issue: Issue) -> wire.CheckResponse {
+    let state = match issue {
+        .Cancelled => "cancelled",
+        .Expired => "expired",
+        .TimedOut => "timed_out",
+        .Limit => "limit",
+        .Failed => "failed",
+        _ => "error",
+    }
+    let error = match issue {
+        .Invalid => "Start a new check and review the command.",
+        .Input => "Use one visible line up to 2,048 bytes and 64 arguments.",
+        .Program => "Start with an installed program name, without a path or environment assignment.",
+        .Syntax => "Shell operators and expansions are unavailable. Quote special characters to pass them literally.",
+        .Quote => "Close each quote and finish the last escape before review.",
+        .Timeout => "Choose a timeout between one second and ten minutes.",
+        .Project => "Reopen the original registered project folder before running checks.",
+        .ReadOnly => "Checks require a writable project because they can change files.",
+        .Busy => "A worker or another check is using this project.",
+        .Review => "Review the exact command and folder again before running.",
+        .Unavailable => "No usable program was found in the supported system or Homebrew locations.",
+        .Cancelled => "Check cancelled.",
+        .Expired => "The confirmation expired. Review the command again.",
+        .TimedOut => "The time limit stopped this check.",
+        .Limit => "The check stopped after producing more than 8 MiB of output.",
+        .Failed => "The check ended without a reliable exit status.",
+        .Transport => "The check connection closed.",
+    }
+    wire.CheckResponse { state, error }
+}
+
+priv fn review(q: wire.CheckRequest, timeout_ms: u64, root: point.RegisteredRoot, command: std.sys.Command)
+    -> wire.CheckResponse needs { Access } fails { Issue } {
+    let nonce = std.sys.Random.bytes(16) catch { _ => fail .Review }
+    let plan = wire.CheckResponse {
+        ok: true, state: "ready", project: q.project, cwd: root.path.clone(),
+        argv: [command.program.clone()], timeout_ms, ticket: std.enc.hex_str(nonce),
+    }
+    for value in command.args { plan.argv.push(value.clone()) }
+    deliver(plan)?
+    confirmed(receive(CONFIRM_NS)?, plan.ticket)?
+    move plan
+}
+
+priv fn execute(q: wire.CheckRequest) -> wire.CheckResponse needs { Access } fails { Issue } {
+    let timeout_ms = preview_options(q)?
+    let args = arguments(q.command)?
+    let home = point.workspace_home()
+    let root = registered(home, q.project)?
+    let dir = pinned(root)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let chosen = tool(args[0], root.path)?
+    let cmd = child_command(chosen, args)
+    let plan = review(q, timeout_ms, root, cmd)?
+    // Revalidate before touching the worker lock directory after a
+    // potentially long owner review. Recheck under the lock as well.
+    if registered(home, q.project)? != root { fail .Project }
+    let held = project_lock(home, q.project)?
+    defer held.release()
+    if registered(home, q.project)? != root { fail .Project }
+    let verified = pinned(root)?
+    std.os.DirFd.close_quiet(move verified)
+    if tool(args[0], root.path)? != chosen { fail .Review }
+    if Platform.enter(dir.raw_fd()) != 0 { fail .Project }
+    let current = std.sys.Fs.resolve(".") catch { _ => fail .Project }
+    if current != root.path { fail .Project }
+    run(mut cmd, plan, q.progress)?
+}
+
+priv fn serve() -> u8 needs { Access } {
+    if std.sys.Env.arg(0).is_some() || !pipes() { return 2 }
+    let .Ok(guard) = try std.sys.ignore_sigpipe_scoped() else { return 2 }
+    defer std.sys.SigpipeGuard.restore(move guard)
+    let result = match try receive(READ_NS) {
+        .Ok(request) => {
+            let reply = execute(request) catch { issue => failure(issue) }
+            reply.project = request.project
+            move reply
+        },
+        .Err(issue) => failure(issue),
+    }
+    if (try deliver(result)).is_err() { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, point.Native, Platform } {
+        serve()
+    }
+}

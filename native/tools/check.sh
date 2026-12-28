@@ -31,9 +31,18 @@ python3 -IB engine/tests/thread_search.py "$out/build-point-core"
 fixture_python=python3
 if [[ $platform == macos-* ]]; then fixture_python=/usr/bin/python3; fi
 "$fixture_python" -IB project/test/integration.py "$out/build-point-core" "$out/build-point-project"
+"$fixture_python" -IB check/test/integration.py "$out/build-point-core" "$out/build-point-check"
 python3 -IB autopilot/tests/backlog.py "$out"
 python3 -IB mobile/tests/smoke.py "$out"
 DESTDIR="$scratch/install" bash "$tools/install.sh"
+# The desktop needs the helper beside it, with no PATH shortcut.
+staged="$scratch/install$HOME"
+[[ ! -e "$staged/.local/bin/build-point-check" && ! -L "$staged/.local/bin/build-point-check" ]]
+if [[ $platform == linux-* ]]; then
+  [[ -x "$staged/.local/opt/build-point-native/current/build-point-check" ]]
+else
+  [[ -x "$staged/Applications/Build Point Native.app/Contents/MacOS/build-point-check" ]]
+fi
 "$scratch/install$HOME/.local/bin/build-point-native" --version
 desktop="$scratch/install$HOME/.local/bin/build-point-native"
 "$desktop" --help | grep -q -- '--check-peer'

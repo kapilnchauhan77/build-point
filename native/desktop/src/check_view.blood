@@ -1,0 +1,197 @@
+namespace studio
+
+priv fn check_shortcuts(s: State, mut v: ui.View<Msg>) {
+    let b = s.review.buffer
+    if check_text(s, s.serial) && (b.finding || b.locating) {
+        v.key(.Escape, ui.Mods {}, .Code { serial: s.serial, edit: .Escape })
+    } else if s.check.phase == .Ready || s.check.phase == .Preparing {
+        v.key(.Escape, ui.Mods {}, check_cmd(s, .Edit))
+    } else if s.check.phase == .Running || s.check.phase == .Starting {
+        v.key(.Escape, ui.Mods {}, check_cmd(s, .Cancel))
+    } else { v.key(.Escape, ui.Mods {}, .Back) }
+    if !check_text(s, s.serial) { return }
+    if s.check.phase == .Finished && check_forkable(s) && !b.range.empty() {
+        v.key(.Char('n'), ui.Mods { cmd: true, shift: true }, check_cmd(s, .Fork))
+    }
+    v.key(.Char('f'), primary_mod(), .Code { serial: s.serial, edit: .Find })
+    v.key(.Char('g'), primary_mod(), .Code { serial: s.serial, edit: if b.finding { .Next } else { .Locate } })
+}
+
+priv fn check_limit(ms: u64) -> str {
+    if ms < 60_000 { "${ms / 1000} sec" } else { "${ms / 60_000} min" }
+}
+
+priv fn check_time(ms: u64) -> str {
+    if ms < 1000 { "$ms ms" } else { "${ms / 1000}.${(ms / 100) % 10} s" }
+}
+
+priv fn check_entry(s: State, mut v: ui.View<Msg>, width: f32) {
+    let style = card(mut v)
+    v.col("entry", ui.Box { style, pad: ui.Insets.all(18.0), gap: 13.0 }) { mut v =>
+        v.row("head", row()) { mut v =>
+            title(mut v, "name", "Local command", 18.0)
+            gap(mut v, "gap")
+            let timeout = check_limit(s.check.timeout_ms)
+            action(mut v, "timeout", "Time limit  ·  $timeout", .Fixed(151.0), check_cmd(s, .Timeout), .Quiet, 31.0)
+        }
+        let folder = fitted(mut v, s.check.folder, width - 44.0, 13.0, code_face())
+        label(mut v, "path", folder, 13.0, MUTED, code_face())
+        let spec = field(mut v, .Fill, 42.0)
+        v.field("command", "Program and arguments", s.check.command, spec,
+            |move value| .Check { serial: s.serial, action: .Text(move value) })
+        v.on_key(.Enter, ui.Mods {}, check_cmd(s, .Preview))
+        help(mut v, "syntax", "Quote arguments that contain spaces. Shell expansion is off.")
+        v.row("actions", row(12.0)) { mut v =>
+            action(mut v, "review", "Review command", .Fixed(159.0), check_cmd(s, .Preview), .Primary, 38.0)
+            help(mut v, "review-hint", "Review the folder and arguments before running.")
+        }
+    }
+    kicker(mut v, "privacy", "LOCAL OWNER ONLY")
+    help(mut v, "authority", "Use projects you trust. Programs run as you and can change files or use the network.")
+    help(mut v, "environment", "Uses a limited system PATH and a clean environment, without your shell profile.")
+}
+
+priv fn check_ready_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32) needs { ui.WindowHost } {
+    v.row("summary", ui.Box { h: .Fixed(34.0), align: .Center, gap: 8.0 }) { mut v =>
+        title(mut v, "title", "Review command", 18.0)
+        gap(mut v, "sp")
+        let n = s.check.remaining
+        let limit = check_limit(s.check.timeout_ms)
+        label(mut v, "expires", "$limit limit   ·   Confirm within $n s", 13.0, MUTED)
+    }
+    label(mut v, "trust", "Runs as you. Project scripts can change files and use the network.", 14.0, WARNING)
+    help(mut v, "details", "Check the working folder and every argument. Quotes show the exact boundaries.")
+    review_sheet(s, mut v, width, height - 157.0)
+    v.row("confirm", row(10.0)) { mut v =>
+        action(mut v, "edit", "Edit command", .Fixed(134.0), check_cmd(s, .Edit), .Plain, 38.0)
+        gap(mut v, "gap")
+        if check_can_run(s) {
+            label(mut v, "hint", "Click Run check or focus it and press Space.", 12.5, MUTED)
+            action(mut v, "run", "Run check", .Fixed(126.0), check_cmd(s, .Run), .Primary, 38.0)
+            // Plain Enter normally activates a focused Blood button. It must
+            // never turn a repeated preview keystroke into execution.
+            v.on_key(.Enter, ui.Mods {}, check_cmd(s, .Hint))
+        } else {
+            let hint = if s.check.remaining == 0 { "Confirmation expired." }
+                else if s.review.buffer.finding || s.review.buffer.locating { "Close search to run." }
+                else { "Waiting for the workspace…" }
+            help(mut v, "pause", hint)
+        }
+    }
+}
+
+priv fn check_busy(s: State, mut v: ui.View<Msg>, width: f32) {
+    let preparing = s.check.phase == .Preparing
+    let stopping = s.check.phase == .Stopping
+    let phase = if preparing { "Preparing review…" } else if stopping { "Cancelling…" } else { "Running check" }
+    let elapsed = check_time(s.check.elapsed_ms)
+    let budget = check_limit(s.check.timeout_ms)
+    v.row("head", row(12.0)) { mut v =>
+        title(mut v, "name", phase, 18.0)
+        if !preparing { label(mut v, "time", "$elapsed  /  $budget", 13.0, MUTED) }
+        gap(mut v, "gap")
+        if !stopping {
+            action(mut v, "stop", if preparing { "Cancel" } else { "Cancel check" }, .Fixed(134.0),
+                check_cmd(s, if preparing { .Edit } else { .Cancel }), .Danger, 36.0)
+        }
+    }
+    if preparing { help(mut v, "intro", "Checking the project and resolving the program. Nothing has run."); return }
+    let used = std.num.min(1.0, s.check.elapsed_ms.to_f32() / s.check.timeout_ms.to_f32())
+    let track = fill(mut v, EDGE, 2.0)
+    v.row("time-bar", ui.Box { style: track, h: .Fixed(4.0) }) { mut v =>
+        let ink = fill(mut v, PRIMARY, 2.0)
+        block(mut v, "used", .Fixed(width * used), .Fixed(4.0), ink)
+    }
+    let cmd = fitted(mut v, s.check.command, width - 12.0, 13.0, code_face())
+    label(mut v, "command", cmd, 13.0, MUTED, code_face())
+    let style = card(mut v)
+    v.col("progress", ui.Box { style, gap: 9.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        kicker(mut v, "heading", "LATEST OUTPUT")
+        if s.check.recent.is_empty() { help(mut v, "empty", "Waiting for output…") }
+        else {
+            let lines = wrap(s.check.recent, 61, 129)
+            let first = lines.len() - std.num.min(lines.len(), 7u64)
+            for i in first..lines.len() {
+                let text = fitted(mut v, lines[i], width - 46.0, 13.0, code_face())
+                label(mut v, "line-$i", text, 13.0, TEXT, code_face())
+            }
+        }
+    }
+    help(mut v, "leave", "Leaving this page cancels the check. Stay here to review the final output.")
+}
+
+priv fn check_outcome(state: str) -> str {
+    match state {
+        "passed" => "Passed", "failed" => "Failed", "cancelled" => "Cancelled",
+        "timed_out" => "Timed out", "limit" => "Output limit reached", "expired" => "Review expired",
+        "unconfirmed" => "Result unconfirmed", _ => "Couldn’t run this check",
+    }
+}
+
+priv fn check_result(s: State, mut v: ui.View<Msg>, width: f32, height: f32) needs { ui.WindowHost } {
+    let c = s.check
+    let tone = if c.status == "passed" { PRIMARY } else if c.status == "failed" { DANGER } else { WARNING }
+    v.row("status", ui.Box { h: .Fixed(36.0), align: .Center, gap: 12.0 }) { mut v =>
+        label(mut v, "outcome", check_outcome(c.status), 18.0, tone, ui.FACE_SEMIBOLD)
+        v.describe_live_polite()
+        if c.elapsed_ms > 0 { help(mut v, "time", check_time(c.elapsed_ms)) }
+        gap(mut v, "gap")
+        action(mut v, "edit", "Edit command", .Fixed(139.0), check_cmd(s, .Edit), .Plain)
+    }
+    let room = height - 46.0
+    if !c.note.is_empty() {
+        let lines = wrap(c.note, 69, 3)
+        for i in 0..lines.len() { help(mut v, "note-$i", lines[i]); room -= 28.0 }
+    }
+    if !check_text(s, s.serial) {
+        if c.status == "passed" || c.status == "failed" { help(mut v, "empty", "This check produced no text output.") }
+        return
+    }
+    let b = s.review.buffer
+    let selected = !b.range.empty()
+    v.row("actions", ui.Box { h: .Fixed(34.0), align: .Center, gap: 7.0 }) { mut v =>
+        let count = b.range.end() - b.range.start()
+        let detail = if selected && c.truncated { "$count bytes  ·  truncated" }
+            else if selected { "$count bytes selected" }
+            else if c.truncated { "Output tail  ·  truncated" } else { "Check output" }
+        label(mut v, "name", detail, 13.0, if c.truncated { WARNING } else { MUTED })
+        gap(mut v, "gap")
+        if selected && width < 750.0 {
+            icon_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
+                if b.finding { .Active } else { .Quiet })
+            icon_button(mut v, "copy", "copy", "Copy selection", check_cmd(s, .Copy), .Plain)
+        } else {
+            command_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
+                if b.finding { .Active } else { .Quiet }, .Hug, 32.0)
+            command_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" },
+                check_cmd(s, .Copy), .Plain, .Hug, 32.0)
+        }
+        if selected && check_forkable(s) {
+            command_button(mut v, "fork", "square-pen", "New thread", check_cmd(s, .Fork), .Plain, .Hug, 32.0, true)
+        }
+        if check_thread(s) && selected {
+            command_button(mut v, "add", "quote", "Add to draft", check_cmd(s, .Quote), .Primary, .Hug, 32.0)
+        }
+    }
+    review_sheet(s, mut v, width, room - 81.0)
+    let hint = if !check_thread(s) { "Select output to start a new thread. Check for secrets before sharing." }
+        else if selected { "Check for secrets. Adding a selection to your draft does not send it." }
+        else { "Select output to add it to your draft. Check for secrets before sharing." }
+    help(mut v, "hint", hint)
+}
+
+priv fn check_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
+    if !check_current(s, s.serial) {
+        help(mut v, "locked", "Checks require a writable local project. Programs can modify its files.")
+        return
+    }
+    let height = v.height() - 98.0 - if s.notice.is_empty() { 0.0 } else { 47.0 }
+    v.col("review-${s.serial}", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        match s.check.phase {
+            .Input => check_entry(s, mut v, width),
+            .Ready => check_ready_view(s, mut v, width, height),
+            .Finished => check_result(s, mut v, width, height),
+            _ => check_busy(s, mut v, width),
+        }
+    }
+}

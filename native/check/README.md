@@ -1,0 +1,107 @@
+# Explicit local owner checks
+
+In a writable local project, choose **Checks** in Files or Tasks, or open
+**Project checks** from the command palette. Enter one command, select
+the time limit and choose **Review command**. Check the displayed folder
+and each argument. Click **Run check** or focus it and press Space.
+Enter can request a preview, but cannot start a command.
+
+Press Escape to cancel. Leaving the page also requests cancellation.
+The result supports search, selection and copying. In a thread, **Add to
+draft** appends the selection to a private draft for review. Sending is
+separate. Check the text for secrets before sharing it.
+
+The build includes the private sibling executable build-point-check.
+It has no core operation, remote transport, guest endpoint, worker job
+or agent tool. It does not read commands or suggestions from a project,
+a message or any settings file.
+
+## Desktop contract
+
+Spawn the helper with no arguments, piped stdin and stdout, and no
+terminal. Use a new process for every check. Each frame is one UTF-8 JSON
+object followed by LF. Do not pipeline requests. See
+../wire/src/check.blood for the typed fields and defaults.
+
+1. Within 15 seconds write a preview request such as
+   {"op":"preview","project":7,"command":"python3 -m unittest discover","progress":true}.
+   A preview accepts a registered writable project ID and explicit
+   owner-entered text. It never executes a program. An optional timeout_ms
+   between 1000 and 600000 sets the run budget. Zero chooses 120000.
+2. Read a ready frame. Display the complete canonical cwd and each argv
+   element separately, preserving quotes, spaces and empty arguments.
+   argv[0] is the resolved installed program. Show the
+   timeout and warn that the program can change files, run repository
+   scripts and access the network with the owner's privileges. A changed
+   selection or edited input needs a fresh preview.
+3. Only after explicit owner confirmation write {"op":"run","ticket":"..."}
+   with the fresh ticket from this process. Never add a command or path.
+   A valid preview waits up to 120 seconds for confirmation. Without a
+   reply it emits expired and exits. A rejected ticket ends the session.
+4. Keep stdin open and drain stdout continuously. With progress enabled,
+   running frames carry replaceable snapshots of the latest 128 bytes
+   about every 400 ms. At most 320 progress frames of at most 512 bytes
+   each are attempted. A full pipe drops progress without blocking.
+   Replace those previews with the authoritative terminal frame.
+5. To cancel, close stdin or write {"op":"cancel"}. Any input during a run
+   cancels it. Keep draining stdout until the terminal frame and EOF. Let
+   the helper stop and reap its child group. Killing the helper directly
+   can strand a separate process group.
+
+The terminal state is passed, failed, cancelled, timed_out, limit, expired
+or error. Use state to distinguish these outcomes. A nonzero code or
+signal describes a failed child. Only a passed result means success. An ordinary
+completed exchange exits the helper with status zero even when the check
+failed. Every input frame is limited to 16 KiB. Allow up to 1 MiB per
+ready or terminal frame. Both have a three-second delivery deadline.
+If the stream terminates early, lacks a complete terminal frame or has
+a nonzero helper exit, report an unconfirmed outcome. Never retry a
+possibly launched command automatically.
+
+## Language and trust limits
+
+Space separates literal arguments. Single and double quotes group text.
+A backslash quotes one character outside single quotes. Empty quoted
+strings and adjacent segments are preserved. Shell operators, globbing
+and substitution syntax must be quoted to pass as literal text. No shell,
+expansion or implicit command chaining is added. The line accepts up to
+2048 UTF-8 bytes and 64 words, including the program name. The first word
+must be a bare installed program name. Paths and environment assignments
+are rejected there.
+
+The helper reopens the owner registry, verifies the project identity and
+writable flag, takes the worker's exclusive project lock and checks
+the selected binary again. It keeps a no-follow directory descriptor
+through confirmation and enters it before spawning. The command inherits
+a fixed environment, null stdin and one merged output pipe. PATH uses
+existing locations from /opt/homebrew/bin, /usr/local/bin,
+/usr/local/go/bin, /usr/bin and /bin outside the selected project.
+There is no inherited PATH, SSH agent, provider credential, custom profile
+or user tool shim. HOME is /dev/null. Programs needing a writable home,
+a login shell, custom PATH or personal cache configuration may fail.
+
+Output is plain text with invalid UTF-8 replaced and terminal controls
+removed. The final frame retains up to 128 KiB of recent output and sets
+truncated if clipped. The helper stops the group when output exceeds
+8 MiB. The helper stores no commands, tickets or transcript on disk.
+Never log or automatically share argv, tickets or results. A selected
+program can print sensitive text, create its own files or run arbitrary
+code. Even npm test can invoke a shell through a project script.
+
+This is owner-privileged execution. The preview confirms the requested
+action. The helper runs without a sandbox, and other programs with the
+same OS identity can also invoke it. Installation directories and the owner desktop must be trusted.
+Checks cannot prevent external edits to scripts, packages or interpreters
+after review. Process-group cleanup covers ordinary descendants. A child
+that deliberately starts a separate session can escape it. Never offer
+this action to guests, agents or remote and background automation.
+
+## Testing
+
+Run blood test -k checks. using the usual native workspace toolchain.
+Run python3 -IB test/integration.py /path/to/build-point-core
+/path/to/build-point-check from this directory for process-level tests.
+Use a disconnected test environment with system Python and optional Node.
+The fixture constructs only temporary projects and a temporary profile.
+It tests identity changes, request denial, quoting, cancellation, timeouts,
+output limits, blocked progress delivery and the ordinary test runners.

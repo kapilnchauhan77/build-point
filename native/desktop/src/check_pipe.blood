@@ -1,0 +1,262 @@
+namespace studio
+
+// Tickets are process-local, never serialized in app state, sent to core,
+// or placed in a UI message. Only Run can consume a reviewed ticket.
+@derive(std.Json)
+priv struct CheckPermit { op: str = "run", ticket: str }
+
+priv struct CheckPipe {
+    serial: u64
+    command: str
+    deadline: u64
+    consent_until: u64 = 0
+    ticket: str = ""
+    displayed: str = ""
+    out: Vec<u8>
+    sent: u64 = 0
+    started: bool = false
+    began: u64 = 0
+    closed: bool = false
+    inbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    head: u64 = 0
+    scan: u64 = 0
+    progress: u64 = 0
+    eof: bool = false
+    result: Option<wire.CheckResponse> = .None
+}
+
+priv fn check_request(s: State, now: u64) -> CheckPipe {
+    let q = wire.CheckRequest { op: "preview", project: s.project, command: s.check.command.clone(),
+        progress: true, timeout_ms: s.check.timeout_ms }
+    CheckPipe { serial: s.serial, command: s.check.command.clone(), deadline: now + 20_000_000_000,
+        out: std.bytes.of_str("${std.json.encode(q)}\n") }
+}
+
+priv fn check_plan(r: wire.CheckResponse) -> str {
+    let text = "cwd       ${std.json.encode(r.cwd)}"
+    for i in 0..r.argv.len() {
+        text.push("\nargv[$i]   ${std.json.encode(r.argv[i])}")
+    }
+    move text
+}
+
+priv fn check_ready(mut s: State, mut p: CheckPipe, move reply: wire.CheckResponse, now: u64) -> bool {
+    if !reply.ok || s.check.phase != .Preparing || !p.ticket.is_empty() || p.started ||
+        reply.ticket.len() != 32 || reply.cwd != s.check.folder || !reply.cwd.starts_with("/") ||
+        reply.timeout_ms != s.check.timeout_ms || reply.argv.is_empty() || reply.argv.len() > 64 ||
+        !reply.argv[0].starts_with("/") || s.check.command != p.command { return false }
+    for i in 0..reply.ticket.len() {
+        let c = reply.ticket.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    let text = check_plan(reply)
+    if text.len() > 32_768 || hidden_format(text) { return false }
+    p.ticket = move reply.ticket
+    p.displayed = text.clone()
+    p.consent_until = now + 120_000_000_000
+    p.deadline = p.consent_until + 4_000_000_000
+    s.check.phase = .Ready
+    check_document(mut s, move text)
+    check_text(s, p.serial)
+}
+
+priv fn check_authorize(s: State, mut p: CheckPipe, now: u64) -> bool {
+    if !check_current(s, p.serial) || s.check.phase != .Starting || !s.live || s.nav.search ||
+        p.started || p.closed || p.ticket.is_empty() || now >= p.consent_until ||
+        s.check.command != p.command || s.review.buffer.serial != p.serial || !s.review.buffer.supported ||
+        !s.review.buffer.read_only || s.review.buffer.finding || s.review.buffer.locating || locked(s) ||
+        s.review.buffer.doc.text() != p.displayed || p.result.is_some() { return false }
+    let q = CheckPermit { ticket: std.mem.take(mut p.ticket) }
+    p.out = std.bytes.of_str("${std.json.encode(q)}\n")
+    p.sent = 0
+    p.deadline = now + 4_000_000_000
+    true
+}
+
+priv fn check_reply(mut s: State, mut p: CheckPipe, move r: wire.CheckResponse, now: u64) -> bool {
+    if p.result.is_some() || !check_current(s, p.serial) || r.project != s.project { return false }
+    if r.state == "ready" { return check_ready(mut s, mut p, move r, now) }
+    if !r.ticket.is_empty() || !r.argv.is_empty() || !r.cwd.is_empty() { return false }
+    if r.state == "running" {
+        if !p.started || !r.ok || p.progress >= 320 || r.output.len() > 128 ||
+            (s.check.phase != .Running && s.check.phase != .Stopping) { return false }
+        p.progress += 1
+        s.check.elapsed_ms = std.num.max(s.check.elapsed_ms, r.elapsed_ms)
+        s.check.recent = move r.output
+        return true
+    }
+    if r.output.len() > 131_072 || r.ok != (r.state == "passed") { return false }
+    if r.ok && (r.code != 0 || r.signal != 0 || !r.error.is_empty()) { return false }
+    match r.state {
+        "expired" | "cancelled" | "error" => {},
+        "passed" | "failed" | "timed_out" | "limit" => if !p.started { return false },
+        _ => return false,
+    }
+    p.result = .Some(move r)
+    p.deadline = now + 4_000_000_000
+    true
+}
+
+// A read can contain half a UTF-8 character, several snapshots, or the
+// last progress snapshot and a complete reply. Keep the terminal result
+// private until an exact frame boundary, EOF and successful helper exit.
+priv fn check_lines(mut s: State, mut p: CheckPipe, now: u64) -> bool {
+    let n = p.inbox.len()
+    let first = p.head
+    while p.scan < n {
+        let end = std.bytes.find_byte(p.inbox.view_of(), p.scan, n, '\n')
+        if end - first >= 1_048_576 { return false }
+        p.scan = end
+        if end == n { break }
+        let .Ok(text) = try p.inbox.to_str_range(first, end) else { return false }
+        let .Ok(r) = try std.json.decode<wire.CheckResponse>(text) else { return false }
+        if r.state == "running" && end - first >= 512 { return false }
+        if !check_reply(mut s, mut p, move r, now) { return false }
+        first = end + 1
+        p.scan = first
+    }
+    p.head = first
+    let rem = n - first
+    if first >= rem {
+        p.inbox.copy_within(0, first, rem)
+        p.inbox.truncate(rem)
+        p.scan -= first
+        p.head = 0
+    }
+    true
+}
+
+priv fn check_step(mut child: std.sys.IoChild, mut s: State, mut p: CheckPipe, now: u64) -> bool
+    needs { std.sys.Process } fails { std.sys.IoError, Fault } {
+    if now >= p.deadline { fail .Timeout }
+    if s.check.phase == .Stopping && !p.closed {
+        child.close_stdin()
+        p.closed = true
+        p.deadline = now + 5_000_000_000
+    }
+    if s.check.phase == .Starting && !p.ticket.is_empty() && !check_authorize(s, mut p, now) { fail .Corrupt }
+    if !p.closed && p.sent < p.out.len() {
+        let n = child.write_some(p.out.view_range(p.sent, p.out.len())) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return false,
+            e => fail e,
+        }
+        p.sent += n
+        if p.sent < p.out.len() { return false }
+        p.out = []
+        p.sent = 0
+        if s.check.phase == .Starting {
+            s.check.phase = .Running
+            s.review = TextReview {}
+            p.started = true
+            p.began = now
+            p.deadline = now + s.check.timeout_ms * 1_000_000 + 5_000_000_000
+        }
+    }
+    // Progress frames are replaceable and count-limited. Keep the time
+    // moving even when output stalls or the progress budget is exhausted.
+    if p.started && s.check.phase == .Running {
+        let ms = (now - p.began) / 1_000_000
+        s.check.elapsed_ms = std.num.max(s.check.elapsed_ms, ms)
+    }
+    if s.check.phase == .Ready {
+        let end = std.num.max(p.consent_until, now)
+        s.check.remaining = (end - now + 999_999_999) / 1_000_000_000
+    }
+    for _ in 0..16 {
+        if p.eof { break }
+        let n = child.read_stdout_within(mut p.inbox, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return false,
+            std.sys.IoError { kind: .WouldBlock, .. } => return false,
+            e => fail e,
+        }
+        if n == 0 {
+            if p.inbox.len() != 0 || !p.result.is_some() { fail .Closed }
+            p.eof = true
+        } else if !check_lines(mut s, mut p, now) { fail .Corrupt }
+    }
+    if !p.eof { return false }
+    let .Some(status) = child.try_wait()? else { return false }
+    if status != .Code(0) { fail .Closed }
+    true
+}
+
+priv fn check_finish(mut s: State, move response: wire.CheckResponse) {
+    s.serial += 1
+    s.check.phase = .Finished
+    s.check.elapsed_ms = response.elapsed_ms
+    s.check.status = move response.state
+    s.check.note = move response.error
+    s.check.truncated = response.truncated
+    s.check.recent = ""
+    s.notice = ""
+    check_document(mut s, move response.output)
+    if s.review.buffer.rows.len() > 12 || s.check.truncated {
+        let end = s.review.buffer.doc.len()
+        code_move(mut s.review.buffer, end, false)
+    }
+}
+
+priv fn close_check(move child: std.sys.IoChild) needs { std.sys.Process } {
+    // EOF is the cancellation signal. wait_within drains stdout while the
+    // helper kills and reaps its own child group. Do not kill the helper
+    // directly on a slow or failed reap.
+    let c = move child
+    c.close_stdin()
+    let status = c.wait_within(4_000_000_000) catch { std.sys.IoError { .. } => .None }
+    if status.is_some() {
+        let _ = c.wait() catch { std.sys.IoError { .. } => return }
+    } else { let _ = release(move c) }
+}
+
+priv fn drive_check(mut runner: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
+                    mut core: std.sys.IoChild, mut f: Flight, address: str) -> Flow
+    needs { ui.WindowHost, Machine } {
+    if !check_current(s, s.serial) || !s.live || s.check.phase != .Preparing {
+        check_finish(mut s, wire.CheckResponse { state: "error",
+            error: "Reconnect to the workspace and review the command again." })
+        runner.invalidate_all()
+        return .More
+    }
+    let cmd = std.sys.command(std.path.join(s.bin, "build-point-check"))
+    let .Ok(child) = try std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    }) else {
+        check_finish(mut s, wire.CheckResponse { state: "error", error: "Check helper unavailable. Verify the application build." })
+        runner.invalidate_all()
+        return .More
+    }
+    let p = check_request(s, std.sys.Clock.now())
+    let flow = Flow.More
+    let done = false
+    while flow == .More && check_current(s, p.serial) {
+        let phase = s.check.phase
+        let remaining = s.check.remaining
+        let progress = p.progress
+        let tick = s.check.elapsed_ms / 400
+        let step: Option<bool> = try check_step(mut child, mut s, mut p, std.sys.Clock.now())
+        let .Some(end) = step else { break }
+        if end { done = true; break }
+        if phase != s.check.phase || remaining != s.check.remaining ||
+            progress != p.progress || tick != s.check.elapsed_ms / 400 {
+            runner.invalidate_all()
+        }
+        flow = turn(mut runner, mut s, mut core, mut f, address, if s.check.phase == .Ready { 65 } else { 16 })
+        if phase != .Ready && s.check.phase == .Ready && check_current(s, p.serial) && flow == .More {
+            let _ = runner.send(mut s, ui.app.MAIN, .Check { serial: p.serial, action: .Focus }, dispatch)
+        }
+    }
+    close_check(move child)
+    if check_current(s, p.serial) {
+        if done && p.result is .Some(result) { check_finish(mut s, result.clone()) }
+        else {
+            check_finish(mut s, wire.CheckResponse { state: "unconfirmed",
+                error: "The helper disconnected. Check project state before trying again." })
+        }
+        runner.invalidate_all()
+        if flow == .More && !s.nav.search && check_text(s, s.serial) {
+            let serial = s.serial
+            let _ = runner.send(mut s, ui.app.MAIN, .Check { serial, action: .Focus }, dispatch)
+        }
+    }
+    flow
+}

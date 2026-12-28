@@ -1,0 +1,121 @@
+namespace checks
+
+// The single-purpose helper changes its own current directory only after
+// confirmation. Its child inherits the directory handle's identity instead
+// of resolving an untrusted path again at spawn time.
+priv extern service Platform {
+    priv fn enter(fd: i32) -> i32 = "fchdir"
+}
+
+priv fn registered(home: str, id: u64) -> point.RegisteredRoot
+    needs { point.Native, std.sys.Fs } fails { Issue } {
+    let .Some(root) = point.registered_root(home, id) else { fail .Project }
+    if !root.writable { fail .ReadOnly }
+    if root.path.len() > 4096 || root.path == "/" || !root.path.starts_with("/") ||
+        !visible(root.path) || root.device == 0 || root.inode == 0 { fail .Project }
+    let real = std.sys.Fs.resolve(root.path) catch { _ => fail .Project }
+    if real != root.path { fail .Project }
+    root.clone()
+}
+
+priv fn step_dir(parent: std.os.DirFd, path: str, depth: u64)
+    -> std.os.DirFd needs { std.os.Libc } fails { Issue } {
+    if depth > 96 { fail .Project }
+    let at = std.bytes.find_byte(path, 0, path.len(), '/')
+    let name = path[0..at]
+    if name.is_empty() || name == "." || name == ".." { fail .Project }
+    let child = parent.open_dir_at_nofollow(name) catch { _ => fail .Project }
+    errdefer std.os.DirFd.close_quiet(move child)
+    if at == path.len() { return move child }
+    let next = step_dir(child, path[at+1..path.len()], depth+1)?
+    std.os.DirFd.close_quiet(move child)
+    move next
+}
+
+priv fn pinned(root: point.RegisteredRoot) -> std.os.DirFd needs { std.os.Libc } fails { Issue } {
+    let base = std.os.DirFd.open_dir_nofollow("/") catch { _ => fail .Project }
+    defer std.os.DirFd.close_quiet(move base)
+    let dir = step_dir(base, root.path[1..root.path.len()], 0)?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    let raw = dir.fstatat(".", std.os.AT_SYMLINK_NOFOLLOW) catch { _ => fail .Project }
+    let info = std.sys.stat_meta(raw)
+    if info.kind != .Dir || info.inode != root.inode || info.dev != root.device ||
+        dir.is_linux_kernfs() { fail .Project }
+    move dir
+}
+
+// Use the same key as worker.project_lock. A check is a possible writer,
+// even when its name suggests it only reads files.
+priv fn project_lock(home: str, id: u64) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { Issue } {
+    let path = std.path.join(home, "project-$id")
+    let lock = std.sys.Fs.try_lock_path(path, .Exclusive) catch { _ => fail .Project }
+    let .Some(held) = move lock else { fail .Busy }
+    move held
+}
+
+priv fn inside(path: str, root: str) -> bool {
+    path == root || path.starts_with("$root/")
+}
+
+priv fn tool_path(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let paths: Vec<str> = []
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/local/go/bin", "/usr/bin", "/bin"] {
+        let .Ok(real) = try std.sys.Fs.resolve(dir) else { continue }
+        if inside(real, root) || inside(dir, root) || paths.contains(real) { continue }
+        if real != dir && !(dir == "/bin" && real == "/usr/bin") { continue }
+        let .Ok(info) = try std.sys.Fs.lstat(real) else { continue }
+        if info.kind != .Dir || (info.mode & 0o002) != 0 { continue }
+        paths.push(real.clone())
+    }
+    move paths
+}
+
+priv fn installation(path: str) -> bool {
+    for prefix in ["/usr/bin/", "/bin/", "/usr/lib/", "/usr/local/bin/", "/usr/local/lib/",
+                   "/usr/local/go/bin/", "/usr/local/Cellar/", "/opt/homebrew/bin/",
+                   "/opt/homebrew/lib/", "/opt/homebrew/Cellar/"] {
+        if path.starts_with(prefix) { return true }
+    }
+    false
+}
+
+@derive(Eq)
+priv struct Tool {
+    path: str
+    stamp: std.sys.Stat
+    dirs: Vec<str>
+}
+
+// Do not search the project, parent process PATH or language-specific shims.
+// Resolve symlinks for installed commands and recheck the file identity
+// before launch. Reject set-ID and group/world-writable executables.
+priv fn tool(name: str, root: str) -> Tool needs { std.sys.Fs } fails { Issue } {
+    if !executable_name(name) { fail .Program }
+    let dirs = tool_path(root)
+    for dir in dirs {
+        let candidate = std.path.join(dir, name)
+        let _ = std.sys.Fs.lstat(candidate) catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue,
+            _ => fail .Unavailable,
+        }
+        let path = std.sys.Fs.resolve(candidate) catch { _ => fail .Unavailable }
+        if !installation(path) || !visible(path) || inside(path, root) { fail .Unavailable }
+        let info = std.sys.Fs.lstat(path) catch { _ => fail .Unavailable }
+        if info.kind != .File || info.inode == 0 || (info.mode & 0o111) == 0 ||
+            (info.mode & 0o6022) != 0 { fail .Unavailable }
+        return Tool { path: path.clone(), stamp: info, dirs: dirs.clone() }
+    }
+    fail .Unavailable
+}
+
+priv fn child_command(tool: Tool, args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(tool.path)
+    for i in 1..args.len() { cmd.args.push(args[i].clone()) }
+    let path = std.text.join(tool.dirs, ":")
+    cmd.env = .Some([
+        "PATH=$path", "HOME=/dev/null", "LANG=C.UTF-8", "TERM=dumb", "NO_COLOR=1",
+        "GIT_TERMINAL_PROMPT=0", "PYTHONNOUSERSITE=1", "PYTHONUNBUFFERED=1",
+        "NPM_CONFIG_USERCONFIG=/dev/null", "NPM_CONFIG_UPDATE_NOTIFIER=false",
+    ])
+    move cmd
+}

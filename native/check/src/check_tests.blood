@@ -1,0 +1,57 @@
+namespace checks
+
+test "Check arguments support literal quoting without shell expansion" {
+    assert arguments("python3 -m unittest discover")? == ["python3", "-m", "unittest", "discover"]
+    assert arguments("  npm  test   ")? == ["npm", "test"]
+    assert arguments("go test ./...")? == ["go", "test", "./..."]
+    assert arguments("clang++ -Wall --flag='with spaces' file\\ name.cpp")? ==
+        ["clang++", "-Wall", "--flag=with spaces", "file name.cpp"]
+    assert arguments("printf '' \"\" 'á😊' a\"b\"'c' 'a\\b'")? == ["printf", "", "", "á😊", "abc", "a\\b"]
+    assert arguments("printf '$$HOME' '|;*' \\\\ ")?
+        == ["printf", "$$HOME", "|;*", "\\"]
+}
+
+test "Check inputs reject invisible characters, operators, paths and extra actions" {
+    for text in ["", " \n", "\t", "foo\nbar", "a\0b", "python3 \u{202e}flag", "npm \u{200b}test"] {
+        assert (try arguments(text)) is .Err(.Input)
+    }
+    for text in ["foo && bar", "foo|bar", "foo >file", "foo;bar", "foo *.txt", "foo ~", "foo (bar)"] {
+        assert (try arguments(text)) is .Err(.Syntax)
+    }
+    for text in ["./test", "/tmp/test", "x=1 cmd", "a/b", ".name", "--flag"] {
+        assert (try arguments(text)) is .Err(.Program)
+    }
+    for text in ["tool 'missing", "tool x\\", "tool \"unclosed"] {
+        assert (try arguments(text)) is .Err(.Quote)
+    }
+    assert (try std.json.decode<wire.CheckRequest>("{\"op\":\"run\",\"token\":\"x\"}")).is_err()
+}
+
+test "Check preview and execution cannot be combined or altered" {
+    let q = wire.CheckRequest { op: "preview", project: 2, command: "python3 test.py" }
+    assert preview_options(q)? == 120_000
+    q.timeout_ms = 600_001
+    assert (try preview_options(q)) is .Err(.Timeout)
+    q.timeout_ms = 1_000
+    assert preview_options(q)? == 1_000
+    assert (try confirmed(q, "code")) is .Err(.Review)
+    let launch = wire.CheckRequest { op: "run", ticket: "code" }
+    confirmed(launch, "code")?
+    assert (try confirmed(launch, "stale")) is .Err(.Review)
+    launch.command = "other"
+    assert (try confirmed(launch, "code")) is .Err(.Review)
+    assert (try confirmed(wire.CheckRequest { op: "cancel" }, "code")) is .Err(.Cancelled)
+}
+
+test "Output is text, never a terminal control stream" {
+    assert clean(b"a\x1b[1;31mred\x1b[0m\r\nb") == "ared\nb"
+    assert clean(b"\x1b]8;;https://invalid\x07shown\x1b]8;;\x1b\\") == "shown"
+    assert clean(b"left\x1b]52;c;hidden\x07right") == "leftright"
+    assert clean(b"ok\xff\x00\n") == "ok�\n"
+    let text = "abc\u{202e}z"
+    assert clean(text) == "abcz"
+    let captured = Capture { tail: std.bytes.Bytes.from_vec(std.bytes.of_str("abc😊text")), total: 11 }
+    let result = wire.CheckResponse {}
+    capture_text(captured, 8, mut result)
+    assert result.output == "😊text" && result.truncated
+}

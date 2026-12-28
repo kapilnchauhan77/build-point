@@ -12,6 +12,9 @@ priv fn tool_link(mut v: ui.View<Msg>, key: str, caption: str, hint: str, page: 
 }
 
 priv fn toolbox(s: State, mut v: ui.View<Msg>) {
+    if check_owner(s) {
+        tool_link(mut v, "checks", "Project checks", "Review a local command, run it and inspect the output.", .Checks)
+    }
     tool_link(mut v, "mobile", "Mobile control", "Pair your phone or give a guest access to a thread.", .Mobile)
     tool_link(mut v, "events", "Event bots", "Add project and task updates to a thread.", .Events)
     tool_link(mut v, "extensions", "Skills & plugins", "Review local instructions and run trusted plugins.", .Extensions)

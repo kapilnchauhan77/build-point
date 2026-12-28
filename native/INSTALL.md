@@ -13,13 +13,13 @@ dist/native/build-point-extensions-smoke
 bash native/tools/install.sh
 ```
 
-The two smoke tests use isolated fixtures. Omit `--tests` and both smoke commands for an ordinary build. Only the nine application executables and their resources are installed.
+The two smoke tests use isolated fixtures. Omit `--tests` and both smoke commands for an ordinary build. The installer includes the application, its helpers and resources. It skips both smoke binaries.
 
 The build bootstraps Blood 0.0.25 into the checkout, fetches dependencies pinned by `native/package.lock`, then compiles every target with `--frozen --release`. Set `BLOOD_BIN` to the absolute executable in an extracted official compiler archive to reuse it. Blood honors `BLOOD_PKG_CACHE` and `BLOOD_PKG_OFFICIAL_REPO`. The Linux script verifies its pinned wgpu-native SDK. For offline setup, supply `BP_WGPU_ARCHIVE` and `BP_WGPU_LICENSE` as paths to the matching zip and MIT license.
 
 ## Open or update
 
-The 0.6 preview includes the local file reader and editor in `build-point-project`. Keep it and the font assets with the desktop executable. On Linux, install Noto Sans CJK for Chinese, Japanese and Korean text. See [font licenses and sources](assets/FONTS.md).
+Keep the font assets, the file reader and editor (`build-point-project`) and the private [project checks](check/README.md) helper (`build-point-check`) alongside the desktop executable. The checks helper runs commands reviewed by a local owner. Use it only with trusted projects because programs can change files and use the network. On Linux, install Noto Sans CJK for Chinese, Japanese and Korean text. See [font licenses and sources](assets/FONTS.md).
 
 Upgrade both computers before testing a shared thread. Reopen the app after updating. Windows already running use their previous release. Never use two versions to edit the same thread concurrently. Owner drafts now persist by thread in the private workspace database. Older releases cannot display these drafts.
 

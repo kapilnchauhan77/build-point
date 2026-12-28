@@ -1,0 +1,9 @@
+Package {
+    name: "checks"
+    entry: "checks.main"
+    ffi: Ffi { symbols: ["fchdir"] }
+    deps: [
+        Dep { name: "wire", source: .Path { path: "../wire" } }
+        Dep { name: "point", source: .Path { path: "../engine" }, allow_ffi: true }
+    ]
+}

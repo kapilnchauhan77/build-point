@@ -50,7 +50,7 @@ priv fn review_rows(b: CodeBuffer, cols: u64) -> ReviewRows {
 }
 
 priv fn review_sheet(s: State, mut v: ui.View<Msg>, width: f32, height: f32) needs { ui.WindowHost } {
-    let hint = if s.page == .Preview { "Find in draft" } else { "Find in message" }
+    let hint = if s.page == .Checks { "Find in check" } else if s.page == .Preview { "Find in draft" } else { "Find in message" }
     flow_sheet(s.review.buffer, mut v, s.host, width, height, s.review.wrap, s.review.top, hint)
 }
 
@@ -83,7 +83,7 @@ priv fn flow_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, he
 // selection, copying and speaker attribution always use original offsets.
 priv fn review_dispatch(mut s: State, serial: u64, move edit: CodeEdit,
                         mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
-    if !review_allowed(s, serial) || s.review.show_links { return }
+    if (!review_allowed(s, serial) && !check_text(s, serial)) || s.review.show_links { return }
     let parent = review_parent(s)
     let host = s.host
     if edit is .Input { frame, event } {

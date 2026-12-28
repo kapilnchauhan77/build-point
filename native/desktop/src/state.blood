@@ -2,9 +2,10 @@ namespace studio
 
 @derive(Copy, Eq)
 priv enum Page { Chat, Project, Thread, Share, Join, Tasks, Fleet, Tools, Accounts, Browser, Detail,
-    Events, Extensions, Computer, Mobile, Archive, Preview, Reader, Files, Messages }
+    Events, Extensions, Computer, Mobile, Archive, Preview, Reader, Files, Messages, Checks }
 
 priv enum Msg {
+    Check { serial: u64, action: CheckAction }
     RequestExit, KeepEditing, DiscardFile, ResumeAfterSave
     BeginEdit { serial: u64 }, SaveFile { serial: u64 }
     Browse { action: FileAction }, SearchProject
@@ -59,6 +60,7 @@ priv struct State {
     reader: Reader = Reader {}
     review: TextReview = TextReview {}
     handoff: Handoff = Handoff {}
+    check: LocalCheck = LocalCheck {}
     serial: u64 = 0
     local_notes: Vec<DeskDraft> = []
     copy_until: u64 = 0
@@ -232,11 +234,13 @@ priv fn clear_invite(mut s: State) {
 priv fn show(mut s: State, page: Page) {
     if guest(s) && page != .Chat && page != .Detail && page != .Preview && page != .Reader { return }
     if page == .Reader && !reader_allowed(s, s.serial) { return }
+    if page == .Checks && !check_owner(s) { return }
     if page == .Files && (guest(s) || s.ended || s.project == 0) { return }
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
         s.handoff = Handoff {}
-        if review_page(s) { s.review = TextReview {} }
+        if review_page(s) || s.page == .Checks { s.review = TextReview {} }
+        if s.page == .Checks { s.check = LocalCheck {} }
         close_context(mut s)
         if s.page == .Messages || (s.messages.busy && s.page == .Chat) { forget_messages(mut s) }
         if s.page == .Reader && s.deferred_archive { select_thread(mut s, s.project, 0) }
@@ -264,6 +268,7 @@ priv fn show(mut s: State, page: Page) {
         s.writable = false
         s.notice = ""
         s.page = page
+        if page == .Checks { open_check(mut s) }
         if page == .Files && s.files.project != s.project { start_files(mut s, false) }
         else if page == .Files && s.files.refresh { load_files(mut s, s.files.start) }
         s.fleet = wire.Response {}
@@ -523,6 +528,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     match move msg {
         .Code { .. } => {},
+        .Check { serial, action } => check_action(mut s, serial, move action, mut cmds),
         .RequestExit => {},
         .BeginEdit { serial } => begin_edit(mut s, serial, mut cmds),
         .SaveFile { serial } => save_file(mut s, serial),

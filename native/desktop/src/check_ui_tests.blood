@@ -1,0 +1,175 @@
+namespace studio
+
+priv fn check_sample() -> State {
+    let s = State { thread: 3, project: 1, live: true, reload: false }
+    s.catalog = wire.Response { ok: true, projects: [wire.Project { id: 1, path: "/fixture/project", write: true }] }
+    s.snapshot = wire.Response { ok: true, thread: 3, project: 1 }
+    event(mut s, .Show(.Checks))
+    event(mut s, check_cmd(s, .Text("python3 test.py \"two words\" ''")))
+    s
+}
+
+priv fn check_sample_plan(mut s: State) -> CheckPipe {
+    event(mut s, check_cmd(s, .Preview))
+    let p = check_request(s, 100)
+    let r = wire.CheckResponse { ok: true, project: 1, state: "ready", cwd: "/fixture/project",
+        ticket: "a".repeat(32), timeout_ms: s.check.timeout_ms, argv: ["/usr/bin/python3", "test.py", "two words", ""] }
+    assert check_reply(mut s, mut p, move r, 300)
+    move p
+}
+
+test "Check GUI requires a local writable owner and discards stale actions on edit or navigation" {
+    let s = check_sample()
+    let p = check_sample_plan(mut s)
+    assert s.page == .Checks && check_can_run(s) && s.pending.op.is_empty()
+    let run = check_cmd(s, .Run)
+    event(mut s, check_cmd(s, .Edit))
+    event(mut s, move run)
+    assert s.check.phase == .Input && !s.check.command.is_empty() && !check_current(s, p.serial)
+    let _ = check_sample_plan(mut s)
+    event(mut s, .Back)
+    assert s.page != .Checks && s.check.command.is_empty() && s.review.buffer.doc.len() == 0
+    s.token = "visitor"
+    event(mut s, .Show(.Checks))
+    assert s.page != .Checks && !check_owner(s)
+    s.token = ""
+    s.remote = "peer"
+    event(mut s, .Show(.Checks))
+    assert s.page != .Checks && !check_owner(s)
+    s.remote = ""
+    s.catalog.projects[0].write = false
+    event(mut s, .Show(.Checks))
+    assert !check_current(s, s.serial)
+    event(mut s, check_cmd(s, .Preview))
+    assert s.check.phase == .Input && s.pending.op.is_empty()
+}
+
+test "Check GUI consumes a preview once and sends only its ticket after owner confirmation" {
+    let s = check_sample()
+    let p = check_sample_plan(mut s)
+    let text = s.review.buffer.doc.text()
+    assert text == "cwd       \"/fixture/project\"\nargv[0]   \"/usr/bin/python3\"\nargv[1]   \"test.py\"\nargv[2]   \"two words\"\nargv[3]   \"\""
+    assert !text.contains(p.ticket) && !check_authorize(s, mut p, 500)
+    assert (p.out.to_str() ?? "").contains("\"op\":\"preview\"")
+    event(mut s, check_cmd(s, .Run))
+    assert s.check.phase == .Starting
+    assert !check_authorize(s, mut p, 120_000_000_300)
+    s.thread = 8
+    assert !check_authorize(s, mut p, 500)
+    s.thread = 3
+    s.live = false
+    assert !check_authorize(s, mut p, 500)
+    s.live = true
+    s.check.command = "other"
+    assert !check_authorize(s, mut p, 500)
+    s.check.command = p.command.clone()
+    s.review.buffer.read_only = false
+    assert !check_authorize(s, mut p, 500)
+    s.review.buffer.read_only = true
+    p.displayed.push("!")
+    assert !check_authorize(s, mut p, 500)
+    p.displayed = s.review.buffer.doc.to_str()
+    assert check_authorize(s, mut p, 500) && p.ticket.is_empty()
+    assert !check_authorize(s, mut p, 500)
+    let sent = p.out.to_str() ?? ""
+    assert sent == "{\"op\":\"run\",\"ticket\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n"
+}
+
+priv fn check_test_draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    check_view(s, mut v, 635.0)
+}
+
+test "Check GUI even a focused confirmation button ignores repeated Return and requires deliberate Space" {
+    provide { ui.WindowHost } {
+        let s = check_sample()
+        let _ = check_sample_plan(mut s)
+        let w = ui.Scene.open<Msg>(256, 635.0, 605.0)
+        let shell = ui.Window.headless(.Dark)
+        let button = ui.key("review-${s.serial}").child("confirm").child("run")
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_test_draw)
+        w.input_with(mut s, .Focus { id: button }, check_test_draw, composer_test_on)
+        assert w.focused() == button
+        for _ in 0..3 {
+            w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, check_test_draw, composer_test_on)
+            assert s.check.phase == .Ready && !s.notice.is_empty()
+        }
+        w.input_with(mut s, .Key { key: .Space, mods: ui.Mods {} }, check_test_draw, composer_test_on)
+        assert s.check.phase == .Starting && s.pending.op.is_empty()
+        event(mut s, check_cmd(s, .Cancel))
+        assert s.check.phase == .Stopping
+    }
+}
+
+test "Check GUI keeps partial progress separate from the terminal result and rejects extra frames" {
+    let s = check_sample()
+    let p = check_sample_plan(mut s)
+    event(mut s, check_cmd(s, .Run))
+    assert check_authorize(s, mut p, 400)
+    s.check.phase = .Running
+    p.started = true
+    let progress = wire.CheckResponse { ok: true, state: "running", project: 1, output: "étape", elapsed_ms: 401 }
+    let last = wire.CheckResponse { state: "failed", project: 1, output: "failure", code: 3 }
+    let frame = std.json.encode(progress)
+    for i in 0..frame.len() {
+        p.inbox.push_byte(frame.byte(i))
+        assert check_lines(mut s, mut p, 600) && p.progress == 0
+    }
+    p.inbox.push_str("\n$frame\n${std.json.encode(last)}\n")
+    assert check_lines(mut s, mut p, 700) && p.progress == 2
+    assert s.check.phase == .Running && s.check.recent == "étape" && p.inbox.len() == 0
+    assert p.result.is_some() && !check_reply(mut s, mut p, move last, 701)
+}
+
+test "Check GUI quotes only selected result bytes to the current private draft without sending" {
+    let s = check_sample()
+    let _ = check_sample_plan(mut s)
+    s.draft = "Existing text"
+    s.review.buffer.range = ui.FieldSelection { caret: 12 }
+    event(mut s, check_cmd(s, .Quote))
+    assert s.draft == "Existing text"
+    check_finish(mut s, wire.CheckResponse { project: 1, state: "failed", output: "private\ncafé\tfailed\nother\n" })
+    let .Some(span) = code_address(s.review.buffer, "2-2") else { assert false; return }
+    s.review.buffer.range = span
+    event(mut s, check_cmd(s, .Copy))
+    assert s.copy_now == "café\tfailed"
+    s.snapshot.project = 8
+    event(mut s, check_cmd(s, .Quote))
+    assert s.draft == "Existing text" && s.page == .Checks
+    s.snapshot.project = 1
+    event(mut s, check_cmd(s, .Quote))
+    assert s.draft.starts_with("Existing text\nLocal check output, line 2\n")
+    assert s.draft.contains("\ncafé\tfailed\n") && !s.draft.contains("private") && !s.draft.contains("other")
+    assert s.page == .Chat && s.pending.op.is_empty() && s.targets.is_empty() && s.check.command.is_empty()
+}
+
+test "only a selected final result can start a new, private and unsent check discussion" {
+    let s = check_sample()
+    let _ = check_sample_plan(mut s)
+    s.draft = "Keep this"
+    s.review.buffer.range = ui.FieldSelection { caret: 12 }
+    event(mut s, check_cmd(s, .Fork))
+    assert !preparing(s) && s.page == .Checks
+    check_finish(mut s, wire.CheckResponse { project: 1, state: "failed", output: "private\ncafé\tfailed\nother\n" })
+    let .Some(span) = code_address(s.review.buffer, "2-2") else { assert false; return }
+    s.review.buffer.range = span
+    s.snapshot.project = 8
+    event(mut s, check_cmd(s, .Fork))
+    assert !preparing(s) && s.page == .Checks
+    s.snapshot.project = 1
+    event(mut s, check_cmd(s, .Fork))
+    assert preparing(s) && s.draft == "Keep this" && s.pending.op.is_empty() && s.handoff.agents.is_empty()
+    assert s.handoff.body.contains("\ncafé\tfailed\n") && !s.handoff.body.contains("private") && !s.handoff.body.contains("other")
+    assert s.check.command.is_empty() && s.review.buffer.doc.len() == 0
+}
+
+test "Check GUI accepts the entire bounded output tail including more than 65536 blank lines" {
+    let s = check_sample()
+    let body = "\n".repeat(131_069)
+    body.push("end")
+    check_finish(mut s, wire.CheckResponse { ok: true, project: 1, state: "passed", output: move body, truncated: true })
+    assert check_text(s, s.serial) && s.review.buffer.rows.len() == 131_070
+    assert s.review.buffer.range.caret == 131_072 && s.review.buffer.doc.text().ends_with("end")
+    event(mut s, check_cmd(s, .Copy))
+    assert s.copy_now.len() == 131_072 && s.copy_now.ends_with("end")
+}

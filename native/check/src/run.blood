@@ -1,0 +1,80 @@
+namespace checks
+
+priv const TICK: u64 = 20_000_000
+priv const REPORT: u64 = 400_000_000
+priv const REPORT_COUNT: u64 = 320
+
+priv fn pump(mut child: std.sys.IoChild, mut log: Capture, start: u64, plan: wire.CheckResponse,
+             updates: bool) -> std.sys.Exit needs { Access } fails { Issue } {
+    let budget = plan.timeout_ms * 1_000_000
+    let eof = false
+    let reported = start
+    let reports = 0u64
+    loop {
+        if cancelled() { fail .Cancelled }
+        let now = std.sys.Clock.now()
+        let elapsed = now - start
+        if elapsed >= budget { fail .TimedOut }
+        if updates && reports < REPORT_COUNT && now - reported >= REPORT {
+            let reply = wire.CheckResponse {
+                ok: true, state: "running", project: plan.project, elapsed_ms: elapsed / 1_000_000,
+            }
+            capture_text(log, 128, mut reply)
+            progress(reply)?
+            reports += 1
+            reported = now
+        }
+        let wait = std.num.min(TICK, budget - elapsed)
+        if eof {
+            let exited = child.wait_within(wait) catch {
+                std.sys.IoError { kind: .TimedOut, .. } => fail .TimedOut,
+                _ => fail .Failed,
+            }
+            if exited is .Some(status) { return status }
+            continue
+        }
+        let count = child.read_stdout_within(mut log.tail, wait) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            _ => fail .Failed,
+        }
+        if count == 0 { eof = true }
+        else { account(mut log, count)? }
+    }
+}
+
+priv fn outcome(status: std.sys.Exit) -> wire.CheckResponse {
+    match status {
+        .Code { code } => if code == 0 {
+            wire.CheckResponse { ok: true, state: "passed" }
+        } else {
+            wire.CheckResponse { state: "failed", code: code.to_u64(), error: "The check exited with code $code." }
+        },
+        .Signal { number } => wire.CheckResponse {
+            state: "failed", signal: number.to_u64(), error: "The check ended on signal $number.",
+        },
+        .Unknown => failure(.Failed),
+    }
+}
+
+priv fn run(mut cmd: std.sys.Command, plan: wire.CheckResponse, updates: bool)
+    -> wire.CheckResponse needs { Access } fails { Issue } {
+    cmd.timeout_ns = plan.timeout_ms * 1_000_000
+    if cancelled() { fail .Cancelled }
+    let start = std.sys.Clock.now()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+    }) catch { _ => fail .Unavailable }
+    let log = Capture {}
+    let result = try pump(mut child, mut log, start, plan, updates)
+    // A successful pump has already reaped the leader. Abort also cleans
+    // up any ordinary descendants still in the retained process group.
+    std.sys.IoChild.abort(move child)
+    let reply = match result {
+        .Ok(status) => outcome(status),
+        .Err(issue) => failure(issue),
+    }
+    reply.project = plan.project
+    reply.elapsed_ms = (std.sys.Clock.now() - start) / 1_000_000
+    capture_text(log, RETAIN, mut reply)
+    move reply
+}

@@ -21,6 +21,10 @@ priv fn search_id() -> ui.Id {
 }
 
 priv fn focus_entry(s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.page == .Checks {
+        if s.check.phase == .Input { cmds.focus(check_input_id(s)) }
+        return
+    }
     if s.page == .Share {
         cmds.focus(if s.code.is_empty() { invite_card(s).child("person") } else { invite_primary(s) })
         return
@@ -131,6 +135,10 @@ priv fn commands(s: State) -> Vec<Choice> {
     if s.project != 0 {
         actions.push(Choice { text: "Files & changes", icon: "files", page: .Files, hint: shortcut("J"),
             tags: "source code editor attach git diff review browse" })
+        if check_owner(s) {
+            actions.push(Choice { text: "Project checks", icon: "list-checks", page: .Checks,
+                tags: "run tests command verify lint local owner" })
+        }
         actions.push(Choice { text: "Thread archive", icon: "archive", page: .Archive, tags: "restore" })
     }
     for item in actions {
@@ -168,7 +176,8 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
         v.key(.Enter, ui.Mods {}, .Choose(s.nav.cursor))
         return
     }
-    if review_page(s) { review_shortcuts(s, mut v) }
+    if s.page == .Checks { check_shortcuts(s, mut v) }
+    else if review_page(s) { review_shortcuts(s, mut v) }
     else if s.page == .Reader {
         let undo = active_hunk(s)
         if undo != 0 {

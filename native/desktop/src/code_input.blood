@@ -256,6 +256,7 @@ priv fn code_input(b: CodeBuffer, f: CodeFrame, move e: ui.InputEvent) -> ui.Rep
             if !b.mark.is_empty() {
                 if !(key is .Escape) { return .Take }
             } else {
+                if b.tab_navigation && key is .Tab { return .Pass }
                 if key is .Enter && e.mods.cmd && !e.mods.opt && !e.mods.shift {
                     if repeat || b.range.empty() || b.finding || b.locating { return .Take }
                     return .Send(.QuoteCode(b.serial))

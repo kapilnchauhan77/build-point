@@ -40,6 +40,7 @@ priv struct CodeBuffer {
     serial: u64 = 0
     supported: bool = false
     read_only: bool = false
+    tab_navigation: bool = false
     notice: str = ""
     doc: ui.doc.Document = ui.doc.Document.new("", ui.doc.HistoryLimit {})
     range: ui.FieldSelection = ui.FieldSelection {}
@@ -222,8 +223,8 @@ priv fn code_reindex(mut b: CodeBuffer, delta: ui.doc.EditDelta) {
     }
 }
 
-priv fn code_open(move text: str, path: str, serial: u64) -> CodeBuffer {
-    if text.len() > CODE_MAX_BYTES || std.bytes.count_byte(text, 10u8) >= CODE_MAX_LINES {
+priv fn code_open(move text: str, path: str, serial: u64, max_lines: u64 = CODE_MAX_LINES) -> CodeBuffer {
+    if text.len() > CODE_MAX_BYTES || std.bytes.count_byte(text, 10u8) >= max_lines {
         return CodeBuffer { serial, read_only: true, notice: "File too large for this editor." }
     }
     if !code_check(text) {

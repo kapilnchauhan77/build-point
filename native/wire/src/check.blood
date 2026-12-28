@@ -1,0 +1,32 @@
+namespace wire
+
+// One local owner helper per check. The first request asks for a preview,
+// never for execution. Submit only the returned one-use ticket on run.
+// Keep stdin open while running. Closing it cancels the whole child group.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct CheckRequest {
+    pub op: str = ""          // preview, run or cancel
+    pub project: u64 = 0      // registered writable ID, preview only
+    pub command: str = ""     // user-entered literal, preview only
+    pub timeout_ms: u64 = 0   // 0 chooses two minutes
+    pub progress: bool = false
+    pub ticket: str = ""      // run only
+}
+
+@derive(std.Json)
+pub struct CheckResponse {
+    pub ok: bool = false
+    pub state: str = ""       // ready, running, passed, failed, cancelled, timed_out, expired, limit or error
+    pub project: u64 = 0
+    @std.Json(omit_empty) pub cwd: str = ""
+    @std.Json(omit_empty) pub argv: Vec<str> = []
+    @std.Json(omit_empty) pub ticket: str = ""
+    pub timeout_ms: u64 = 0
+    @std.Json(omit_empty) pub output: str = ""
+    pub truncated: bool = false
+    pub code: u64 = 0
+    pub signal: u64 = 0
+    pub elapsed_ms: u64 = 0
+    @std.Json(omit_empty) pub error: str = ""
+}

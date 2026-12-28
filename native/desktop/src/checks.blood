@@ -1,0 +1,147 @@
+namespace studio
+
+// The helper and the UI have separate lifetimes. Only the active local
+// project, thread and review serial can authorize a transition. The ticket
+// stays in the helper transport, outside the page and accessibility tree.
+@derive(Copy, Eq)
+priv enum CheckPhase { Input, Preparing, Ready, Starting, Running, Stopping, Finished }
+
+priv enum CheckAction {
+    Text { value: str }, Timeout, Preview, Edit, Run, Cancel, Copy, Quote, Fork, Hint, Focus
+}
+
+priv struct LocalCheck {
+    project: u64 = 0
+    thread: u64 = 0
+    folder: str = ""
+    command: str = ""
+    timeout_ms: u64 = 120_000
+    phase: CheckPhase = .Input
+    elapsed_ms: u64 = 0
+    remaining: u64 = 120
+    status: str = ""
+    note: str = ""
+    recent: str = ""
+    truncated: bool = false
+}
+
+priv fn check_owner(s: State) -> bool {
+    !s.ended && !guest(s) && s.remote.is_empty() && s.aux.peer.is_empty() &&
+        s.project != 0 && !current_folder(s).is_empty()
+}
+
+priv fn check_writable(s: State) -> bool {
+    if !check_owner(s) { return false }
+    for p in s.catalog.projects { if p.id == s.project { return p.write } }
+    false
+}
+
+priv fn check_current(s: State, serial: u64) -> bool {
+    s.page == .Checks && serial != 0 && s.serial == serial && check_writable(s) &&
+        s.check.project == s.project && s.check.thread == s.thread && s.check.folder == current_folder(s)
+}
+
+priv fn check_text(s: State, serial: u64) -> bool {
+    check_current(s, serial) && (s.check.phase == .Ready || s.check.phase == .Finished) &&
+        s.review.buffer.serial == serial && s.review.buffer.supported && s.review.buffer.read_only
+}
+
+priv fn check_input_id(s: State) -> ui.Id { review_parent(s).child("entry").child("command") }
+
+priv fn check_cmd(s: State, move action: CheckAction) -> Msg {
+    .Check { serial: s.serial, action: move action }
+}
+
+priv fn open_check(mut s: State) {
+    s.serial += 1
+    s.check = LocalCheck { project: s.project, thread: s.thread, folder: current_folder(s) }
+    s.review = TextReview {}
+}
+
+priv fn edit_check(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let command = std.mem.take(mut s.check.command)
+    let limit = s.check.timeout_ms
+    open_check(mut s)
+    s.check.command = move command
+    s.check.timeout_ms = limit
+    s.notice = ""
+    cmds.focus(check_input_id(s))
+}
+
+priv fn check_document(mut s: State, move body: str) {
+    s.review = TextReview {}
+    if body.is_empty() { return }
+    // Even a retained tail made entirely of line breaks remains selectable.
+    let b = code_open(move body, "", s.serial, 131_073)
+    b.read_only = true
+    b.tab_navigation = true
+    s.review.buffer = move b
+}
+
+priv fn check_can_run(s: State) -> bool {
+    check_text(s, s.serial) && s.check.phase == .Ready && s.check.remaining > 0 &&
+        s.live && !s.nav.search && !s.review.buffer.finding && !s.review.buffer.locating && !locked(s)
+}
+
+priv fn check_thread(s: State) -> bool {
+    can_post(s) && s.snapshot.ok && s.snapshot.project == s.project && s.snapshot.thread == s.thread
+}
+
+priv fn check_forkable(s: State) -> bool {
+    !s.deferred_archive && s.live && (s.thread == 0 || check_thread(s))
+}
+
+priv fn check_add(mut s: State, fork: bool, mut cmds: ui.Cmds<Msg>) {
+    if s.check.phase != .Finished || !check_text(s, s.serial) ||
+        (if fork { !check_forkable(s) } else { !check_thread(s) }) || locked(s) { return }
+    let .Some(pick) = code_pick(s.review.buffer) else {
+        s.notice = "Select the output to include in your draft."
+        return
+    }
+    let where = if pick.first == pick.last { "line ${pick.first}" } else { "lines ${pick.first}–${pick.last}" }
+    let label = Excerpt { source: "Local check output", where, lang: "text" }
+    if fork { prepare_excerpt(mut s, label, pick.text, mut cmds) }
+    else { insert_excerpt(mut s, label, pick.text) }
+}
+
+priv fn check_action(mut s: State, serial: u64, move action: CheckAction, mut cmds: ui.Cmds<Msg>) {
+    if !check_current(s, serial) || s.nav.search { return }
+    let phase = s.check.phase
+    match move action {
+        .Text { value } => if phase == .Input {
+            s.check.command = move value
+            s.notice = ""
+        },
+        .Timeout => if phase == .Input {
+            let ms = s.check.timeout_ms
+            s.check.timeout_ms = if ms == 120_000 { 600_000 } else if ms == 600_000 { 30_000 } else { 120_000 }
+        },
+        .Preview => if phase == .Input && !locked(s) {
+            if !s.live { s.notice = "Wait for the workspace to reconnect."; return }
+            if s.check.command.trim().is_empty() || s.check.command.len() > 2048 {
+                s.notice = "Enter one command up to 2,048 bytes."
+                cmds.focus(check_input_id(s))
+                return
+            }
+            s.serial += 1
+            s.check.phase = .Preparing
+            s.notice = ""
+        },
+        .Edit => if phase == .Ready || phase == .Finished || phase == .Preparing {
+            edit_check(mut s, mut cmds)
+        },
+        .Run => if check_can_run(s) {
+            s.check.phase = .Starting
+            s.notice = ""
+        },
+        .Cancel => if phase == .Starting || phase == .Running { s.check.phase = .Stopping },
+        .Focus => if check_text(s, serial) { review_focus(s, mut cmds) },
+        .Hint => if phase == .Ready { s.notice = "Click Run check or press Space while that button is focused." },
+        .Copy => if phase == .Finished && check_text(s, serial) {
+            if code_pick(s.review.buffer) is .Some(pick) { s.copy_now = pick.text.clone() }
+            else { s.copy_now = s.review.buffer.doc.to_str() }
+        },
+        .Quote => check_add(mut s, false, mut cmds),
+        .Fork => check_add(mut s, true, mut cmds),
+    }
+}
