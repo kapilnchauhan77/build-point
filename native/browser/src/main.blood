@@ -4,13 +4,16 @@ priv const SOURCE_INPUT_LIMIT: u64 = 65_536
 
 // One bounded JSON line. Validate every item before either native host sees
 // any of them. Keep source order and do not resolve hosts or load a page.
-priv fn review_sources(raw: str) -> Option<Vec<str>> {
+priv fn input_line(raw: str) -> Option<str> {
     if raw.len() > SOURCE_INPUT_LIMIT { return .None }
     let end = if raw.ends_with("\r\n") { "\r\n" } else { "\n" }
     let line = std.text.strip_suffix(raw, end) ?? raw.clone()
     if line.contains("\n") || line.contains("\r") || line.contains("\0") { return .None }
-    let .Ok(pages) = try std.json.decode<Vec<str>>(line) else { return .None }
-    if pages.len() < 2 || pages.len() > 5 { return .None }
+    .Some(move line)
+}
+
+priv fn valid_pages(pages: Vec<str>, minimum: u64) -> Option<Vec<str>> {
+    if pages.len() < minimum || pages.len() > REFERENCE_COUNT { return .None }
     let result: Vec<str> = []
     for source in pages {
         if source.contains("\n") || source.contains("\r") || source.contains("\0") { return .None }
@@ -18,6 +21,20 @@ priv fn review_sources(raw: str) -> Option<Vec<str>> {
         result.push(page.text.clone())
     }
     .Some(move result)
+}
+
+priv fn review_sources(raw: str) -> Option<Vec<str>> {
+    let .Some(line) = input_line(raw) else { return .None }
+    let .Ok(pages) = try std.json.decode<Vec<str>>(line) else { return .None }
+    valid_pages(pages, 2)
+}
+
+priv fn checked_sources(raw: str) -> Option<wire.PageCheck> {
+    let .Some(line) = input_line(raw) else { return .None }
+    let .Ok(request) = try std.json.decode<wire.PageCheck>(line) else { return .None }
+    if !wire.valid_page_term(request.term) { return .None }
+    let .Some(pages) = valid_pages(request.pages, 1) else { return .None }
+    .Some(wire.PageCheck { pages: move pages, term: request.term.clone() })
 }
 
 priv fn line_address(raw: str) -> Option<std.url.Url> {
@@ -34,15 +51,17 @@ priv fn page_argument(arg: str) -> Option<std.url.Url> needs { std.sys.Stdio } {
     line_address(line)
 }
 
-priv fn sources(arg: str, agent: bool) -> Option<Vec<str>> needs { std.sys.Stdio } {
-    if arg == "--links-stdin" {
+priv fn sources(arg: str, agent: bool) -> Option<wire.PageCheck> needs { std.sys.Stdio } {
+    if arg == "--links-stdin" || arg == "--check-stdin" {
         if !agent { return .None }
         let .Ok(bytes) = try std.sys.Stdio.read_all_bytes(SOURCE_INPUT_LIMIT) else { return .None }
         let .Ok(payload) = try bytes.to_str() else { return .None }
-        return review_sources(payload)
+        if arg == "--check-stdin" { return checked_sources(payload) }
+        let .Some(pages) = review_sources(payload) else { return .None }
+        return .Some(wire.PageCheck { pages: move pages, term: "" })
     }
     let .Some(page) = page_argument(arg) else { return .None }
-    .Some([page.text.clone()])
+    .Some(wire.PageCheck { pages: [page.text.clone()], term: "" })
 }
 
 priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, Gtk, Mac } {
@@ -50,16 +69,21 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, Gtk, Mac } {
     if !agent && args.len() != 1 || args.len() == 1 && args[0] == "--help" {
         std.sys.Stdio.eprintln("Usage: build-point-browser [--agent] <http(s) URL | --stdin>")
         std.sys.Stdio.eprintln("       build-point-browser --agent --links-stdin")
+        std.sys.Stdio.eprintln("       build-point-browser --agent --check-stdin")
         std.sys.Stdio.eprintln("Use --links-stdin for a JSON line of 2–5 URLs. Each source waits for Open.")
+        std.sys.Stdio.eprintln("Use --check-stdin for a JSON object with pages (1–5 links) and term (1–256 bytes).")
+        std.sys.Stdio.eprintln("Open each page to check it. Keep result adds a finding to the review list.")
         std.sys.Stdio.eprintln("Use --stdin for a single URL up to 4096 bytes followed by EOF.")
         std.sys.Stdio.eprintln("Find searches the current page. Press Ctrl+F or Command+F, enter text and press Enter. Escape closes Find.")
         std.sys.Stdio.eprintln("Agent mode waits for approval before opening. Copy text on the page, then choose Paste selection to review it.")
         std.sys.Stdio.eprintln("Add a link or text to the draft, or use Keep page to collect up to five references before choosing Add to draft.")
-        std.sys.Stdio.eprintln("Returns one JSON line with url, title and optional pasted selection or additional references. Closing cancels.")
+        std.sys.Stdio.eprintln("Returns one JSON line with url, title and any kept text, findings or additional references. Closing cancels.")
         return if args.len() == 1 { 0 } else { 1 }
     }
-    let .Some(pages) = sources(args[args.len() - 1], agent) else {
-        if args[args.len() - 1] == "--links-stdin" {
+    let .Some(request) = sources(args[args.len() - 1], agent) else {
+        if args[args.len() - 1] == "--check-stdin" {
+            std.sys.Stdio.eprintln("A page check requires --agent, 1–5 HTTP or HTTPS pages and one search phrase up to 256 bytes.")
+        } else if args[args.len() - 1] == "--links-stdin" {
             std.sys.Stdio.eprintln("Review lists require --agent and 2–5 HTTP or HTTPS links without credentials.")
         } else {
             std.sys.Stdio.eprintln("Expected an absolute HTTP or HTTPS address without credentials.")
@@ -69,13 +93,16 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, Gtk, Mac } {
     provide { std.mem.Arena } {
         // Validated absolute URLs cannot contain literal newlines. The two
         // native hosts receive the same private, in-memory list.
+        let pages = request.pages
+        let .Ok(term) = try std.ffi.CStr.from_str(request.term) else { return 1 }
         let .Ok(list) = try std.ffi.CStr.from_str(std.text.join(pages, "\n")) else { return 1 }
         if std.os.target() is .Linux {
             let .Ok(url) = try std.ffi.CStr.from_str(pages[0]) else { return 1 }
-            return linux(url, agent, list, pages.len())
+            return linux(url, agent, list, pages.len(), term)
         }
         if std.os.target() is .MacOs {
-            return Mac.open(list, if agent { 1 } else { 0 }, Mac.allowed().raw(), Mac.capture().raw(), Mac.research().raw()).to_u8()
+            return Mac.open(list, if agent { 1 } else { 0 }, Mac.allowed().raw(), Mac.capture().raw(),
+                Mac.research().raw(), term).to_u8()
         }
         2
     }

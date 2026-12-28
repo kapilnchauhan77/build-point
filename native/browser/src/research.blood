@@ -6,6 +6,14 @@ priv const REFERENCE_COUNT: u64 = 5
 priv const REFERENCE_LIMIT: u64 = 8192
 priv const STATE_LIMIT: u64 = 16384
 
+// A native WebKit Find result describes one search at a point in time.
+// Escape quotes so a phrase cannot add a second status.
+priv fn check_note(term: str, found: bool) -> str {
+    if !wire.valid_page_term(term) { return "" }
+    let status = if found { "Found" } else { "No match" }
+    "$status in a case-insensitive page search for ${std.json.encode(term)}"
+}
+
 @derive(std.Json)
 priv struct Research {
     items: Vec<Capture> = []

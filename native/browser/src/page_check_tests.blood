@@ -1,0 +1,67 @@
+namespace browser
+
+test "A page check parses one approved search over one to five sources" {
+    let q = wire.PageCheck { pages: ["https://EXAMPLE.org/check"], term: "Build is ready ✓" }
+    let raw = std.json.encode(q)
+    for end in ["", "\n", "\r\n"] {
+        let .Some(ok) = checked_sources("$raw$end") else { assert false; return }
+        assert ok.term == q.term && ok.pages == ["https://example.org/check"]
+    }
+    for i in 1..5 { q.pages.push("http://127.0.0.1:3000/$i") }
+    let .Some(all) = checked_sources(std.json.encode(q)) else { assert false; return }
+    assert all.pages.len() == 5 && all.pages[4] == q.pages[4]
+    q.pages.push("https://example.org/6")
+    assert checked_sources(std.json.encode(q)).is_none()
+    q.pages = ["https://example.org/check", "file:///tmp/blocked"]
+    assert checked_sources(std.json.encode(q)).is_none()
+    q.pages = []
+    assert checked_sources(std.json.encode(q)).is_none()
+    provide { std.sys.Host } {
+        assert sources("--check-stdin", false).is_none()
+    }
+}
+
+test "Keep the page check protocol distinct from links, commands and multiline data" {
+    let pages = "[\"https://example.org/\"]"
+    for raw in ["", "{}", "null", pages.clone(), "{\"pages\":$pages}",
+        "{\"pages\":$pages,\"term\":\"verify\",\"open\":true}",
+        "{\"pages\":$pages,\"term\":\"first\",\"term\":\"second\"}",
+        "{\"pages\":[],\"term\":\"verify\",\"pages\":$pages}",
+        "{\"pages\":$pages,\n\"term\":\"verify\"}",
+        "{\"pages\":$pages,\"term\":\"verify\"}\n{}",
+        "{\"pages\":$pages,\"term\":\"yes\\u0000no\"}",
+        "{\"pages\":$pages,\"term\":\"A\\u202eB\"}"] {
+        assert checked_sources(raw).is_none()
+    }
+}
+
+test "Search terms are trimmed single lines with bounded UTF-8 size" {
+    for term in ["", " ", " leading", "trailing ", "\rstart", "a\u{7f}b", "a\nb", "\t", "a\0b",
+        "a\u{85}b", "a\u{061c}b", "a\u{200e}b", "a\u{200f}b", "a\u{2028}b", "a\u{202e}b",
+        "a\u{2066}b", "a\u{2069}b", "a\u{feff}b"] {
+        assert !wire.valid_page_term(term)
+        assert check_note(term, false).is_empty()
+    }
+    let limit = "é"
+    for _ in 0..7 { limit.push(limit.clone()) }
+    assert limit.len() == 256 && wire.valid_page_term(limit)
+    assert !wire.valid_page_term("$limit!")
+}
+
+test "Only explicitly kept findings leave the browser, with sanitized links" {
+    let term = "passed \"stage 2\""
+    let found = check_note(term, true)
+    let missed = check_note(term, false)
+    assert found == "Found in a case-insensitive page search for \"passed \\\"stage 2\\\"\""
+    assert missed.starts_with("No match in a case-insensitive page search")
+    let url = "https://example.org/test?auth=private#secret"
+    let first = change("", 0, url, "First", found)?
+    let state = std.json.encode(first)
+    assert (try change(state, 0, url, "First", found)) is .Err(.Duplicate)
+    let both = change(state, 0, "https://example.org/second", "Next", missed)?
+    let kept = change(std.json.encode(both), 1, "", "", "")?
+    let reply = std.json.decode<Capture>(packet(both)?)?
+    assert reply.selection.starts_with(found) && reply.selection.ends_with(missed)
+    assert reply.url == "https://example.org/test" && !packet(both)?.contains("private")
+    assert kept.items.len() == 1 && kept.items[0].selection == missed
+}

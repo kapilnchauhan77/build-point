@@ -46,6 +46,7 @@ priv extern service Gtk {
     fn entry() -> u64 = "gtk_entry_new"
     fn placeholder(node: u64, text: std.ffi.CStr) = "gtk_entry_set_placeholder_text"
     fn limit(node: u64, count: i32) = "gtk_entry_set_max_length"
+    fn field_width(node: u64, count: i32) = "gtk_editable_set_width_chars"
     fn value(node: u64) -> u64 = "gtk_editable_get_text"
     fn set(node: u64, text: std.ffi.CStr) = "gtk_editable_set_text"
     fn position(node: u64, index: i32) = "gtk_editable_set_position"
@@ -104,7 +105,11 @@ priv extern service Gtk {
     fn reload(view: u64) = "webkit_web_view_reload"
     fn stop(view: u64) = "webkit_web_view_stop_loading"
     fn loading(view: u64) -> i32 = "webkit_web_view_is_loading"
+    fn main_resource(view: u64) -> u64 = "webkit_web_view_get_main_resource"
+    fn resource_response(resource: u64) -> u64 = "webkit_web_resource_get_response"
+    fn status_code(response: u64) -> u32 = "webkit_uri_response_get_status_code"
     fn finder(view: u64) -> u64 = "webkit_web_view_get_find_controller"
+    fn find_text(controller: u64) -> u64 = "webkit_find_controller_get_search_text"
     fn find(controller: u64, text: std.ffi.CStr, options: u32, limit: u32) = "webkit_find_controller_search"
     fn find_next(controller: u64) = "webkit_find_controller_search_next"
     fn find_previous(controller: u64) = "webkit_find_controller_search_previous"
@@ -126,6 +131,8 @@ priv extern service Gtk {
     fn key_press() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64) -> i32>
     @c_symbol("bp_browser_find_edited")
     fn find_edited() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("bp_browser_address_edited")
+    fn address_edited() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("bp_browser_find_match")
     fn find_match() -> std.ffi.CFn<fn(u64, u32, u64) -> ()>
     @c_symbol("bp_browser_find_miss")

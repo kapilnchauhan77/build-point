@@ -1,6 +1,7 @@
 Package {
     name: "browser"
     entry: "browser.main"
+    deps: [Dep { name: "wire", source: .Path { path: "../wire" } }]
     ffi: Ffi {
         symbols: ["bp_browser_*", "gtk_*", "webkit_*", "g_object_*", "g_value_*",
             "g_strdup", "g_free", "g_signal_connect_object", "g_main_loop_*", "strnlen", "memcpy"]

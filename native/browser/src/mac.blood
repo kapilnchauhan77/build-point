@@ -10,7 +10,8 @@ priv extern service Mac {
     fn research() -> std.ffi.CFn<fn(u64, std.ffi.CStr, i32, std.ffi.CStr, std.ffi.CStr, std.ffi.CStr) -> i32>
     fn report(host: u64, text: std.ffi.CStr) = "bp_browser_report"
     fn review(host: u64, state: std.ffi.CStr, preview: std.ffi.CStr, count: i32) = "bp_browser_review"
-    fn open(sources: std.ffi.CStr, agent: i32, allowed: u64, send: u64, research: u64) -> i32 = "bp_browser_open"
+    fn open(sources: std.ffi.CStr, agent: i32, allowed: u64, send: u64, research: u64,
+        term: std.ffi.CStr) -> i32 = "bp_browser_open"
 }
 
 // WKWebView delegates call these synchronously with borrowed NSString UTF-8.
@@ -39,7 +40,8 @@ priv fn mac_report(host: u64, message: str) needs { Mac } {
 }
 
 // Negative actions -3 and -2 provide a safe preview and finish the handoff.
-// Other actions edit the same opaque snapshot as the GTK window.
+// -4 and -5 keep the result of a completed search without reading the
+// clipboard. Other actions edit the same opaque snapshot as the GTK window.
 @c_fn("bp_browser_research")
 pub fn mac_research(host: u64, state: std.ffi.CStr, action: i32, raw: std.ffi.CStr,
     heading: std.ffi.CStr, text: std.ffi.CStr) -> i32 needs { Mac, std.os.Libc } {
@@ -58,7 +60,13 @@ pub fn mac_research(host: u64, state: std.ffi.CStr, action: i32, raw: std.ffi.CS
             return 0
         }
         let .Ok(note) = try text.to_str() else { return 0 }
-        let saved = change(old, action, uri, title, note) catch {
+        let keep = action
+        if action == -4 || action == -5 {
+            note = check_note(note, action == -4)
+            if note.is_empty() { return 0 }
+            keep = 0
+        }
+        let saved = change(old, keep, uri, title, note) catch {
             issue => {
                 mac_report(host, issue_text(issue))
                 return 0

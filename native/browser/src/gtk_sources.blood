@@ -43,6 +43,8 @@ priv fn step_source(win: u64, backwards: bool) needs { Gtk } {
     provide { std.mem.Arena } {
         let .Ok(address) = try std.ffi.CStr.from_str(pages[index]) else { return }
         Gtk.put(win, c"opened", 0)
+        invalidate_check(win)
+        Gtk.put(win, c"address_edited", 0)
         Gtk.put(win, c"committed", 0)
         ready(win, false)
         Gtk.stop(view)

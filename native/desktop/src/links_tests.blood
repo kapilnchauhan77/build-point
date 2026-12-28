@@ -60,3 +60,111 @@ test "thread source lists stay private, respect the edited first address and cle
     let manual = configure(s, "agent")
     assert manual.args == ["--agent","--stdin"] && manual.input == "https://local.example/"
 }
+
+test "a literal Find on page line is a suggestion from any speaker and never an extra link" {
+    for kind in ["user", "guest", "assistant"] {
+        let s = State { page: .Detail, thread: 9, detail: 12, draft: "keep" }
+        let body = "https://example.org/\r\nFind on page:  Build succeeded  \r\nNext step"
+        s.snapshot = wire.Response { thread: 9, lines: [wire.Line { id: 12, kind: kind.clone(), body }] }
+        event(mut s, .InspectLink { id: 12, index: 0 })
+        assert s.page == .Browser && s.find == "Build succeeded" && s.url == "https://example.org/"
+        assert s.aux.queued.is_empty() && s.pending.op.is_empty() && s.draft == "keep"
+        let open = configure(s, "open")
+        assert open.args == ["--stdin"] && open.input == s.url
+        event(mut s, .CaptureBrowser)
+        let task = configure(s, s.aux.queued)
+        assert task.name == "browser" && task.args == ["--agent","--check-stdin"]
+        let check = std.json.decode<wire.PageCheck>(task.input)?
+        assert check.pages == ["https://example.org/"] && check.term == "Build succeeded"
+        event(mut s, .Back)
+        event(mut s, .Find("late edit"))
+        assert s.page == .Chat && s.aux.queued.is_empty() && s.find.is_empty()
+    }
+    let only = review_links("Find on page: https://text.invalid/literal\nhttps://page.invalid/")
+    assert only.links == ["https://page.invalid/"] && only.term == "https://text.invalid/literal"
+    for text in ["See Find on page: inline", "> Find on page: quoted", "find on page: lower case"] {
+        assert review_links(text).term.is_empty()
+    }
+}
+
+test "edited browser checks use one JSON object, the chosen addresses and only the visible phrase" {
+    let s = State { page: .Detail, project: 3, thread: 4, detail: 6, draft: "private draft" }
+    let body = "https://a.org https://b.org https://c.org https://d.org https://e.org\nFind on page: before"
+    s.snapshot = wire.Response { thread: 4, lines: [wire.Line { id: 6, body }] }
+    event(mut s, .InspectSources(6))
+    assert s.find == "before" && s.sources.len() == 5 && s.aux.queued.is_empty()
+    assert s.notice.contains("Clear it")
+    event(mut s, .Address(" https://a.org/edited "))
+    event(mut s, .Find("  Café \"test\" \\ path  "))
+    assert s.notice.is_empty()
+    event(mut s, .LaunchBrowser)
+    assert s.aux.queued.is_empty() && configure(s, "open").name.is_empty()
+    event(mut s, .CaptureBrowser)
+    let task = configure(s, s.aux.queued)
+    assert task.args == ["--agent","--check-stdin"] && !task.input.contains("\n")
+    let check = std.json.decode<wire.PageCheck>(task.input)?
+    assert check.term == "Café \"test\" \\ path" && !task.input.contains("private draft")
+    assert check.pages == ["https://a.org/edited","https://b.org","https://c.org","https://d.org","https://e.org"]
+    event(mut s, .Find(""))
+    assert s.aux.queued.is_empty()
+    let list = configure(s, "agent")
+    assert list.args == ["--agent","--links-stdin"] && std.json.decode<Vec<str>>(list.input)? == check.pages
+    event(mut s, .Find("again"))
+    event(mut s, .CaptureBrowser)
+    event(mut s, .Open { id: 8, project: 3 })
+    assert s.find.is_empty() && s.sources.is_empty() && s.aux.queued.is_empty()
+    event(mut s, .Show(.Browser))
+    event(mut s, .Address("https://new.org/"))
+    event(mut s, .Find("Manual"))
+    let one = std.json.decode<wire.PageCheck>(configure(s, "agent").input)?
+    assert one.pages == ["https://new.org/"] && one.term == "Manual"
+    event(mut s, .Find(""))
+    assert configure(s, "agent").args == ["--agent","--stdin"]
+}
+
+test "ambiguous or invalid Find on page suggestions remain blank with an explanation" {
+    for line in ["Find on page: one\nFind on page: two", "Find on page: same\nFind on page: same",
+                 "Find on page: ", "Find on page: \tphrase", "Find on page: a\rb",
+                 "Find on page: bad\u{202e}text", "Find on page: one\nFind on page:"] {
+        let s = State { page: .Detail, thread: 2, detail: 7 }
+        let message = wire.Line { id: 7, body: "https://example.org/\n$line" }
+        s.snapshot = wire.Response { thread: 2, lines: [message] }
+        event(mut s, .InspectLink { id: 7, index: 0 })
+        assert s.page == .Browser && s.find.is_empty() && s.notice.contains("Find on page")
+        assert s.aux.queued.is_empty() && configure(s, "agent").args == ["--agent","--stdin"]
+        event(mut s, .Find("Corrected"))
+        assert s.notice.is_empty() && configure(s, "agent").args == ["--agent","--check-stdin"]
+    }
+}
+
+test "browser checks require a local thread and valid visible text at both queue and launch" {
+    let s = State { page: .Browser, url: "https://example.org/" }
+    event(mut s, .Find("no thread"))
+    event(mut s, .CaptureBrowser)
+    assert s.find.is_empty() && s.aux.queued.is_empty() && configure(s, "agent").name.is_empty()
+    s.thread = 2
+    s.token = "guest"
+    event(mut s, .Find("guest"))
+    event(mut s, .CaptureBrowser)
+    assert s.find.is_empty() && s.aux.queued.is_empty() && configure(s, "agent").name.is_empty()
+    s.token = ""
+    let full = std.text.repeat("é", 128)
+    event(mut s, .Find(full.clone()))
+    assert std.json.decode<wire.PageCheck>(configure(s, "agent").input)?.term == full
+    for bad in [" ", "${full}x", "\na", "a\r", "b\t", "\0c", "a\u{1f}b", "a\u{7f}b", "a\u{85}b",
+                "a\u{2028}b", "b\u{202e}", "\u{2066}c", "d\u{2069}", "\u{200e}e", "f\u{200f}",
+                "g\u{61c}", "\u{feff}h"] {
+        event(mut s, .Find(bad.clone()))
+        event(mut s, .CaptureBrowser)
+        assert s.aux.queued.is_empty() && s.notice == FIND_LIMIT && configure(s, "agent").name.is_empty()
+        assert configure(s, "open").args == ["--stdin"]
+    }
+    event(mut s, .Find("valid"))
+    event(mut s, .Address("file:///tmp/example"))
+    event(mut s, .CaptureBrowser)
+    assert s.aux.queued.is_empty() && configure(s, "agent").name.is_empty()
+    event(mut s, .Address("https://example.org/"))
+    s.sources = ["a","b","c","d","e","f"]
+    event(mut s, .CaptureBrowser)
+    assert s.aux.queued.is_empty() && configure(s, "agent").name.is_empty()
+}

@@ -27,8 +27,27 @@ Choose **Keep page** to save the current reference before switching. If a passag
 
 The desktop passes the source list to `build-point-browser --agent --links-stdin` over standard input. The input is a single JSON array of two to five absolute HTTP or HTTPS URL strings, with an optional final newline. The limit is 64 KiB overall and 4,096 bytes per URL. Invalid entries reject the entire list before a window opens.
 
+## Check a page with an agent
+
+Ask the agent to include the site and the text it expects to see on separate lines. Anyone in the thread can suggest a check. For example, a contributor testing a local change could send the following message.
+
+```text
+Please check my new status page.
+http://127.0.0.1:3000/status
+Find on page: Build succeeded
+```
+
+1. On the host, use **View links** or **Read full message**, then **Review link**. For several pages, choose **Review 3 links** or the count shown. A local address points to the host computer.
+2. Check the destination and **Find on page** phrase. Edit either or clear the phrase to skip the check. You can also enter a phrase directly from **Browser**.
+3. Choose **Use with thread**. Select **Open** for each address you approve. WebKit searches that page and displays the result. Choose **Keep result** to keep a finding with its page reference.
+4. Choose **Add to draft**. Check the findings, the audience and the selected agents. Send when ready. Closing the browser cancels the handoff.
+
+The check uses the same case-insensitive text search as native Find. It reads no clipboard and runs no page script on behalf of the agent. The site can still run its own scripts. No match means WebKit did not find the phrase at that moment. A delayed component, unrendered text or a redirect can affect the result. Review the page before acting on it. The search phrase itself appears in kept findings, so keep secrets out of it.
+
+The desktop recognizes a single `Find on page:` line. The private `build-point-browser --agent --check-stdin` input is one JSON object with `pages` (one to five HTTP or HTTPS links) and `term` (one trimmed line of at most 256 UTF-8 bytes). The phrase stays out of the process arguments. Page checks require the review window and an explicit Open.
+
 ## Find on this page
 
 After a page loads, choose **Find** or press Ctrl+F on Linux or Command+F on macOS. Type a phrase and press Enter. **Next** and **Previous** move between matches and wrap at the ends of the page. Matching ignores capitalization.
 
-Find searches the loaded page locally. It never adds the search term to a link or draft. **Done**, Escape and navigation clear the query. Any references you already kept stay in the list.
+Ordinary Find searches the loaded page locally. Only an explicitly kept page check includes its phrase in the draft. **Done**, Escape and navigation clear the query. Any references you already kept stay in the list.

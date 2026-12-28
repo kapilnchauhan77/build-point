@@ -79,7 +79,7 @@ priv fn show_research(win: u64, saved: Research) needs { Gtk } {
     }
 }
 
-priv fn edit_research(win: u64, action: i32) needs { Gtk } {
+priv fn edit_research(win: u64, action: i32, finding: str = "") needs { Gtk } {
     let field = Gtk.get(win, c"selection")
     if field == 0 { return }
     let uri = ""
@@ -99,7 +99,12 @@ priv fn edit_research(win: u64, action: i32) needs { Gtk } {
             status(win, c"Paste up to 4096 bytes of selected text.")
             return
         }
-        text = read_text(value, SELECTION_LIMIT)
+        if !finding.is_empty() && Gtk.bounded_len(value, 1) != 0 {
+            status(win, c"Keep or clear your text before keeping a result.")
+            let _ = Gtk.focus_entry(field)
+            return
+        }
+        text = if finding.is_empty() { read_text(value, SELECTION_LIMIT) } else { finding.clone() }
     }
     let old = Gtk.get(win, c"saved")
     let raw = read_text(old, STATE_LIMIT)
@@ -118,6 +123,7 @@ priv fn edit_research(win: u64, action: i32) needs { Gtk } {
     }
     Gtk.free(old)
     show_research(win, saved)
+    if !finding.is_empty() { reset_result(win) }
     if action <= 0 { Gtk.set(field, c"") }
     if saved.items.is_empty() { show_title(win, Gtk.get(win, c"view")) }
     else { status(win, c"Review the kept references below. Add to draft returns only these pages.") }

@@ -85,6 +85,9 @@ priv fn widgets(win: u64, view: u64, start: std.ffi.CStr, agent: bool) needs { G
     Gtk.set(url, start)
     Gtk.position(url, 0)
     let _ = Gtk.connect(url, c"activate", Gtk.clicked().raw(), win, 0)
+    if Gtk.get(win, c"check_term") != 0 {
+        let _ = Gtk.connect(url, c"changed", Gtk.address_edited().raw(), win, 0)
+    }
     let find = button(win, header, c"find", c"Find")
     Gtk.tooltip(find, c"Find on this page (Ctrl+F)")
     Gtk.enable(find, 0)
@@ -135,7 +138,7 @@ priv fn signals(win: u64, view: u64) -> bool needs { Gtk } {
         Gtk.connect(Gtk.for_view(view), c"download-started", Gtk.download().raw(), win, 0) != 0
 }
 
-priv fn linux(start: std.ffi.CStr, agent: bool, list: std.ffi.CStr, count: u64) -> u8 needs { Gtk } {
+priv fn linux(start: std.ffi.CStr, agent: bool, list: std.ffi.CStr, count: u64, term: std.ffi.CStr) -> u8 needs { Gtk } {
     if Gtk.init() == 0 { return 2 }
     let view = private_view()
     if view == 0 { return 2 }
@@ -144,6 +147,10 @@ priv fn linux(start: std.ffi.CStr, agent: bool, list: std.ffi.CStr, count: u64) 
     let win = Gtk.window()
     defer Gtk.destroy(win)
     defer Gtk.free(Gtk.get(win, c"saved"))
+    defer Gtk.free(Gtk.get(win, c"check_url"))
+    if agent && Gtk.bounded_len(term.as_ptr(), 1) != 0 {
+        Gtk.put(win, c"check_term", term.as_ptr())
+    }
     if agent && count > 1 {
         // The enclosing arena remains alive for the entire window loop.
         Gtk.put(win, c"sources", list.as_ptr())

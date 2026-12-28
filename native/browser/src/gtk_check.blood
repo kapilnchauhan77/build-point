@@ -1,0 +1,121 @@
+namespace browser
+
+// Check only the first explicit Open of each staged source. The approved
+// address may have been edited before Open. Never follow redirects, history
+// or later page navigation to infer a result for the approved address.
+priv fn reset_result(win: u64) needs { Gtk } {
+    let keep = Gtk.get(win, c"keep_check")
+    if keep == 0 { return }
+    Gtk.put(win, c"check_result", 0)
+    Gtk.enable(keep, 0)
+}
+
+priv fn invalidate_check(win: u64) needs { Gtk } {
+    if Gtk.get(win, c"check_phase") == 0 { return }
+    Gtk.put(win, c"check_phase", 0)
+    let url = Gtk.get(win, c"check_url")
+    Gtk.put(win, c"check_url", 0)
+    Gtk.free(url)
+    reset_result(win)
+}
+
+priv fn arm_check(win: u64, url: std.ffi.CStr) needs { Gtk } {
+    if Gtk.get(win, c"check_term") == 0 { return }
+    invalidate_check(win)
+    Gtk.put(win, c"address_edited", 0)
+    if Gtk.get(win, c"opened") != 0 { return }
+    Gtk.put(win, c"check_url", Gtk.duplicate(url))
+    Gtk.put(win, c"check_source", Gtk.get(win, c"source_index"))
+    // 1: waiting for load-started, 2: loading, 3: approved document.
+    Gtk.put(win, c"check_phase", 1)
+}
+
+@c_fn("bp_browser_address_edited")
+pub fn address_edited(_entry: u64, win: u64) needs { Gtk } {
+    if std.os.target() is .Linux {
+        if Gtk.get(win, c"opened") == 0 || Gtk.get(win, c"sync_address") != 0 { return }
+        // Preserve edits during this load without pinning a stale address
+        // over subsequent history or link navigation.
+        if Gtk.loading(Gtk.get(win, c"view")) != 0 { Gtk.put(win, c"address_edited", 1) }
+        invalidate_check(win)
+    }
+}
+
+priv fn approved_page(win: u64, view: u64) -> bool needs { Gtk } {
+    if Gtk.get(win, c"ready") == 0 || Gtk.get(win, c"opened") == 0 || Gtk.loading(view) != 0 ||
+        Gtk.get(win, c"committed") == 0 || Gtk.get(win, c"source_index") != Gtk.get(win, c"check_source") {
+        return false
+    }
+    let url = read_text(Gtk.get(win, c"check_url"), ADDRESS_LIMIT)
+    !url.is_empty() && url == read_text(Gtk.uri(view), ADDRESS_LIMIT) &&
+        url == read_text(Gtk.value(Gtk.get(win, c"address")), ADDRESS_LIMIT)
+}
+
+priv fn successful_response(view: u64) -> bool needs { Gtk } {
+    let resource = Gtk.main_resource(view)
+    if resource == 0 { return false }
+    let response = Gtk.resource_response(resource)
+    if response == 0 { return false }
+    let code = Gtk.status_code(response)
+    code >= 200 && code < 300 && code != 204 && code != 205
+}
+
+priv fn check_loaded(win: u64, view: u64) needs { Gtk } {
+    if Gtk.get(win, c"check_phase") != 2 { return }
+    if !approved_page(win, view) || !successful_response(view) {
+        invalidate_check(win)
+        Gtk.put(win, c"check_skipped", 1)
+        return
+    }
+    let query = Gtk.get(win, c"query")
+    if Gtk.bounded_len(Gtk.value(query), 1) != 0 { return }
+    provide { std.mem.Arena } {
+        let term = read_text(Gtk.get(win, c"check_term"), 256)
+        let .Ok(phrase) = try std.ffi.CStr.from_str(term) else { return }
+        Gtk.put(win, c"check_phase", 3)
+        Gtk.put(win, c"finding", 1)
+        Gtk.visible(Gtk.get(win, c"find_bar"), 1)
+        Gtk.set(query, phrase)
+        Gtk.position(query, 0)
+        find_on_page(win, false, true)
+    }
+}
+
+priv fn current_check(win: u64, controller: u64) -> bool needs { Gtk } {
+    if Gtk.get(win, c"check_phase") != 3 || Gtk.get(win, c"search_pending") != 0 ||
+        Gtk.get(win, c"finding") == 0 || Gtk.get(win, c"searched") == 0 { return false }
+    let term = read_text(Gtk.get(win, c"check_term"), 256)
+    !term.is_empty() && term == read_text(Gtk.value(Gtk.get(win, c"query")), 512) &&
+        term == read_text(Gtk.find_text(controller), 512) && approved_page(win, Gtk.get(win, c"view"))
+}
+
+// WebKit's result signals carry no per-request identifier. In check mode
+// serialize searches and drain one discarded reply after editing or switching
+// documents. An old reply cannot enable Keep on a subsequent source.
+priv fn complete_find(win: u64, controller: u64, found: bool) needs { Gtk } {
+    if Gtk.get(win, c"check_term") != 0 {
+        let pending = Gtk.get(win, c"search_pending")
+        if pending == 0 { return }
+        let queued = Gtk.get(win, c"search_queue")
+        Gtk.put(win, c"search_pending", 0)
+        Gtk.put(win, c"search_queue", 0)
+        if pending == 2 { Gtk.find_finish(controller) }
+        if queued != 0 { find_on_page(win, queued == 2, true); return }
+        if pending == 2 { return }
+        if current_check(win, controller) {
+            Gtk.put(win, c"check_result", if found { 1 } else { 2 })
+            Gtk.enable(Gtk.get(win, c"keep_check"), 1)
+        }
+    }
+    if Gtk.get(win, c"searched") != 0 {
+        Gtk.label_text(Gtk.get(win, c"find_result"), if found { c"Found" } else { c"No match" })
+    }
+}
+
+priv fn keep_check(win: u64) needs { Gtk } {
+    let result = Gtk.get(win, c"check_result")
+    let view = Gtk.get(win, c"view")
+    if result == 0 || !current_check(win, Gtk.finder(view)) { return }
+    let note = check_note(read_text(Gtk.get(win, c"check_term"), 256), result == 1)
+    if !note.is_empty() { edit_research(win, 0, note) }
+}

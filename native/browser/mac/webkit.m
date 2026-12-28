@@ -8,6 +8,12 @@ typedef int32_t (*BPAllowed)(const char *);
 typedef int32_t (*BPSend)(const char *, const char *, const char *, int32_t);
 typedef int32_t (*BPResearch)(void *, const char *, int32_t, const char *, const char *, const char *);
 
+// A suggested search belongs to one explicitly requested main-frame load.
+// Later manual browsing can still use ordinary Find.
+typedef NS_ENUM(NSUInteger, BPCheckState) {
+    BPCheckOff, BPCheckOpening, BPCheckAccepted, BPCheckLoaded, BPCheckReady
+};
+
 static const char *utf8(NSString *s) {
     const char *p = [s UTF8String];
     // C strings cannot represent an embedded NUL. Reject rather than truncate.
@@ -34,6 +40,12 @@ static NSString *fieldText(NSTextField *field) {
 @property(nonatomic, strong) NSLayoutConstraint *findHeight;
 @property(nonatomic) NSUInteger findRevision;
 @property(nonatomic) BOOL searched;
+@property(nonatomic, copy) NSString *suggestedTerm, *approvedAddress;
+@property(nonatomic, strong) WKNavigation *checkNavigation;
+@property(nonatomic) BPCheckState checkState;
+@property(nonatomic) BOOL checkSkipped, editedDuringLoad;
+@property(nonatomic, strong) NSButton *keepResult;
+@property(nonatomic) int32_t resultAction;
 @property(nonatomic, strong) NSButton *back, *forward, *reload, *sendURL, *sendText;
 @property(nonatomic, strong) NSButton *pasteSelection, *keep, *clear, *finish;
 @property(nonatomic, copy) NSArray<NSString *> *sources;
@@ -57,6 +69,9 @@ static NSString *fieldText(NSTextField *field) {
     NSTextField *entry = [NSTextField textFieldWithString:@""];
     entry.placeholderString = hint;
     [entry.cell setUsesSingleLineMode:YES];
+    // Finishing an edit by moving focus must not open a staged address,
+    // issue a duplicate navigation or restart a completed Find.
+    [entry.cell setSendsActionOnEndEditing:NO];
     [entry setAccessibilityLabel:hint];
     [entry setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     [entry setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
@@ -111,7 +126,9 @@ static NSString *fieldText(NSTextField *field) {
         return;
     }
     // Never give the next URL to WebKit until the owner invokes Open.
+    [self invalidateCheck];
     self.opened = NO;
+    self.editedDuringLoad = NO;
     [self update:NO];
     [self.web stopLoading];
     self.web.hidden = YES;
@@ -144,8 +161,15 @@ static NSString *fieldText(NSTextField *field) {
     self.findDone.keyEquivalent = @"\033";
     self.findDone.keyEquivalentModifierMask = 0;
     self.findDone.enabled = NO;
-    NSStackView *bar = [NSStackView stackViewWithViews:@[self.findInput, self.findStatus,
-        self.findPrevious, [self button:@"Next" action:@selector(findOnPage:)], self.findDone]];
+    NSMutableArray<NSView *> *items = [@[self.findInput, self.findStatus] mutableCopy];
+    if (self.suggestedTerm.length) {
+        self.keepResult = [self button:@"Keep result" action:@selector(keepResult:)];
+        self.keepResult.toolTip = @"Keep this check and its source for review before adding it to your draft.";
+        self.keepResult.hidden = YES;
+        [items addObject:self.keepResult];
+    }
+    [items addObjectsFromArray:@[self.findPrevious, [self button:@"Next" action:@selector(findOnPage:)], self.findDone]];
+    NSStackView *bar = [NSStackView stackViewWithViews:items];
     self.findRow = [NSView new];
     self.findRow.hidden = YES;
     bar.translatesAutoresizingMaskIntoConstraints = NO;
@@ -166,15 +190,48 @@ static NSString *fieldText(NSTextField *field) {
     [self.findInput selectText:sender];
 }
 
-- (void)resetMatch {
+- (void)clearResult {
     ++self.findRevision;
+    self.resultAction = 0;
+    self.keepResult.hidden = YES;
     self.findStatus.stringValue = @"";
+}
+
+- (void)resetMatch {
+    [self clearResult];
     if (!self.searched) return;
     self.searched = NO;
     if (@available(macOS 11.0, *))
         [self.web findString:@"" withConfiguration:nil completionHandler:^(WKFindResult *result) {
             (void)result;
         }];
+}
+
+- (void)invalidateCheck {
+    if (self.checkState == BPCheckOff) return;
+    if (self.checkState != BPCheckReady) self.checkSkipped = YES;
+    self.checkState = BPCheckOff;
+    self.approvedAddress = nil;
+    self.checkNavigation = nil;
+    [self resetMatch];
+}
+
+- (BOOL)approvedPage {
+    return self.checkState == BPCheckReady && self.agent && self.opened && !self.sent &&
+        self.findButton.enabled && !self.web.hidden && !self.web.loading &&
+        [self.approvedAddress isEqualToString:self.web.URL.absoluteString] &&
+        [self.approvedAddress isEqualToString:fieldText(self.address)];
+}
+
+// didFinishNavigation and the loading KVO notification can arrive in either
+// order. Only the first point where both conditions hold starts a search.
+- (void)checkWhenReady {
+    if (self.checkState != BPCheckLoaded || self.web.loading) return;
+    self.checkState = BPCheckReady;
+    if (![self approvedPage]) { [self invalidateCheck]; return; }
+    self.findInput.stringValue = self.suggestedTerm;
+    [self showFind:self];
+    [self findOnPage:self];
 }
 
 - (void)dismissFind:(id)sender {
@@ -190,6 +247,10 @@ static NSString *fieldText(NSTextField *field) {
 
 - (void)controlTextDidChange:(NSNotification *)note {
     if (note.object == self.findInput) [self resetMatch];
+    if (note.object == self.address) {
+        if (self.opened && self.web.loading) self.editedDuringLoad = YES;
+        [self invalidateCheck];
+    }
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
@@ -201,7 +262,8 @@ static NSString *fieldText(NSTextField *field) {
 
 - (void)findOnPage:(id)sender {
     if (self.findRow.hidden || !self.findButton.enabled || self.web.loading) return;
-    NSString *query = fieldText(self.findInput);
+    [self clearResult];
+    NSString *query = [fieldText(self.findInput) copy];
     if (![query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) {
         self.findStatus.stringValue = @"Enter text";
         return;
@@ -216,13 +278,42 @@ static NSString *fieldText(NSTextField *field) {
         options.wraps = YES;
         options.backwards = sender == self.findPrevious;
         self.searched = YES;
-        NSUInteger revision = ++self.findRevision;
+        NSUInteger revision = self.findRevision;
+        BOOL suggested = [self approvedPage] && [query isEqualToString:self.suggestedTerm];
+        if (suggested) self.findStatus.stringValue = @"Searching…";
         __weak BPBrowser *owner = self;
         [self.web findString:query withConfiguration:options completionHandler:^(WKFindResult *result) {
             BPBrowser *window = owner;
-            if (!window || window.findRevision != revision || window.findRow.hidden) return;
+            if (!window || window.findRevision != revision || window.findRow.hidden ||
+                !window.opened || window.sent || window.web.loading || !window.findButton.enabled ||
+                ![query isEqualToString:fieldText(window.findInput)]) return;
+            if (suggested && ![window approvedPage]) return;
+            if (!result) { window.findStatus.stringValue = @"Search unavailable"; return; }
             window.findStatus.stringValue = result.matchFound ? @"Found" : @"No match";
+            if (suggested) {
+                window.resultAction = result.matchFound ? -4 : -5;
+                window.keepResult.hidden = NO;
+            }
         }];
+    }
+}
+
+- (void)keepResult:(NSButton *)sender {
+    if (sender != self.keepResult || sender.hidden || self.findRow.hidden || !self.resultAction) return;
+    NSString *query = [fieldText(self.findInput) copy];
+    if (![self approvedPage] || ![query isEqualToString:self.suggestedTerm]) {
+        [self resetMatch];
+        return;
+    }
+    if (fieldText(self.selection).length) {
+        self.notice.stringValue = @"Keep or clear the pasted text before keeping this result.";
+        [self.window makeFirstResponder:self.selection];
+        return;
+    }
+    if (self.research((__bridge void *)self, utf8(self.saved), self.resultAction,
+                      utf8(self.approvedAddress), utf8(self.web.title), utf8(query))) {
+        self.resultAction = 0;
+        self.keepResult.hidden = YES;
     }
 }
 
@@ -248,6 +339,7 @@ static NSString *fieldText(NSTextField *field) {
     self.findButton = [self button:@"Find" action:@selector(showFind:)];
     self.findButton.toolTip = @"Find on this page (⌘F)";
     self.address = [self entry:@"Enter an http:// or https:// address"];
+    if (self.suggestedTerm.length) self.address.delegate = self;
     self.address.stringValue = url;
     self.address.target = self;
     self.address.action = @selector(open:);
@@ -326,6 +418,7 @@ static NSString *fieldText(NSTextField *field) {
     }
     [self.web addObserver:self forKeyPath:@"URL" options:0 context:NULL];
     [self.web addObserver:self forKeyPath:@"title" options:0 context:NULL];
+    if (self.suggestedTerm.length) [self.web addObserver:self forKeyPath:@"loading" options:0 context:NULL];
     [self update:NO];
     [self installMenu];
     [self.window center];
@@ -347,7 +440,7 @@ static NSString *fieldText(NSTextField *field) {
     self.sendText.enabled = ready;
     self.pasteSelection.enabled = ready;
     self.keep.enabled = ready;
-    if (self.sources.count > 1) self.selection.enabled = ready;
+    if (self.sources.count > 1 || self.suggestedTerm.length) self.selection.enabled = ready;
 }
 
 - (void)showTitle {
@@ -355,6 +448,9 @@ static NSString *fieldText(NSTextField *field) {
     NSString *title = self.web.title ?: @"";
     if (self.agent) {
         self.research((__bridge void *)self, utf8(self.saved), -3, utf8(self.web.URL.absoluteString), utf8(title), "");
+        if (self.checkSkipped) {
+            self.notice.stringValue = [@"Check skipped · Verify the page   " stringByAppendingString:self.notice.stringValue];
+        }
     } else self.notice.stringValue = [@"Private   " stringByAppendingString:title];
 }
 
@@ -363,34 +459,55 @@ static NSString *fieldText(NSTextField *field) {
     self.selection.stringValue = @"";
 }
 
+// A late WebKit notification can otherwise overwrite a new destination
+// being typed into the address bar, or collapse a selection mid-edit.
+- (void)syncAddress:(NSString *)url {
+    if (!self.editedDuringLoad && ![url isEqualToString:fieldText(self.address)]) {
+        self.address.stringValue = url;
+    }
+}
+
 - (void)observeValueForKeyPath:(NSString *)key ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     if (!self.opened) return;
-    if ([key isEqualToString:@"URL"]) {
+    if ([key isEqualToString:@"loading"]) {
+        if (self.web.loading && self.checkState == BPCheckReady) [self invalidateCheck];
+        else [self checkWhenReady];
+    } else if ([key isEqualToString:@"URL"]) {
+        NSString *url = self.web.URL.absoluteString;
+        if (self.checkState == BPCheckReady && [self.approvedAddress isEqualToString:url]) return;
+        if (![self.approvedAddress isEqualToString:url]) [self invalidateCheck];
         [self dismissFind:nil];
         [self clearSelectionField];
-        NSString *url = self.web.URL.absoluteString;
-        if (self.allowed(utf8(url))) self.address.stringValue = url;
+        if (self.allowed(utf8(url))) [self syncAddress:url];
         else [self update:NO];
     } else if (!self.web.loading && self.opened) [self showTitle];
 }
 
 - (void)location:(id)sender { [self.address selectText:sender]; }
-- (void)previous:(id)sender { if (self.opened) [self.web goBack]; }
-- (void)next:(id)sender { if (self.opened) [self.web goForward]; }
-- (void)refresh:(id)sender { if (self.opened) [self.web reload]; }
+- (void)previous:(id)sender { if (self.opened) { [self invalidateCheck]; [self.web goBack]; } }
+- (void)next:(id)sender { if (self.opened) { [self invalidateCheck]; [self.web goForward]; } }
+- (void)refresh:(id)sender { if (self.opened) { [self invalidateCheck]; [self.web reload]; } }
 
 - (void)open:(id)sender {
-    NSString *text = fieldText(self.address);
+    [self invalidateCheck];
+    NSString *text = [fieldText(self.address) copy];
     NSURL *url = self.allowed(utf8(text)) ? [NSURL URLWithString:text] : nil;
     if (!url || !self.allowed(utf8(url.absoluteString))) {
         self.notice.stringValue = @"Enter an HTTP or HTTPS address without credentials.";
         return;
     }
+    BOOL suggested = !self.opened && self.suggestedTerm.length && [text isEqualToString:url.absoluteString];
+    self.editedDuringLoad = NO;
     self.opened = YES;
     self.sourcePrompt.hidden = YES;
     self.web.hidden = NO;
     [self update:NO];
-    [self.web loadRequest:[NSURLRequest requestWithURL:url]];
+    WKNavigation *navigation = [self.web loadRequest:[NSURLRequest requestWithURL:url]];
+    if (suggested && navigation) {
+        self.approvedAddress = text;
+        self.checkNavigation = navigation;
+        self.checkState = BPCheckOpening;
+    }
     [self.window makeFirstResponder:self.web];
 }
 
@@ -487,6 +604,15 @@ static NSString *fieldText(NSTextField *field) {
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)action
     decisionHandler:(void (^)(WKNavigationActionPolicy))reply {
     BOOL ok = self.opened && action.targetFrame && self.allowed(utf8(action.request.URL.absoluteString));
+    if (self.checkNavigation && action.targetFrame.isMainFrame) {
+        BOOL initial = ok && self.checkState == BPCheckOpening &&
+            action.navigationType == WKNavigationTypeOther &&
+            [self.approvedAddress isEqualToString:action.request.URL.absoluteString];
+        if (@available(macOS 11.3, *)) {
+            if (action.shouldPerformDownload) initial = NO;
+        }
+        if (!initial) [self invalidateCheck];
+    }
     if (!ok && self.opened) self.notice.stringValue = @"Blocked an unsupported address or pop-up.";
     reply(ok ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
@@ -494,28 +620,60 @@ static NSString *fieldText(NSTextField *field) {
 - (void)webView:(WKWebView *)web decidePolicyForNavigationResponse:(WKNavigationResponse *)response
     decisionHandler:(void (^)(WKNavigationResponsePolicy))reply {
     BOOL ok = self.opened && response.canShowMIMEType && self.allowed(utf8(response.response.URL.absoluteString));
+    if (self.checkNavigation && response.isForMainFrame) {
+        NSHTTPURLResponse *http = [response.response isKindOfClass:NSHTTPURLResponse.class]
+            ? (NSHTTPURLResponse *)response.response : nil;
+        NSString *disposition = [http.allHeaderFields[@"Content-Disposition"]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        // A network response may omit the fragment. The final document and
+        // visible location still have to match the entire approved address.
+        NSString *resource = [self.approvedAddress componentsSeparatedByString:@"#"].firstObject;
+        BOOL expected = [http.URL.absoluteString isEqualToString:self.approvedAddress] ||
+                        [http.URL.absoluteString isEqualToString:resource];
+        NSInteger code = http.statusCode;
+        if (ok && expected && self.checkState == BPCheckOpening && code >= 200 && code < 300 &&
+            code != 204 && code != 205 && ![disposition.lowercaseString hasPrefix:@"attachment"]) {
+            self.checkState = BPCheckAccepted;
+        } else [self invalidateCheck];
+    }
     if (!ok && self.opened) self.notice.stringValue = @"Blocked a download or unsupported address.";
     reply(ok ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
 }
 
 - (void)webView:(WKWebView *)web didStartProvisionalNavigation:(WKNavigation *)navigation {
     if (!self.opened) return;
+    self.checkSkipped = NO;
+    if (navigation != self.checkNavigation) [self invalidateCheck];
     [self clearSelectionField];
     self.notice.stringValue = @"Loading…";
     [self update:NO];
 }
 
+- (void)webView:(WKWebView *)web didReceiveServerRedirectForProvisionalNavigation:(WKNavigation *)navigation {
+    if (navigation == self.checkNavigation) [self invalidateCheck];
+}
+
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
     if (!self.opened) return;
+    if (self.checkNavigation && navigation != self.checkNavigation) return;
     NSString *url = web.URL.absoluteString;
-    if (!self.allowed(utf8(url))) { [self update:NO]; return; }
-    self.address.stringValue = url;
+    if (!self.allowed(utf8(url))) { [self invalidateCheck]; [self update:NO]; return; }
+    if (self.checkState == BPCheckAccepted && [self.approvedAddress isEqualToString:url] &&
+        [self.approvedAddress isEqualToString:fieldText(self.address)]) {
+        self.checkState = BPCheckLoaded;
+    } else [self invalidateCheck];
+    [self syncAddress:url];
+    self.editedDuringLoad = NO;
     [self update:YES];
     [self showTitle];
+    [self checkWhenReady];
 }
 
 - (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    if (!self.opened || error.code == NSURLErrorCancelled) return;
+    if (!self.opened || (self.checkNavigation && navigation != self.checkNavigation)) return;
+    [self invalidateCheck];
+    if (error.code == NSURLErrorCancelled) return;
+    self.editedDuringLoad = NO;
     self.notice.stringValue = @"Could not load this page. Check the address and try again.";
     [self update:NO];
 }
@@ -526,6 +684,8 @@ static NSString *fieldText(NSTextField *field) {
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)web {
     if (!self.opened) return;
+    self.editedDuringLoad = NO;
+    [self invalidateCheck];
     self.notice.stringValue = @"The page stopped. Reload to try again.";
     [self update:NO];
 }
@@ -548,8 +708,11 @@ static NSString *fieldText(NSTextField *field) {
 }
 
 - (void)windowWillClose:(NSNotification *)note {
+    self.opened = NO;
+    [self invalidateCheck];
     [self.web removeObserver:self forKeyPath:@"URL"];
     [self.web removeObserver:self forKeyPath:@"title"];
+    if (self.suggestedTerm.length) [self.web removeObserver:self forKeyPath:@"loading"];
     [self.web stopLoading];
     [NSApp stop:nil];
 }
@@ -565,12 +728,16 @@ void bp_browser_review(void *owner, const char *saved, const char *preview, int3
     [host displaySaved:[NSString stringWithUTF8String:saved] preview:[NSString stringWithUTF8String:preview] count:count];
 }
 
-int32_t bp_browser_open(const char *sources, int32_t agent, BPAllowed allowed, BPSend send, BPResearch research) {
+int32_t bp_browser_open(const char *sources, int32_t agent, BPAllowed allowed, BPSend send, BPResearch research,
+                        const char *term) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         BPBrowser *host = [BPBrowser new];
         host.agent = agent != 0;
+        if (!term || strlen(term) > 256) return 1;
+        host.suggestedTerm = [NSString stringWithUTF8String:term];
+        if (!host.suggestedTerm || (host.suggestedTerm.length && !host.agent)) return 1;
         host.allowed = allowed;
         host.capture = send;
         host.research = research;

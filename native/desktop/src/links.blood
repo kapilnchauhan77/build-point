@@ -1,5 +1,23 @@
 namespace studio
 
+priv const FIND_PREFIX: str = "Find on page:"
+priv const FIND_LIMIT: str = "Use up to 256 bytes of plain text on one line, or clear Find on page."
+priv const FIND_INVALID: str = "Invalid Find on page line. Type one phrase or leave it blank."
+priv const FIND_MULTIPLE: str = "Multiple Find on page lines. Type one phrase or leave it blank."
+priv const FIND_SUGGESTED: str = "Review the suggested phrase. Clear it to skip the check."
+
+// Trim spaces only. A pasted tab, newline or directional control at either
+// edge must reach the same validation as one inside the phrase.
+priv fn find_term(raw: str) -> str {
+    let start = 0u64
+    let end = raw.len()
+    while start < end && raw.byte(start) == ' ' { start += 1 }
+    while start < end && raw.byte(end - 1) == ' ' { end -= 1 }
+    if start == end || end - start > 256 { return "" }
+    let .Ok(term) = try std.bytes.of_str(raw).to_str_range(start, end) else { return "" }
+    if wire.valid_page_term(term) { term } else { "" }
+}
+
 // Discover ordinary web addresses in a message, including Markdown links.
 // Nothing here opens a page, resolves a host or communicates with a provider.
 priv fn link_boundary(b: u8) -> bool {
@@ -45,26 +63,62 @@ priv fn links_in(body: str) -> Vec<str> {
     found
 }
 
+priv struct LinkReview {
+    links: Vec<str> = []
+    term: str = ""
+    warning: str = ""
+}
+
+// Only a standalone, case-sensitive marker can propose a phrase. Keep the
+// literal out of URL discovery even when the phrase itself is a web address.
+priv fn review_links(body: str) -> LinkReview {
+    if !body.contains(FIND_PREFIX) { return LinkReview { links: links_in(body) } }
+    let result = LinkReview {}
+    let text = ""
+    let seen = false
+    for line in body.replace("\r\n", "\n").split("\n") {
+        let .Ok(value) = try std.text.strip_prefix(line, FIND_PREFIX) else {
+            text.push(line)
+            text.push("\n")
+            continue
+        }
+        if seen {
+            result.term = ""
+            result.warning = FIND_MULTIPLE
+            continue
+        }
+        seen = true
+        result.term = find_term(value)
+        if result.term.is_empty() { result.warning = FIND_INVALID }
+    }
+    result.links = links_in(text)
+    result
+}
+
 priv fn inspect_link(mut s: State, id: u64, index: u64, all: bool = false) {
     if guest(s) || locked(s) || s.page != .Detail || s.detail != id || s.thread == 0 ||
         s.snapshot.thread != s.thread { return }
     for line in s.snapshot.lines {
         if line.id != id { continue }
-        let urls = links_in(line.body)
+        let review = review_links(line.body)
+        let urls = review.links
         if index >= urls.len() || (all && urls.len() < 2) { return }
         // The same editable address screen and WebKit confirmation as a
         // manually entered URL. Do not start the browser on selection.
         show(mut s, .Browser)
         s.url = urls[index].clone()
         s.sources = if all { urls.clone() } else { [s.url.clone()] }
-        s.notice = if all { "Review ${urls.len()} links in one window. Open only the pages you choose." }
-            else { "Check the address before opening. Use with thread lets you bring a passage back." }
+        s.find = review.term.clone()
+        s.notice = if !review.warning.is_empty() { review.warning.clone() }
+            else if !s.find.is_empty() { FIND_SUGGESTED }
+            else if all { "Review ${urls.len()} links in one window. Open only the pages you choose." }
+            else { "Check the address. Use with thread can bring back a passage." }
         return
     }
 }
 
 priv fn link_options(line: wire.Line, mut v: ui.View<Msg>) {
-    let links = links_in(line.body)
+    let links = review_links(line.body).links
     if links.is_empty() { return }
     rule(mut v, "link-rule")
     kicker(mut v, "link-label", "REVIEW IN BROWSER")

@@ -59,7 +59,7 @@ In **Join shared thread**, choose **Check access** to test SSH before joining. W
 | [Mobile](native/mobile/README.md) | Pair an owner phone with a one-use code to approve work, watch tasks and cancel jobs. Give guests separate invitations. |
 | [Event bots](native/autopilot/README.md) | Watch Git and task changes, post context, optionally queue offline scans. |
 | [Skills and plugins](native/extensions/README.md) | Preview skill text and manually run trusted local executables. |
-| [Browser](native/browser/README.md) | Review up to five links from an agent or teammate in one isolated WebKit window. Open pages individually, find passages and keep references. Review the draft and choose agents before sending. |
+| [Browser](native/browser/README.md) | Review up to five links in one private WebKit window. An agent or teammate can suggest a [phrase to check](native/browser/README.md#check-a-page-with-an-agent). Open pages individually, keep search results or excerpts and review the draft before sending. |
 | Project shortcuts | Open the selected local project in a terminal or file manager from **Tools**. [Archive or restore threads](native/engine/README.md) without deleting work. |
 | Computer and voice | Owner-initiated screen, typing and voice actions depend on platform tools and permissions. See the [installation guide](native/INSTALL.md). |
 

@@ -62,14 +62,23 @@ priv fn entry(s: State, mut v: ui.View<Msg>) {
             },
             .Browser => {
                 title(mut v, "head", "Private browser", 18.0)
-                let reviewing = !s.sources.is_empty() && s.thread != 0
-                let hint = if s.sources.len() > 1 { "First address below. Change sources in the browser before opening each page." }
+                let reviewing = (!s.sources.is_empty() || !s.find.is_empty()) && s.thread != 0
+                let hint = if s.sources.len() > 1 { "First of ${s.sources.len()} addresses. Choose which pages to open in the browser." }
                     else { "Open a clean browser window. Cookies are discarded when it closes." }
                 help(mut v, "hint", hint)
                 let spec = field(mut v)
                 v.field("url", "https://…", s.url, spec, |move text| .Address(move text))
                 if reviewing { v.on_key(.Enter, ui.Mods {}, .CaptureBrowser) }
                 else { v.on_key(.Enter, ui.Mods {}, .LaunchBrowser) }
+                if s.thread != 0 && !guest(s) {
+                    v.col("check", ui.Box { gap: 7.0 }) { mut v =>
+                        label(mut v, "caption", "Find on page  ·  Optional", 13.5, TEXT, ui.FACE_MEDIUM)
+                        let phrase = field(mut v)
+                        v.field("phrase", "Enter a phrase", s.find, phrase, |move text| .Find(move text))
+                        v.on_key(.Enter, ui.Mods {}, .CaptureBrowser)
+                        help(mut v, "hint", "Use with thread checks each page you open. Review matches before sharing.")
+                    }
+                }
                 v.row("cta", row()) { mut v =>
                     if s.sources.len() < 2 {
                         action(mut v, "open", "Open browser", .Fixed(139.0), .LaunchBrowser,

@@ -128,6 +128,20 @@ priv fn check_join_access(mut s: State) {
     tool(mut s, "check-peer")
 }
 
+priv fn browser_issue(s: State, op: str) -> str {
+    let url = s.url.trim()
+    if url.len() > 4096 || url.contains("\n") || url.contains("\r") || url.contains("\0") {
+        return "Use a single web address."
+    }
+    let .Ok(page) = try std.url.parse_view(url) else { return "Use a full HTTP or HTTPS address." }
+    if page.host.is_empty() || !page.userinfo.is_empty() || (page.scheme != "https" && page.scheme != "http") {
+        return "Use HTTP or HTTPS without embedded credentials."
+    }
+    if s.sources.len() > 5 { return "Review up to five pages at a time." }
+    if op == "agent" && !s.find.is_empty() && find_term(s.find).is_empty() { return FIND_LIMIT }
+    ""
+}
+
 priv fn tool(mut s: State, op: str) {
     if guest(s) { return }
     if s.aux.running || !s.aux.queued.is_empty() {
@@ -147,16 +161,8 @@ priv fn tool(mut s: State, op: str) {
     }
     if op == "open" || op == "agent" {
         if s.page != .Browser || (op == "open" && s.sources.len() > 1) { return }
-        let url = s.url.trim()
-        if url.len() > 4096 || url.contains("\n") || url.contains("\r") || url.contains("\0") {
-            s.notice = "Use a single web address."
-            return
-        }
-        let .Ok(page) = try std.url.parse_view(url) else { s.notice = "Use a full HTTP or HTTPS address."; return }
-        if page.host.is_empty() || !page.userinfo.is_empty() || (page.scheme != "https" && page.scheme != "http") {
-            s.notice = "Use HTTP or HTTPS without embedded credentials."
-            return
-        }
+        let issue = browser_issue(s, op)
+        if !issue.is_empty() { s.notice = move issue; return }
     }
     if op == "copy-path" {
         s.copy_now = s.aux.capture.clone()
@@ -286,14 +292,20 @@ priv fn configure(s: State, op: str) -> Task {
         "agent" | "open" => {
             if guest(s) || s.page != .Browser || (op == "agent" && s.thread == 0) { return task }
             if op == "open" && s.sources.len() > 1 { return task }
+            if !browser_issue(s, op).is_empty() { return task }
             task.name = "browser"
-            if op == "agent" && s.sources.len() > 1 {
-                // Keep all addresses off argv and preserve any manual edit
-                // to the first source. The browser validates the full list.
-                let links = s.sources.clone()
-                links[0] = s.url.trim()
-                task.args = ["--agent", "--links-stdin"]
-                task.input = std.json.encode(links)
+            if op == "agent" && (s.sources.len() > 1 || !s.find.is_empty()) {
+                // Keep addresses and phrases off argv. The first source is
+                // editable here and the browser rechecks the entire list.
+                let pages = s.sources.clone()
+                if pages.is_empty() { pages.push(s.url.trim()) } else { pages[0] = s.url.trim() }
+                if !s.find.is_empty() {
+                    task.args = ["--agent", "--check-stdin"]
+                    task.input = std.json.encode(wire.PageCheck { pages, term: find_term(s.find) })
+                } else {
+                    task.args = ["--agent", "--links-stdin"]
+                    task.input = std.json.encode(pages)
+                }
             } else {
                 task.args = if op == "agent" { ["--agent", "--stdin"] } else { ["--stdin"] }
                 task.input = s.url.trim()
