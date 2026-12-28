@@ -65,6 +65,7 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
     let focus = if !was_chat || prev != s.thread { s.thread } else { 0u64 }
     s.host = r.window_handle(ui.app.MAIN)
     if !r.next(mut s, windows, draw, dispatch) { return .Done }
+    save_visit(mut s)
     if r.open_error_count() > 0 { return .Error }
     if focus != 0 && focus == s.thread && s.page == .Chat && can_post(s) {
         let _ = r.send(mut s, ui.app.MAIN, .FocusComposer, dispatch)
@@ -324,6 +325,7 @@ pub fn main() -> u8 {
             if std.sys.Env.arg(2).is_some() { return 2 }
             return check_peer(s, std.sys.Env.arg(1) ?? "")
         }
+        if flag.is_empty() { s.reopen = parse_visit(read_preference(s.profile, "last-thread")) }
         run(move s)
     }
 }

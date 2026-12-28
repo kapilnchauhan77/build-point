@@ -32,6 +32,8 @@ priv fn next_request(mut s: State, now: u64) -> wire.Request {
 }
 
 priv fn apply_catalog(mut s: State, move r: wire.Response) {
+    let preferred = s.reopen
+    s.reopen = Visit {}
     s.catalog = move r
     s.probe = true
     if s.thread != 0 {
@@ -45,10 +47,11 @@ priv fn apply_catalog(mut s: State, move r: wire.Response) {
     }
     if s.project == 0 {
         if !s.catalog.threads.is_empty() {
-            let project = s.catalog.threads[0].project
-            let id = s.catalog.threads[0].id
-            if s.page == .Join { select_thread(mut s, project, id) }
-            else { switch_to(mut s, project, id) }
+            let resume = s.page == .Chat && !guest(s) && s.remote.is_empty() && !s.ended &&
+                active_visit(s.catalog, preferred)
+            let project = if resume { preferred.project } else { s.catalog.threads[0].project }
+            let id = if resume { preferred.thread } else { s.catalog.threads[0].id }
+            select_thread(mut s, project, id)
         } else if !s.catalog.projects.is_empty() {
             s.project = s.catalog.projects[0].id
         }

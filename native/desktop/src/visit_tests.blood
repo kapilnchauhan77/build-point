@@ -1,0 +1,105 @@
+namespace studio
+
+priv fn visit_catalog() -> wire.Response {
+    wire.Response { ok: true, projects: [wire.Project { id: 3 }, wire.Project { id: 4 }],
+        threads: [wire.Thread { project: 3, id: 8, title: "Review" }, wire.Thread { project: 4, id: 9, title: "Review" }] }
+}
+
+test "Desktop visit restores exact IDs once and uses the ordinary private draft and login read" {
+    let s = State { reopen: parse_visit("4 9\n") }
+    let list = next_request(mut s, 1)
+    assert list.op == "list" && receive(mut s, list, visit_catalog(), 2)
+    assert s.project == 4 && s.thread == 9 && s.loading_logins && !s.visit_pending && s.reopen == Visit {}
+    let q = next_request(mut s, 3)
+    assert q.op == "read" && q.thread == 9 && q.resume_draft && q.token.is_empty()
+    let r = wire.Response { ok: true, project: 4, thread: 9, draft_version: 1, draft_body: "Choice B",
+        draft_agents: ["codex"], codex_account: "work", claude_account: "team" }
+    assert receive(mut s, q, move r, 4)
+    assert s.draft == "Choice B" && s.targets == ["codex"] && s.codex == "work" && s.claude == "team"
+    event(mut s, .Open { project: 3, id: 8 })
+    assert s.visit_pending
+    apply_catalog(mut s, visit_catalog())
+    assert s.thread == 8 && s.project == 3 && s.draft.is_empty()
+}
+
+test "Desktop visit rejects malformed, mismatched and archived targets and preserves explicit navigation" {
+    for bad in ["", "4 9", "4 9\nextra", "0 9\n", "4 0\n", "-1 9\n", "04 9\n", "4  9\n", "4 9223372036854775808\n"] {
+        assert parse_visit(bad) == Visit {}
+    }
+    for stale in [Visit { project: 3, thread: 9 }, Visit { project: 4, thread: 10 }] {
+        let s = State { reopen: stale }
+        apply_catalog(mut s, visit_catalog())
+        assert s.project == 3 && s.thread == 8 && !s.visit_pending && s.reopen == Visit {}
+    }
+    let target = State { project: 3, thread: 8, reopen: parse_visit("4 9\n") }
+    apply_catalog(mut target, visit_catalog())
+    assert target.project == 3 && target.thread == 8
+    let entry = State { page: .Join, link: "unsubmitted", reopen: parse_visit("4 9\n") }
+    apply_catalog(mut entry, visit_catalog())
+    assert entry.page == .Join && entry.link == "unsubmitted" && entry.thread == 8 && !entry.visit_pending
+    let empty = State { reopen: parse_visit("4 9\n") }
+    apply_catalog(mut empty, wire.Response { ok: true, projects: [wire.Project { id: 7 }] })
+    assert empty.project == 7 && empty.thread == 0 && !empty.visit_pending
+}
+
+test "Desktop visit private atomic files reject redirection and unsafe basenames" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-visit")?
+        defer tmp.close_quiet()
+        let home = tmp.join("desktop")?
+        let file = std.path.join(home, "last-thread")
+        assert !save_preference(home, "last-thread", "3 8\n")
+        std.sys.Fs.create_dir_mode(home, 0o700)?
+        assert !save_preference(home, "../outside", "3 8\n")
+        assert !save_preference(home, "point.sqlite3", "3 8\n")
+        assert !save_preference(home, "last-thread", "a".repeat(65))
+        assert save_preference(home, "last-thread", "3 8\n")
+        assert (std.sys.Fs.lstat(file)?.mode & 0o777) == 0o600
+        assert save_preference(home, "enter-newline", "1\n") && read_preference(home, "enter-newline") == "1\n"
+        let alias = tmp.join("linked")?
+        std.sys.Fs.symlink(home, alias)?
+        assert !save_preference(alias, "last-thread", "4 9\n") && read_preference(alias, "last-thread").is_empty()
+        std.sys.Fs.remove(file)?
+        std.sys.Fs.symlink(std.path.join(home, "enter-newline"), file)?
+        assert read_preference(home, "last-thread").is_empty() && !save_preference(home, "last-thread", "4 9\n")
+        assert read_preference(home, "enter-newline") == "1\n"
+    }
+}
+
+test "Desktop visit only explicit owner choices write and passive windows never win on refresh" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-visit-window")?
+        defer tmp.close_quiet()
+        let home = tmp.join("desktop")?
+        std.sys.Fs.create_dir_mode(home, 0o700)?
+        let first = State { live: true, reload: false, profile: home.clone() }
+        let other = State { live: true, reload: false, profile: home.clone() }
+        apply_catalog(mut first, visit_catalog())
+        apply_catalog(mut other, visit_catalog())
+        save_visit(mut first)
+        assert read_preference(home, "last-thread").is_empty()
+        event(mut first, .Open { id: 9, project: 4 })
+        save_visit(mut first)
+        assert read_preference(home, "last-thread") == "4 9\n"
+        event(mut other, .Open { id: 8, project: 3 })
+        save_visit(mut other)
+        apply_catalog(mut first, visit_catalog())
+        save_visit(mut first)
+        assert read_preference(home, "last-thread") == "3 8\n"
+        event(mut other, .Share { id: 9, project: 4 })
+        assert !other.visit_pending
+        other.token = "sample"
+        other.visit_pending = true
+        save_visit(mut other)
+        assert read_preference(home, "last-thread") == "3 8\n"
+        switch_to(mut first, 4, 10)
+        first.reload = true
+        save_visit(mut first)
+        assert first.visit_pending && read_preference(home, "last-thread") == "3 8\n"
+        let updated = visit_catalog()
+        updated.threads.push(wire.Thread { project: 4, id: 10 })
+        apply_catalog(mut first, move updated)
+        save_visit(mut first)
+        assert !first.visit_pending && read_preference(home, "last-thread") == "4 10\n"
+    }
+}

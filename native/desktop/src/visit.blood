@@ -1,0 +1,81 @@
+namespace studio
+
+// Tiny, optional desktop preferences. Never create a missing workspace,
+// follow a linked preference, or repair permissions on an existing file.
+priv fn preference_path(folder: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    if (name != "last-thread" && name != "enter-newline") || !folder.starts_with("/") ||
+        folder.ends_with("/") || folder.ends_with("/.") || folder.ends_with("/..") { return .None }
+    let .Ok(dir) = try std.sys.Fs.lstat(folder) else { return .None }
+    if dir.kind != .Dir || (dir.mode & 0o777) != 0o700 { return .None }
+    let .Ok(base) = try std.sys.Fs.resolve(folder) else { return .None }
+    let path = std.path.join(base, name)
+    let file = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Some(move path),
+        std.sys.IoError { .. } => return .None,
+    }
+    if file.kind != .File || file.nlink != 1 || (file.mode & 0o777) != 0o600 || file.len > 64 { return .None }
+    .Some(move path)
+}
+
+priv fn read_preference(folder: str, name: str) -> str needs { std.sys.Fs } {
+    let .Some(path) = preference_path(folder, name) else { return "" }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, 64) else { return "" }
+    data.to_str() ?? ""
+}
+
+priv fn save_preference(folder: str, name: str, text: str) -> bool needs { std.sys.Fs } {
+    if text.len() > 64 { return false }
+    let .Some(path) = preference_path(folder, name) else { return false }
+    let .Ok(file) = try std.sys.AtomicFile.create(path, 0o600) else { return false }
+    file.write_all(text) catch {
+        std.sys.IoError { .. } => { file.abort(); return false },
+    }
+    (try file.commit()).is_ok()
+}
+
+@derive(Copy, Eq)
+priv struct Visit {
+    project: u64 = 0
+    thread: u64 = 0
+}
+
+priv fn visit_text(v: Visit) -> str { "${v.project} ${v.thread}\n" }
+
+priv fn parse_visit(text: str) -> Visit {
+    let .Ok(pair) = try text.trim().split_once(" ") else { return Visit {} }
+    let project = std.num.parse_u64(pair.before) ?? 0
+    let thread = std.num.parse_u64(pair.after) ?? 0
+    let v = Visit { project, thread }
+    if project == 0 || thread == 0 || project > std.i64.MAX.to_u64() ||
+        thread > std.i64.MAX.to_u64() || visit_text(v) != text { return Visit {} }
+    v
+}
+
+// The owner catalog contains only active threads. A matching title or a
+// thread number in a different project must never redirect an unsent draft.
+priv fn active_visit(catalog: wire.Response, v: Visit) -> bool {
+    if !catalog.ok || v.project == 0 || v.thread == 0 { return false }
+    for project in catalog.projects {
+        if project.id != v.project { continue }
+        for row in catalog.threads {
+            if row.id == v.thread && row.project == v.project { return true }
+        }
+        return false
+    }
+    false
+}
+
+// Write at the explicit visit, never on a timer, automatic fallback or
+// window close. A new or restored thread needs its first catalog refresh.
+priv fn save_visit(mut s: State) needs { std.sys.Fs } {
+    if !s.visit_pending { return }
+    s.visit_pending = false
+    if !s.live || guest(s) || !s.remote.is_empty() || s.ended || s.deferred_archive ||
+        s.project == 0 || s.thread == 0 { return }
+    let v = Visit { project: s.project, thread: s.thread }
+    if !active_visit(s.catalog, v) {
+        s.visit_pending = s.reload || s.busy == "list"
+        return
+    }
+    let _ = save_preference(s.profile, "last-thread", visit_text(v))
+}

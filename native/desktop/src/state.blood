@@ -136,6 +136,8 @@ priv struct State {
     previous: bool = false
     bin: str = ""
     profile: str = ""
+    reopen: Visit = Visit {}
+    visit_pending: bool = false
 }
 
 priv fn guest(s: State) -> bool { !s.token.is_empty() }
@@ -338,6 +340,7 @@ priv fn restore_draft(mut s: State) {
 
 priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
+        s.visit_pending = false
         s.handoff = Handoff {}
         s.review = TextReview {}
         close_context(mut s)
@@ -374,8 +377,10 @@ priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     }
 }
 
-priv fn switch_to(mut s: State, project: u64, thread_id: u64) {
+priv fn switch_to(mut s: State, project: u64, thread_id: u64, visit: bool = true) {
+    s.reopen = Visit {}
     select_thread(mut s, project, thread_id)
+    s.visit_pending = visit && project != 0 && thread_id != 0 && !guest(s) && s.remote.is_empty()
     show(mut s, .Chat)
 }
 
@@ -751,7 +756,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.nav.collapsed = 0
         },
         .Share { id, project } => if !locked(s) && !guest(s) {
-            if s.thread != id || s.project != project { switch_to(mut s, project, id) }
+            if s.thread != id || s.project != project { switch_to(mut s, project, id, false) }
             show(mut s, .Share)
             focus_entry(s, mut cmds)
         },
