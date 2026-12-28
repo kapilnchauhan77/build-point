@@ -102,7 +102,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
         } else if s.page == .Reader && reader_allowed(s, serial) {
             let parent = reader_parent(s)
             let host = s.host
-            code_dispatch(mut s.reader.buffer, host, edit.clone(), mut cmds, parent)
+            source_dispatch(mut s.reader, host, edit.clone(), mut cmds, parent)
             if file_dirty(s) { s.reader.just_saved = false }
         }
         return

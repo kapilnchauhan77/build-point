@@ -1,0 +1,86 @@
+namespace studio
+
+priv fn source_gesture(mut r: Reader, move kind: ui.InputKind, x: f32 = 0.0, y: f32 = 0.0)
+        needs { ui.WindowHost } {
+    let view = r.buffer.clone()
+    let width = 396.0
+    let visual = review_rows(r.buffer, flow_columns(r.buffer, width, 8.0))
+    view.rows = move visual.lines
+    view.longest = visual.longest
+    view.stops = []
+    view.first = code_index(view.rows, r.top)
+    view.left = 0
+    let f = code_frame(view, width, 190.0, 8.0)
+    let input = ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(0.0, 0.0, width, 190.0),
+        mods: ui.Mods {}, time_ns: 1 }
+    let cmds = ui.Cmds.new<Msg>()
+    source_dispatch(mut r, 0, .Input { frame: move f, event: move input }, mut cmds, ui.key("reader-test"))
+}
+
+test "soft-wrapped edits preserve CRLF, original source rows, undo and the exact clipboard range" {
+    provide { ui.WindowHost } {
+        let a = "const a = 5;\r\n"
+        let digits = "0123456789".repeat(180)
+        let line = "const data = '$digits'"
+        let source = "$a$line\r\nreturn data"
+        let r = Reader { buffer: code_open(source.clone(), "sample.ts", 2) }
+        let at = a.len() + line.len() - 1
+        r.buffer.range = code_caret(at)
+        source_gesture(mut r, .Text("π"))
+        let edited = "${source[0..at]}π${source[at..source.len()]}"
+        assert r.buffer.doc.text() == edited
+        assert r.buffer.rows.len() == 3 && r.buffer.first < 3 && r.buffer.left == 0
+        code_expect_index(r.buffer, "sample.ts")
+        code_replay(mut r.buffer, false)
+        assert r.buffer.doc.text() == source && r.buffer.range.caret == at
+        code_replay(mut r.buffer, true)
+        code_select_line(mut r.buffer)
+        let .Some(pick) = code_pick(r.buffer) else { assert false; return }
+        assert pick.first == 2 && pick.last == 2
+        assert pick.text == "${line[0..line.len() - 1]}π'\r\n"
+        assert r.buffer.rows.len() == 3
+        source_gesture(mut r, .Key { key: .Enter, repeat: false })
+        assert r.buffer.doc.text().starts_with(a)
+        code_expect_index(r.buffer, "sample.ts")
+        code_replay(mut r.buffer, false)
+        assert r.buffer.doc.text() == edited
+    }
+}
+
+test "wrapped arrows, gutter and line numbers follow the display but cite the complete physical line" {
+    provide { ui.WindowHost } {
+        let long = "word ".repeat(120)
+        let r = Reader { buffer: code_open("first\n$long\nlast", "a.rs", 1) }
+        let initial = 11u64
+        r.buffer.range = code_caret(initial)
+        source_gesture(mut r, .Key { key: .Down, repeat: false })
+        assert r.buffer.range.caret > initial && r.buffer.range.caret < 6 + long.len()
+        source_gesture(mut r, .Key { key: .Up, repeat: false })
+        assert r.buffer.range.caret == initial
+        source_gesture(mut r, .Down { button: .Left, clicks: 1 }, 5.0, 58.0)
+        let .Some(pick) = code_pick(r.buffer) else { assert false; return }
+        assert pick.first == 2 && pick.last == 2 && pick.text == "$long\n"
+        assert r.buffer.rows.len() == 3 && r.buffer.stops.is_empty()
+    }
+}
+
+test "soft wrap keeps source coordinates for tabs, grapheme clusters and a two-sided diff" {
+    let line = "αβ\t🐳 界\t".repeat(31)
+    let b = code_open("header\n$line\nother", "a.txt", 1)
+    b.patch = [Margin { old: 19, new: 19, kind: .Context }, Margin { old: 0, new: 20, kind: .Add },
+        Margin { old: 20, new: 21, kind: .Context }]
+    let flow = review_rows(b, flow_columns(b, 520.0, 8.0))
+    assert flow.lines.len() > 5
+    for row in flow.lines {
+        let p = b.rows[row.number - 1]
+        assert row.logical_start == p.start && row.logical_end == p.end
+        assert row.start >= p.start && row.end <= p.end
+        assert row.offset == code_cols(b, p, row.start)
+        assert row.offset + row.columns == code_cols(b, p, row.end)
+        assert ui.doc.boundary(b.doc.text(), row.start, .Before) == row.start
+        assert ui.doc.boundary(b.doc.text(), row.end, .After) == row.end
+    }
+    assert code_destination(b, 20) == .Some(1)
+    let .Some(sel) = code_address(b, "20-20") else { assert false; return }
+    assert b.doc.text()[sel.start()..sel.end()] == line
+}

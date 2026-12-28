@@ -4,6 +4,8 @@ namespace studio
 // message or a file request. Every explicit transfer goes through the draft.
 priv struct Reader {
     buffer: CodeBuffer = CodeBuffer {}
+    wrapping: bool = true
+    top: u64 = 0
     project: u64 = 0
     path: str = ""
     diff: bool = false
@@ -133,11 +135,13 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
         } else {
             let count = if b.rows.len() == 1 { "1 line" } else { "${b.rows.len()} lines" }
             label(mut v, "size", count, 13.0, MUTED, ui.FACE_MEDIUM)
-            if can_post(s) && width > 638.0 { label(mut v, "hint", "Select text to add it to your draft", 13.0, SUBTLE) }
+            if can_post(s) && width > 740.0 { label(mut v, "hint", "Select text to add it to your draft", 13.0, SUBTLE) }
         }
         gap(mut v, "gap")
         command_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
             if b.finding { .Active } else { .Quiet }, .Hug, 32.0)
+        command_button(mut v, "wrap", "wrap-text", "Wrap", .WrapSource(s.serial),
+            if s.reader.wrapping { .Active } else { .Quiet }, .Hug, 32.0)
         command_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" },
             .CopySource(s.serial), .Plain, .Hug, 32.0, true)
         if can_post(s) && selected {
@@ -145,6 +149,6 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
         }
     }
     v.col("reader-${s.serial}", ui.Box { h: .Fixed(height) }) { mut v =>
-        code_view(b, mut v, s.host, width, height)
+        flow_sheet(b, mut v, s.host, width, height, s.reader.wrapping, s.reader.top, "Find in file")
     }
 }

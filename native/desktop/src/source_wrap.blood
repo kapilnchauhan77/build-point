@@ -1,0 +1,48 @@
+namespace studio
+
+// Only navigation, hit testing and scrolling may use visual rows. Mutations,
+// indentation, undo, Find and Go to line always see the physical file index.
+priv fn visual_event(e: ui.InputEvent) -> bool {
+    match e.kind {
+        .Key { key, .. } => {
+            if key is .PageUp | .PageDown | .Up | .Down | .Home | .End { return true }
+            ui.edit_key(key, e.mods) is .Move
+        },
+        .Move | .Down | .Up | .Wheel | .Cancel => true,
+        _ => false,
+    }
+}
+
+priv fn source_dispatch(mut r: Reader, host: u64, move edit: CodeEdit,
+                        mut cmds: ui.Cmds<Msg>, parent: ui.Id) needs { ui.WindowHost } {
+    if r.wrapping && edit is .Input { frame, event } {
+        let cols = flow_columns(r.buffer, frame.width, frame.cell)
+        if r.buffer.longest > cols {
+            if visual_event(event) {
+                let visual = review_rows(r.buffer, cols)
+                let raw = std.mem.replace(mut r.buffer.rows, move visual.lines)
+                let stops = std.mem.replace(mut r.buffer.stops, [])
+                code_dispatch(mut r.buffer, host, move edit, mut cmds, parent)
+                let i = std.num.min(r.buffer.first, r.buffer.rows.len() - 1)
+                r.top = r.buffer.rows[i].start
+                r.buffer.rows = move raw
+                r.buffer.stops = move stops
+                r.buffer.first = code_index(r.buffer.rows, r.top)
+                return
+            }
+            // A wrapped frame's top index can exceed the number of actual
+            // lines by thousands. Translate it before an edit can re-index.
+            let f = frame.clone()
+            f.first = code_index(r.buffer.rows, r.top)
+            f.left = 0
+            let copy = event.clone()
+            let before = r.buffer.doc.rev()
+            code_dispatch(mut r.buffer, host, .Input { frame: move f, event: move copy }, mut cmds, parent)
+            if before != r.buffer.doc.rev() { r.top = std.num.min(r.top, r.buffer.doc.len()) }
+            return
+        }
+    }
+    code_dispatch(mut r.buffer, host, move edit, mut cmds, parent)
+    let i = std.num.min(r.buffer.first, r.buffer.rows.len() - 1)
+    r.top = r.buffer.rows[i].start
+}

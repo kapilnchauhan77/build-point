@@ -118,15 +118,19 @@ priv fn code_paint_row(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: Co
         }
     }
     let ascii = std.text.is_ascii(part.value)
-    code_lex(mut lexer, b.doc.text()[row.start..row.end], mut spans)
+    // Lex the original physical line so a wrap inside a string, comment or
+    // token never changes its color. Only paint the visible byte range.
+    let start_of_line = if row.number > 0 { row.logical_start } else { row.start }
+    let end_of_line = if row.number > 0 { row.logical_end } else { row.end }
+    code_lex(mut lexer, b.doc.text()[start_of_line..end_of_line], mut spans)
     let start = 0u64
     let tone = TEXT
     for token in spans {
-        if row.start + token.end <= part.start || token.tone is .Space { continue }
-        if row.start + token.start >= part.end { break }
+        if start_of_line + token.end <= part.start || token.tone is .Space { continue }
+        if start_of_line + token.start >= part.end { break }
         let next = code_tone(token.tone)
         if next != tone {
-            let at = code_byte(part, row.start + token.start)
+            let at = code_byte(part, start_of_line + token.start)
             code_paint_run(mut v, f, part, y, start, at, tone, ascii, font)
             start = at
             tone = next
@@ -183,8 +187,11 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame) 
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 12.0, y, f.width - f.gutter, CODE_LINE),
                 fill: rgb(PANEL) })
         }
-        if i < b.patch.len() {
-            patch_margin(mut v, f, b.patch[i], y, line_font)
+        let source_row = if row.number > 0 { row.number - 1 } else { i }
+        if source_row < b.patch.len() {
+            let m = b.patch[source_row]
+            if row.offset != 0 { m.old = 0; m.new = 0 }
+            patch_margin(mut v, f, m, y, line_font)
         } else if row.offset == 0 {
             let number = if row.number > 0 { row.number } else { i + 1 }
             let _ = v.paint_text("$number", ui.PaintText { at: ui.Rect.new(0.0, y, f.gutter - 23.0, CODE_LINE),

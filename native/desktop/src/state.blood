@@ -11,6 +11,7 @@ priv enum Msg {
     SearchMessages { text: str }, Search { action: SearchAction }
     Context { action: ContextAction }
     Code { serial: u64, edit: CodeEdit },
+    WrapSource { serial: u64 },
     ReadSource { id: u64, start: u64, end: u64 }, QuoteCode { serial: u64 }, CopySource { serial: u64 },
     FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
     Highlight { mark: Passage }, ClearMark, EndMark, QuoteMark, CopyMark,
@@ -536,6 +537,17 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.page == .Reader { cmds.focus(code_id(reader_parent(s))) }
         },
         .QuoteCode { serial } => quote_code(mut s, serial),
+        .WrapSource { serial } => if s.page == .Reader && reader_allowed(s, serial) {
+            s.reader.wrapping = !s.reader.wrapping
+            s.reader.buffer.left = 0
+            s.reader.buffer.manual = false
+            s.reader.buffer.trailing = false
+            s.reader.buffer.preferred = .None
+            let parent = reader_parent(s)
+            if s.reader.buffer.finding { cmds.focus(code_query_id(parent)) }
+            else if s.reader.buffer.locating { cmds.focus(location_id(parent)) }
+            else { cmds.focus(code_id(parent)) }
+        },
         .CopySource { serial } => copy_source(mut s, serial),
         .FindDraft { thread, action } => draft_find_action(mut s, thread, move action, mut cmds),
         .FindThread => if s.page == .Chat && s.thread != 0 {

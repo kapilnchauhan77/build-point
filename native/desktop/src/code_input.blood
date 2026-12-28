@@ -120,7 +120,12 @@ priv fn code_pointer(mut b: CodeBuffer, f: CodeFrame, e: ui.InputEvent, clicks: 
     if (begin && (e.x < f.gutter - 6.0 || clicks > 2)) || (!begin && b.drag == .Lines) {
         let anchor = if begin { if e.mods.shift { code_index(b.rows, b.range.anchor) } else { idx } } else { std.num.min(b.origin, b.rows.len() - 1) }
         let hi = std.num.max(idx, anchor)
-        let start = b.rows[std.num.min(idx, anchor)].start
+        let lo = std.num.min(idx, anchor)
+        // Gutter and triple-click select physical lines, even where a line
+        // occupies more visual rows than fit in the window.
+        while lo > 0 && b.rows[lo].offset > 0 { lo -= 1 }
+        while hi + 1 < b.rows.len() && b.rows[hi + 1].offset > 0 { hi += 1 }
+        let start = b.rows[lo].start
         let end = if hi + 1 < b.rows.len() { b.rows[hi + 1].start } else { b.doc.len() }
         code_focus(mut b)
         b.range = if idx < anchor { ui.FieldSelection { anchor: end, caret: start } }

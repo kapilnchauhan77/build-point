@@ -13,6 +13,8 @@ priv struct CodeLine {
     simple: bool = true
     number: u64 = 0
     offset: u64 = 0
+    logical_start: u64 = 0
+    logical_end: u64 = 0
     lexer: syntax.Lexer = syntax.start("")
 }
 
