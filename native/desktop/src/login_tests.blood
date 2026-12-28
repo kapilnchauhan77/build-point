@@ -43,10 +43,10 @@ test "lost selection acknowledgement triggers an authoritative read and a remove
     event(mut s, .Detail(7))
     event(mut s, .Agent("claude"))
     s.accounts = []
-    event(mut s, .Approve { id: 7, write: false })
+    event(mut s, review_confirm(s))
     assert s.pending.op.is_empty() && !phone_accounts(s)
     s.accounts = ["claude/new"]
-    event(mut s, .Approve { id: 7, write: false })
+    event(mut s, review_confirm(s))
     assert s.pending.op == "approve" && s.pending.claude_account == "new"
 }
 

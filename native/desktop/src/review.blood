@@ -1,0 +1,203 @@
+namespace studio
+
+// The document owns the exact bytes. A review has no file authority and is
+// discarded on a page or thread change.
+priv struct TextReview {
+    buffer: CodeBuffer = CodeBuffer {}
+    thread: u64 = 0
+    project: u64 = 0
+    message: u64 = 0
+    at: u64 = 0
+    owner: str = ""
+    peer: str = ""
+    visitor: bool = false
+    role: str = ""
+    kind: str = ""
+    author: str = ""
+    wrap: bool = true
+    links: u64 = 0
+    show_links: bool = false
+    hidden_format: bool = false
+    top: u64 = 0
+}
+
+// A click carries the exact destination and access shown in that frame.
+// Find matches and wrapped rows never provide the outgoing body.
+@derive(Eq)
+priv struct ReviewTarget {
+    thread: u64
+    project: u64
+    message: u64
+    owner: str
+    peer: str
+    role: str
+    project_name: str
+    thread_name: str
+    receipt: str
+    agents: Vec<str>
+    claude: str
+    codex: str
+    access: Option<bool>
+    audience: Vec<u64>
+}
+
+priv enum ReviewAction { Wrap, Links, Copy, Quote, Confirm { expected: ReviewTarget } }
+
+priv fn review_page(s: State) -> bool { s.page == .Preview || s.page == .Detail }
+priv fn review_parent(s: State) -> ui.Id { chat_id().child("review-${s.serial}") }
+
+priv fn review_cmd(s: State, move action: ReviewAction) -> Msg {
+    .Review { serial: s.serial, action: move action }
+}
+
+priv fn review_target(s: State) -> ReviewTarget {
+    let audience: Vec<u64> = []
+    for g in s.snapshot.grants { audience.push(g.id) }
+    ReviewTarget {
+        thread: s.thread, project: s.project, message: if s.page == .Detail { s.detail } else { 0 },
+        owner: s.me.clone(), peer: s.remote.clone(), role: s.snapshot.role.clone(),
+        project_name: project_name(s, s.project), thread_name: thread_name(s, s.thread),
+        receipt: if s.page == .Preview { s.client.clone() } else { "" },
+        agents: s.targets.clone(), access: approval_mode(s), audience,
+        claude: if s.targets.contains("claude") { s.claude.clone() } else { "" },
+        codex: if s.targets.contains("codex") { s.codex.clone() } else { "" },
+    }
+}
+
+priv fn review_confirm(s: State) -> Msg { review_cmd(s, .Confirm(review_target(s))) }
+
+// Invisible direction controls can change the apparent order of a guest
+// instruction. Keep the original text available for copying, but never
+// grant host execution on the strength of an ambiguous display.
+priv fn hidden_format(text: str) -> bool {
+    if std.text.is_ascii(text) { return false }
+    let i = 0u64
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let cp = d.c
+        if (cp >= 127 && cp <= 159) || (cp >= 0x2028 && cp <= 0x202e) ||
+            (cp >= 0x2066 && cp <= 0x2069) || cp == 0x200e || cp == 0x200f ||
+            cp == 0x061c || cp == 0xfeff { return true }
+        i += d.len
+    }
+    false
+}
+
+priv fn open_review(mut s: State) {
+    s.serial += 1
+    let r = TextReview { thread: s.thread, project: s.project, visitor: guest(s),
+        owner: s.me.clone(), peer: s.remote.clone(), role: s.snapshot.role.clone() }
+    let body = ""
+    if s.page == .Preview && can_post(s) { body = s.draft.clone() }
+    else if s.page == .Detail && s.snapshot.thread == s.thread && s.detail != 0 {
+        for line in s.snapshot.lines {
+            if line.id != s.detail { continue }
+            r.author = line.author.clone()
+            r.kind = line.kind.clone()
+            r.message = line.id
+            r.at = line.at
+            body = line.body.clone()
+            if line.kind == "guest" { r.hidden_format = hidden_format(body) }
+            if !guest(s) { r.links = review_links(line.body).links.len() }
+            break
+        }
+    }
+    if !body.is_empty() {
+        r.buffer = code_open(move body, "", s.serial)
+        r.buffer.read_only = true
+    }
+    s.review = move r
+}
+
+priv fn review_allowed(s: State, serial: u64) -> bool {
+    let r = s.review
+    if !review_page(s) || s.ended || serial == 0 || s.serial != serial || r.buffer.serial != serial ||
+        !r.buffer.supported || !r.buffer.read_only || s.thread == 0 || s.thread != r.thread ||
+        s.project != r.project || r.visitor != guest(s) || s.me != r.owner || s.remote != r.peer { return false }
+    if r.visitor && (!s.live || s.snapshot.thread != s.thread || s.snapshot.role != r.role) { return false }
+    if s.page == .Preview { return r.message == 0 && can_post(s) && r.buffer.doc.text() == s.draft }
+    if r.message == 0 || s.detail != r.message || s.snapshot.thread != s.thread { return false }
+    for line in s.snapshot.lines {
+        if line.id == r.message {
+            return r.at == line.at && r.author == line.author && r.kind == line.kind && r.buffer.doc.text() == line.body
+        }
+    }
+    false
+}
+
+priv fn review_block(s: State) -> str {
+    let r = s.review
+    if locked(s) { return if s.busy == "post" || s.pending.op == "post" { "Sending…" } else { "Please wait…" } }
+    if !review_allowed(s, s.serial) || r.show_links { return "Reopen the text to review it." }
+    if r.buffer.finding || r.buffer.locating { return "Close search to continue." }
+    if r.buffer.doc.len() > wire.PROMPT_LIMIT { return "Message exceeds the 64 KiB limit." }
+    if r.buffer.doc.text().trim().is_empty() { return "The message is empty." }
+    for target in s.targets { if !can_run(s, target) { return "That agent is unavailable." } }
+    if s.page == .Detail {
+        if guest(s) || !s.live || r.kind != "guest" || s.project == 0 { return "Approval is unavailable." }
+        if r.hidden_format { return "Hidden formatting prevents approval." }
+        if s.targets.is_empty() { return "Select an agent to approve." }
+    }
+    if (s.page == .Detail || s.targets.contains("codex")) && approval_mode(s).is_none() {
+        return "Refresh to verify project permissions."
+    }
+    ""
+}
+
+priv fn confirm_review(mut s: State, expected: ReviewTarget) {
+    if !review_block(s).is_empty() { return }
+    if expected != review_target(s) {
+        s.notice = "The destination or access changed. Review it again."
+        return
+    }
+    if s.page == .Preview { post(mut s); return }
+    let .Some(write) = expected.access else { return }
+    if !check_tools(mut s) { return }
+    s.pending = wire.Request { op: "approve", thread: expected.thread, line: expected.message,
+        body: s.review.buffer.doc.to_str(), write, agents: expected.agents.clone(),
+        claude_account: expected.claude.clone(), codex_account: expected.codex.clone() }
+}
+
+priv fn review_focus(s: State, mut cmds: ui.Cmds<Msg>) {
+    let parent = review_parent(s)
+    if s.review.buffer.finding { cmds.focus(code_query_id(parent)) }
+    else if s.review.buffer.locating { cmds.focus(location_id(parent)) }
+    else { cmds.focus(code_id(parent)) }
+}
+
+priv fn review_action(mut s: State, serial: u64, move action: ReviewAction, mut cmds: ui.Cmds<Msg>) {
+    if !review_allowed(s, serial) { return }
+    match move action {
+        .Confirm { expected } => confirm_review(mut s, expected),
+        .Copy => {
+            let b = s.review.buffer
+            let span = b.range
+            review_focus(s, mut cmds)
+            s.copy_now = if span.empty() { b.doc.to_str() } else { b.doc.text()[span.start()..span.end()].clone() }
+        },
+        .Quote => {
+            if s.page != .Detail || !can_post(s) || locked(s) || s.review.show_links { return }
+            let .Some(pick) = code_pick(s.review.buffer) else { quote_message(mut s, s.review.message); return }
+            for line in s.snapshot.lines {
+                if line.id != s.review.message { continue }
+                let from = "From ${speaker(line, false)}"
+                let where = if pick.first == pick.last { "line ${pick.first}" } else { "lines ${pick.first}–${pick.last}" }
+                insert_excerpt(mut s, Excerpt { source: from, where }, pick.text)
+                break
+            }
+        },
+        .Wrap => {
+            if s.review.show_links { return }
+            s.review.wrap = !s.review.wrap
+            s.review.buffer.left = 0
+            s.review.buffer.drag = .Idle
+            s.review.buffer.preferred = .None
+            review_focus(s, mut cmds)
+        },
+        .Links => {
+            if guest(s) || s.review.links == 0 || s.page != .Detail { return }
+            s.review.show_links = !s.review.show_links
+            if !s.review.show_links { review_focus(s, mut cmds) }
+        },
+    }
+}

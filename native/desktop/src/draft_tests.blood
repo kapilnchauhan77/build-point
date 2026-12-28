@@ -10,7 +10,7 @@ test "quote keeps attribution, draft text and the exact consented message" {
     event(mut s, .Show(.Preview))
     event(mut s, .CopyDraft)
     assert s.page == .Preview && s.copy_now == s.draft
-    event(mut s, .Send)
+    event(mut s, review_confirm(s))
     let q = next_request(mut s, 1)
     assert q.op == "post" && q.body == s.draft && q.client != "stale"
     assert receive(mut s, q, wire.Response { ok: true }, 2)
@@ -43,7 +43,7 @@ test "browser handoff quotes page context and waits for a reviewed send" {
     event(mut s, .Agent("review"))
     event(mut s, .Agent("navigator"))
     assert s.pending.op.is_empty()
-    event(mut s, .Send)
+    event(mut s, review_confirm(s))
     let message = next_request(mut s, 1)
     assert message.op == "post" && message.agents.len() == 2 && message.body == s.draft
 }

@@ -39,7 +39,7 @@ priv enum Msg {
     Tool { op: str }, EditInput { value: str }, PickSkill { name: str }, PickPlugin { name: str },
     Event { name: str }, Peer { name: str }, UseAlias { value: str },
     AddContext, ToggleProvider, ToggleBots, Mobile, LoadEarlier,
-    Approve { id: u64, write: bool }, ReturnLocal, Archive, Restore { id: u64 },
+    Review { serial: u64, action: ReviewAction }, ReturnLocal, Archive, Restore { id: u64 },
     Quote { id: u64 }, CopyDraft, InspectLink { id: u64, index: u64 }, CheckAccess,
     InspectSources { id: u64 },
 }
@@ -55,6 +55,7 @@ priv struct State {
     context: ContextMenu = ContextMenu {}
     context_version: u64 = 0
     reader: Reader = Reader {}
+    review: TextReview = TextReview {}
     serial: u64 = 0
     local_notes: Vec<DeskDraft> = []
     copy_until: u64 = 0
@@ -228,6 +229,7 @@ priv fn show(mut s: State, page: Page) {
     if page == .Files && (guest(s) || s.ended || s.project == 0) { return }
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
+        if review_page(s) { s.review = TextReview {} }
         close_context(mut s)
         if s.page == .Messages || (s.messages.busy && s.page == .Chat) { forget_messages(mut s) }
         if s.page == .Reader && s.deferred_archive { select_thread(mut s, s.project, 0) }
@@ -267,6 +269,9 @@ priv fn show(mut s: State, page: Page) {
         if page == .Computer { tool(mut s, "devices") }
         if page == .Extensions { tool(mut s, "inventory") }
         if page == .Accounts { tool(mut s, "accounts"); s.probe = true }
+    }
+    if review_page(s) && (s.review.thread == 0 || (page == .Detail && s.review.message != s.detail)) {
+        open_review(mut s)
     }
     s.next_poll = 0
 }
@@ -311,6 +316,7 @@ priv fn restore_draft(mut s: State) {
 
 priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
+        s.review = TextReview {}
         close_context(mut s)
         forget_messages(mut s)
         s.deferred_archive = false
@@ -668,21 +674,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ToggleDuration => if !locked(s) { forget_code(mut s); s.long_lived = !s.long_lived },
         .CopyLink => if !s.code.is_empty() { s.copy_now = "buildpoint://${s.me}/${s.code}" },
         .CopyCode => s.copy_now = s.code.clone(),
-        .Send => if !locked(s) { post(mut s) },
-        .Approve { id, write } => if !guest(s) && !locked(s) && s.page == .Detail && !s.targets.is_empty() {
-            if approval_mode(s) != .Some(write) || id != s.detail { return }
-            if !check_tools(mut s) { return }
-            for line in s.snapshot.lines {
-                if line.id == s.detail && line.kind == "guest" {
-                    s.pending = wire.Request { op: "approve", thread: s.thread, line: line.id, write,
-                        body: line.body.clone(), agents: s.targets.clone(),
-                        claude_account: if s.targets.contains("claude") { s.claude.clone() } else { "" },
-                        codex_account: if s.targets.contains("codex") { s.codex.clone() } else { "" },
-                    }
-                    break
-                }
-            }
-        },
+        .Send => if s.page == .Chat && !locked(s) { post(mut s) },
+        .Review { serial, action } => review_action(mut s, serial, move action, mut cmds),
         .Join => if !locked(s) && !guest(s) { join(mut s) },
         .Open { id, project } => if !locked(s) && !guest(s) {
             switch_to(mut s, project, id)

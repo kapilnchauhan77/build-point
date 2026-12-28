@@ -1,0 +1,156 @@
+namespace studio
+
+priv fn review_fixture(body: str) -> State {
+    let s = State { thread: 3, project: 9, me: "desk", live: true, reload: false,
+        targets: ["codex", "review"], codex: "alpha", accounts: ["codex/alpha", "codex/beta"] }
+    s.catalog.projects = [wire.Project { id: 9, title: "Calendar", write: true }]
+    s.snapshot = wire.Response { thread: 3, project: 9, ok: true, lines: [
+        wire.Line { id: 8, author: "Kim", kind: "guest", at: 1234, body: body.clone() },
+    ] }
+    event(mut s, .Detail(8))
+    s
+}
+
+test "Review wraps only between clusters and preserves the original columns, CRLF and tab bytes" {
+    let body = "café\t0123456789\tgo\r\n    你好\t👩🏾‍💻 e\u{301}.*\n\n"
+    body.push("abc def. ".repeat(192))
+    let s = review_fixture(body)
+    let b = s.review.buffer
+    assert b.supported && b.read_only && s.review.wrap && b.doc.text() == body
+    for columns in [8u64, 11u64, 37u64, 67u64] {
+        let flow = review_rows(b, columns)
+        assert flow.longest <= columns && flow.lines.len() > b.rows.len()
+        let shown = b.clone()
+        shown.rows = flow.lines.clone()
+        shown.stops = []
+        let prior = 0u64
+        let number = 1u64
+        for row in flow.lines {
+            if row.number != number {
+                assert row.number == number + 1 && row.offset == 0
+                let gap = body[prior..row.start]
+                assert gap == "\r\n" || gap == "\n"
+            } else { assert row.start == prior }
+            assert row.end >= row.start && row.end <= body.len()
+            assert ui.doc.boundary(body, row.start, .Before) == row.start
+            assert ui.doc.boundary(body, row.end, .After) == row.end
+            let source = b.rows[row.number - 1]
+            assert row.offset == code_cols(b, source, row.start)
+            assert row.offset + row.columns == code_cols(b, source, row.end)
+            let p = row.start
+            while p < row.end {
+                let col = code_cols(shown, row, p)
+                assert code_pos(shown, row, col) == p && row.offset + col == code_cols(b, source, p)
+                p = body.next_grapheme(p)
+            }
+            assert p == row.end
+            prior = row.end
+            number = row.number
+        }
+        assert prior == body.len()
+    }
+}
+
+test "Full 64 KiB review keeps line breaks and permits only the exact approved request" {
+    let body = "a\n".repeat(32_766)
+    body.push("last")
+    let s = review_fixture(body)
+    assert s.review.buffer.rows.len() == 32_767 && s.pending.op.is_empty()
+    event(mut s, review_cmd(s, .Copy))
+    assert s.copy_now == body && s.pending.op.is_empty()
+    let old = review_confirm(s)
+    event(mut s, review_cmd(s, .Wrap))
+    assert !s.review.wrap && s.pending.op.is_empty()
+    code_start_find(mut s.review.buffer)
+    s.review.buffer.query.set("last")
+    code_find(mut s.review.buffer, false, false)
+    event(mut s, review_cmd(s, .Copy))
+    assert s.copy_now == "last" && s.review.buffer.range.caret == 65_536
+    event(mut s, move old)
+    event(mut s, .Send)
+    assert s.pending.op.is_empty()
+    s.review.buffer.finding = false
+    event(mut s, review_confirm(s))
+    let q = s.pending
+    assert q.op == "approve" && q.write && q.thread == 3 && q.line == 8
+    assert q.body == body && q.agents == ["codex", "review"] && q.codex_account == "alpha"
+    assert q.token.is_empty() && q.claude_account.is_empty()
+}
+
+test "Changed scope, recipient, owner, permission, account or body invalidate a rendered approval" {
+    for i in 0..23 {
+        let s = review_fixture("Review all of this.")
+        let click = review_confirm(s)
+        match i {
+            0 => s.snapshot.lines[0].body = "Changed",
+            1 => s.snapshot.lines[0].kind = "user",
+            2 => s.snapshot.lines[0].author = "Other",
+            3 => s.snapshot.lines[0].id = 9,
+            4 => s.snapshot.lines[0].at += 1,
+            5 => s.snapshot.thread = 42,
+            6 => s.snapshot.project = 6,
+            7 => s.catalog.projects[0].write = false,
+            8 => s.targets = ["review"],
+            9 => s.codex = "beta",
+            10 => s.token = "visitor",
+            11 => s.me = "other",
+            12 => s.project = 5,
+            13 => s.thread = 6,
+            14 => s.detail = 7,
+            15 => s.accounts = [],
+            16 => s.loading_logins = true,
+            17 => s.live = false,
+            18 => s.review.buffer.read_only = false,
+            19 => s.snapshot.grants = [wire.Grant { id: 88 }],
+            20 => s.review.buffer.locating = true,
+            21 => { event(mut s, .Back); event(mut s, .Detail(8)) },
+            _ => s.snapshot.lines = [],
+        }
+        event(mut s, move click)
+        assert s.pending.op.is_empty()
+    }
+}
+
+test "Review refuses unsupported and oversized guest messages without a partial approval" {
+    for value in ["", "a\u{202e}b", "a\u{2066}b", "bad\0input", "text\rhidden", "\u{7f}test", "h".repeat(wire.PROMPT_LIMIT + 1)] {
+        let s = review_fixture(value)
+        assert !review_block(s).is_empty()
+        event(mut s, review_confirm(s))
+        assert s.pending.op.is_empty()
+    }
+}
+
+test "Review retains a dense draft and refuses to send after the original or its audience changes" {
+    let body = "x".repeat(65530)
+    body.push("finish")
+    let s = State { thread: 13, project: 7, draft: body.clone(), instance: "fixture", client: "same" }
+    event(mut s, .Show(.Preview))
+    assert s.review.buffer.longest == wire.PROMPT_LIMIT && review_rows(s.review.buffer, 70).lines.len() == 937
+    let expected = review_confirm(s)
+    s.targets.push("review")
+    event(mut s, move expected)
+    event(mut s, .Send)
+    assert s.pending.op.is_empty()
+    let prior = review_confirm(s)
+    s.draft = "other"
+    event(mut s, move prior)
+    assert s.pending.op.is_empty()
+    s.draft = body.clone()
+    let saved = review_confirm(s)
+    s.snapshot.grants = [wire.Grant { id: 9 }]
+    event(mut s, move saved)
+    assert s.pending.op.is_empty()
+    event(mut s, review_confirm(s))
+    assert s.pending.op == "post" && s.pending.body == body && s.pending.client == "same" && s.draft == body
+}
+
+test "Selected message text copies exactly and enters a draft only after a separate quote action" {
+    let s = review_fixture("before\r\n\tconst greeting = \"你好\";\r\nafter")
+    let .Some(span) = code_address(s.review.buffer, "2-2") else { assert false; return }
+    s.review.buffer.range = span
+    event(mut s, review_cmd(s, .Copy))
+    assert s.copy_now == "\tconst greeting = \"你好\";" && s.draft.is_empty() && s.pending.op.is_empty()
+    event(mut s, review_cmd(s, .Quote))
+    assert s.page == .Chat && s.draft.contains("From Kim, line 2") && s.draft.contains("\tconst greeting = \"你好\";")
+    assert !s.draft.contains("before") && s.pending.op.is_empty() && s.review.buffer.serial == 0
+}

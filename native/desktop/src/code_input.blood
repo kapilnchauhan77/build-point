@@ -41,7 +41,7 @@ priv fn code_frame(b: CodeBuffer, width: f32, height: f32, cell: f32) -> CodeFra
     let gutter = if b.patch.is_empty() { digits.to_f32() * cell + 32.0 } else { 108.0 }
     let cols = std.num.max(1u64, (std.num.max(0.0, width - gutter - CODE_EDGE - 2.0) / cell).to_u64())
     let rows = std.num.max(1u64, (std.num.max(0.0, height - CODE_TOP - CODE_EDGE) / CODE_LINE).to_u64())
-    let active = code_index(b.rows, b.range.caret)
+    let active = code_active(b)
     let column = code_cols(b, b.rows[active], b.range.caret)
     let max_top = n - std.num.min(n, rows)
     let max_left = b.longest + 1 - std.num.min(b.longest + 1, cols)
@@ -118,7 +118,7 @@ priv fn code_pointer(mut b: CodeBuffer, f: CodeFrame, e: ui.InputEvent, clicks: 
         else { std.num.min(f.first + (std.num.max(0.0, e.y - CODE_TOP) / CODE_LINE).to_u64(), last) }
     let row = b.rows[idx]
     if (begin && (e.x < f.gutter - 6.0 || clicks > 2)) || (!begin && b.drag == .Lines) {
-        let anchor = if begin { if e.mods.shift { code_index(b.rows, b.range.anchor) } else { idx } } else { b.origin }
+        let anchor = if begin { if e.mods.shift { code_index(b.rows, b.range.anchor) } else { idx } } else { std.num.min(b.origin, b.rows.len() - 1) }
         let hi = std.num.max(idx, anchor)
         let start = b.rows[std.num.min(idx, anchor)].start
         let end = if hi + 1 < b.rows.len() { b.rows[hi + 1].start } else { b.doc.len() }
@@ -146,6 +146,7 @@ priv fn code_pointer(mut b: CodeBuffer, f: CodeFrame, e: ui.InputEvent, clicks: 
         return
     }
     code_move(mut b, at, !begin || e.mods.shift)
+    b.trailing = at == row.end
     b.drag = .Text
 }
 

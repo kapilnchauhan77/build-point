@@ -87,11 +87,20 @@ priv fn quote_code(mut s: State, serial: u64) {
     let where = code_location(s.reader, pick.first, pick.last)
     let source = s.reader.source.clone()
     let lang = if s.reader.language == "Code" { "" } else { s.reader.language.clone() }
-    let body = pick.text
+    insert_excerpt(mut s, Excerpt { source, where, lang }, pick.text)
+}
+
+priv struct Excerpt {
+    source: str
+    where: str
+    lang: str = ""
+}
+
+priv fn insert_excerpt(mut s: State, label: Excerpt, body: str) {
     let prefix = if s.draft.is_empty() || s.draft.ends_with("\n") { "" } else { "\n" }
     let suffix = if body.ends_with("\n") { "" } else { "\n" }
     let fence = fence_for(body)
-    let insert = "$prefix$source, $where\n$fence$lang\n$body$suffix$fence\n"
+    let insert = "$prefix${label.source}, ${label.where}\n$fence${label.lang}\n$body$suffix$fence\n"
     if s.draft.len() + insert.len() > wire.PROMPT_LIMIT {
         s.notice = "That selection won’t fit in your draft. Choose fewer lines."
         return

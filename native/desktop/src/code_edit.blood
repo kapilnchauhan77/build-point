@@ -72,7 +72,7 @@ priv fn code_indent(mut b: CodeBuffer, outdent: bool, whole: bool = false) {
 priv fn code_step(b: CodeBuffer, unit: ui.CaretUnit, right: bool) -> u64 {
     let at = b.range.caret
     if unit is .Line {
-        let row = b.rows[code_index(b.rows, at)]
+        let row = b.rows[code_active(b)]
         return if right { row.end } else { row.start }
     }
     ui.edit_step(b.doc.text(), 0, b.doc.len(), at, right, unit)
@@ -83,6 +83,7 @@ priv fn code_side(mut b: CodeBuffer, unit: ui.CaretUnit, right: bool, extend: bo
         if right { b.range.end() } else { b.range.start() }
     } else { code_step(b, unit, right) }
     code_move(mut b, at, extend)
+    b.trailing = right && unit is .Line
 }
 
 priv fn code_delete(mut b: CodeBuffer, unit: ui.CaretUnit, right: bool, stamp: u64 = 0) {
@@ -95,13 +96,14 @@ priv fn code_delete(mut b: CodeBuffer, unit: ui.CaretUnit, right: bool, stamp: u
 
 priv fn code_vertical(mut b: CodeBuffer, down: bool, distance: u64, extend: bool) {
     let at = b.range.caret
-    let i = code_index(b.rows, at)
+    let i = code_active(b)
     let to = if down { std.num.min(i + distance, b.rows.len() - 1) }
         else if distance >= i { 0u64 } else { i - distance }
     let col = b.preferred ?? code_cols(b, b.rows[i], at)
     let dest = if i == to { if down { b.doc.len() } else { 0u64 } }
         else { code_pos(b, b.rows[to], col) }
     code_move(mut b, dest, extend, .Some(col))
+    b.trailing = dest == b.rows[to].end
 }
 
 // Literal search. A partial match inside a grapheme must never select extra

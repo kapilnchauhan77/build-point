@@ -125,15 +125,20 @@ test "a remote fleet row cannot operate on a matching local job ID" {
 }
 
 test "approving a message requires the exact displayed project permission and line" {
-    let s = State { page: .Detail, thread: 1, project: 2, detail: 3, targets: ["codex"] }
+    let s = State { live: true, thread: 1, project: 2, targets: ["codex"] }
     s.snapshot = wire.Response { ok: true, thread: 1, project: 2, lines: [wire.Line { id: 3, kind: "guest", body: "inspect" }] }
-    event(mut s, .Approve { id: 3, write: false })
+    event(mut s, .Detail(3))
+    event(mut s, review_confirm(s))
     assert s.pending.op == ""
     s.catalog.projects = [wire.Project { id: 2, write: true }]
-    event(mut s, .Approve { id: 3, write: false })
-    event(mut s, .Approve { id: 4, write: true })
+    let stale = review_target(s)
+    stale.access = .Some(false)
+    event(mut s, review_cmd(s, .Confirm(move stale)))
+    let other = review_target(s)
+    other.message = 4
+    event(mut s, review_cmd(s, .Confirm(move other)))
     assert s.pending.op == ""
-    event(mut s, .Approve { id: 3, write: true })
+    event(mut s, review_confirm(s))
     assert s.pending.op == "approve" && s.pending.write && s.pending.line == 3 && s.pending.body == "inspect"
 }
 

@@ -24,7 +24,7 @@ priv fn code_slice(b: CodeBuffer, row: CodeLine, f: CodeFrame) -> CodeSlice {
     let begin = start
     let p = CodeStop { at: start, col }
     while p.at < end {
-        let next = code_advance(text, p, b.tab)
+        let next = code_advance(text, p, b.tab, row.offset)
         if text.byte(p.at) == 9 {
             let count = next.col - p.col
             part.value.push(text[begin..p.at])
@@ -91,6 +91,32 @@ priv fn code_paint_row(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: Co
                        y: f32, font: ui.Font, mut spans: Vec<syntax.Span>) {
     if part.value.is_empty() { return }
     let lexer = row.lexer
+    // Linux chooses one fallback per run. The CJK face lacks the bundled
+    // supplementary emoji. Retain the host's caret offsets and shape each
+    // supplementary cluster in the other face when a plain row mixes both.
+    if lexer.language is .Plain && east_asian(part.value) {
+        let first = 0u64
+        let i = 0u64
+        while i < part.value.len() {
+            let end = part.value.next_grapheme(i)
+            if part.value.byte(i) >= 0xf0 {
+                code_paint_run(mut v, f, part, y, first, i, TEXT, false, font)
+                let left = f.gutter + v.measure_text(part.value[0..i], font)
+                if left < f.width - CODE_EDGE {
+                    let _ = v.paint_text(part.value[i..end], ui.PaintText {
+                        at: ui.Rect.new(left, y, f.width - CODE_EDGE - left, CODE_LINE),
+                        font: ui.Font.sized(CODE_SIZE, code_face()), color: rgb(TEXT),
+                    })
+                }
+                first = end
+            }
+            i = end
+        }
+        if first > 0 {
+            code_paint_run(mut v, f, part, y, first, part.value.len(), TEXT, false, font)
+            return
+        }
+    }
     let ascii = std.text.is_ascii(part.value)
     code_lex(mut lexer, b.doc.text()[row.start..row.end], mut spans)
     let start = 0u64
@@ -159,8 +185,9 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame) 
         }
         if i < b.patch.len() {
             patch_margin(mut v, f, b.patch[i], y, line_font)
-        } else {
-            let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect.new(0.0, y, f.gutter - 23.0, CODE_LINE),
+        } else if row.offset == 0 {
+            let number = if row.number > 0 { row.number } else { i + 1 }
+            let _ = v.paint_text("$number", ui.PaintText { at: ui.Rect.new(0.0, y, f.gutter - 23.0, CODE_LINE),
                 font: line_font, color: rgb(if i == f.active { PRIMARY } else { SUBTLE }) })
         }
         let part = code_slice(b, row, f)
@@ -210,19 +237,25 @@ priv fn code_button(mut v: ui.View<Msg>, b: CodeBuffer, key: str, value: str, wi
     v.on_input(|move e| if e.kind is .Key { key: .Enter, .. } { .Pass } else { code_query_input(b, move e) })
 }
 
-priv fn code_find_bar(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32) needs { ui.WindowHost } {
+priv fn code_find_bar(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, hint: str) needs { ui.WindowHost } {
     let pane = fill(mut v, PANEL)
     v.row("find", ui.Box { h: .Fixed(42.0), style: pane, pad: ui.Insets.xy(8.0, 4.0), gap: 6.0, align: .Center }) { mut v =>
-        let spec = field(mut v, .Fill, 32.0)
+        let face = prompt_face(b.query.value)
+        let style = v.style(ui.Style { bg: .Some(rgb(CANVAS)), border: .Some(rgb(EDGE)), border_w: 1.0,
+            radius: 7.0, pad: ui.Insets.xy(12.0, 8.0), color: .Some(rgb(TEXT)),
+            font: ui.Font.sized(14.0, face), caret_ink: .Some(rgb(PRIMARY)) })
+        let spec = ui.FieldSpec { w: .Fill, h: .Fixed(32.0), style }
         let query = ui.TextField { value: b.query.value.clone(), selection: b.query.selection, rev: b.query.rev }
         let right = if width >= 440.0 { 278.0 } else { 200.0 }
-        query.layout(host, ui.FieldFont { size: 14.0, face: ui.FACE_REGULAR }, std.num.max(24.0, width - right))
-        v.text_field("query", "Find in file", query, spec,
+        query.layout(host, ui.FieldFont { size: 14.0, face }, std.num.max(24.0, width - right))
+        v.text_field("query", hint, query, spec,
             |move change| .Code { serial: b.serial, edit: .Query(move change) })
         v.on_input(|move e| code_query_input(b, move e))
         if width >= 440.0 {
+            let at = code_index(b.rows, b.range.start())
+            let line = if b.rows[at].number > 0 { b.rows[at].number } else { at + 1 }
             let status = if b.missing { "No match" } else if b.query.value.is_empty() { "Literal" }
-                else { "Line ${code_index(b.rows, b.range.caret) + 1}" }
+                else { "Line $line" }
             label(mut v, "result", status, 12.0, if b.missing { WARNING } else { MUTED })
         }
         code_button(mut v, b, "previous", "Prev", 48.0, .Previous)
@@ -234,7 +267,9 @@ priv fn code_find_bar(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32)
 priv fn code_footer(b: CodeBuffer, mut v: ui.View<Msg>, f: CodeFrame) {
     let pane = fill(mut v, PANEL)
     v.row("status", ui.Box { h: .Fixed(31.0), style: pane, pad: ui.Insets.xy(10.0, 1.0), gap: 10.0, align: .Center }) { mut v =>
-        let at = "Ln ${f.active + 1}   Col ${f.column + 1}"
+        let row = b.rows[f.active]
+        let number = if row.number > 0 { row.number } else { f.active + 1 }
+        let at = "Ln $number   Col ${row.offset + f.column + 1}"
         let style = button_style(mut v, if b.locating { .Active } else { .Quiet })
         v.row("position", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style }) { mut v =>
             label(mut v, "value", at, 12.0, if b.locating { PRIMARY } else { MUTED }, ui.FACE_MONO)
@@ -256,7 +291,8 @@ priv fn code_footer(b: CodeBuffer, mut v: ui.View<Msg>, f: CodeFrame) {
     }
 }
 
-priv fn code_view(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, height: f32) needs { ui.WindowHost } {
+priv fn code_view(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, height: f32,
+                  hint: str = "Find in file") needs { ui.WindowHost } {
     let bg = fill(mut v, CANVAS)
     v.col("code", ui.Box { h: .Fixed(height), style: bg }) { mut v =>
         if !b.supported {
@@ -265,7 +301,7 @@ priv fn code_view(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, hei
         }
         let sheet = height - if b.finding || b.locating { 73.0 } else { 31.0 }
         if sheet < 44.0 || width < 225.0 { label(mut v, "compact", "Enlarge editor to continue.", 12.0, MUTED); return }
-        if b.finding { code_find_bar(b, mut v, host, width) }
+        if b.finding { code_find_bar(b, mut v, host, width, hint) }
         if b.locating { code_location_bar(b, mut v, host, width) }
         let font = ui.Font.sized(CODE_SIZE, code_face())
         let cell = std.num.max(1.0, v.measure_text("0000000000", font) / 10.0)

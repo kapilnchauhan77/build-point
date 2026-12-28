@@ -36,38 +36,3 @@ priv fn recipients(s: State) -> str {
     }
     if names.is_empty() { "Note only" } else { std.text.join(names, "  ·  ") }
 }
-
-priv fn draft_preview(s: State, mut v: ui.View<Msg>) {
-    if !can_post(s) { help(mut v, "closed", "Posting is unavailable."); return }
-    v.row("info", row()) { mut v =>
-        title(mut v, "thread", short(thread_name(s, s.thread), 36), 18.0)
-        gap(mut v, "space")
-        label(mut v, "size", "${s.draft.len()} / ${wire.PROMPT_LIMIT} bytes", 13.0, MUTED)
-        action(mut v, "copy", "Copy", .Fixed(74.0), .CopyDraft, .Quiet)
-    }
-    if guest(s) || !s.snapshot.grants.is_empty() {
-        help(mut v, "audience", "Everyone with access to this thread can read the message and replies.")
-    }
-    if !guest(s) || !s.snapshot.agents.is_empty() {
-        v.row("targets", row(5.0)) { mut v => agent_choices(s, mut v) }
-    }
-    let names = recipients(s)
-    let target_lines = wrap(names, 52, 7)
-    for i in 0..target_lines.len() { label(mut v, "to-$i", target_lines[i], 14.0, PRIMARY) }
-    if approval_mode(s) == .Some(true) { help(mut v, "write", "Codex can edit this project.") }
-    let cols = std.num.max(34u64, ((v.width() - 365.0) / 8.7).to_u64())
-    let lines = wrap(s.draft, cols, 1300)
-    let style = card(mut v)
-    v.col("draft", ui.Box { style, pad: ui.Insets.all(16.0), gap: 5.0 }) { mut v =>
-        for i in 0..lines.len() { label(mut v, "line$i", lines[i], 14.0, TEXT) }
-    }
-    if lines.len() >= 1300 || s.draft.len() > wire.PROMPT_LIMIT {
-        help(mut v, "limit", "Draft exceeds the preview limit. Edit it before sending.")
-    }
-    v.row("actions", row()) { mut v =>
-        action(mut v, "edit", "Back to editor", .Fixed(133.0), .Back, .Quiet)
-        if lines.len() < 1300 && s.draft.len() <= wire.PROMPT_LIMIT {
-            action(mut v, "send", if locked(s) { "Sending…" } else { "Send" }, .Fixed(120.0), .Send, .Primary)
-        }
-    }
-}

@@ -97,7 +97,9 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
         return
     }
     if msg is .Code { serial, edit } {
-        if s.page == .Reader && reader_allowed(s, serial) {
+        if review_page(s) {
+            review_dispatch(mut s, serial, edit.clone(), mut cmds)
+        } else if s.page == .Reader && reader_allowed(s, serial) {
             let parent = reader_parent(s)
             let host = s.host
             code_dispatch(mut s.reader.buffer, host, edit.clone(), mut cmds, parent)
@@ -133,6 +135,9 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
     let before = s.page
     let previous = s.thread
     update(mut s, move msg, mut cmds)
+    if review_page(s) && before != s.page && review_allowed(s, s.serial) {
+        cmds.focus(code_id(review_parent(s)))
+    }
     if s.page == .Chat && can_post(s) && (focus || before != s.page || previous != s.thread) {
         cmds.focus(if draft_finding(s) { draft_query_id(s.thread) } else { compose_id(s.thread) })
     }

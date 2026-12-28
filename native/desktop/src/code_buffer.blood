@@ -11,6 +11,8 @@ priv struct CodeLine {
     end: u64 = 0
     columns: u64 = 0
     simple: bool = true
+    number: u64 = 0
+    offset: u64 = 0
     lexer: syntax.Lexer = syntax.start("")
 }
 
@@ -53,6 +55,7 @@ priv struct CodeBuffer {
     first: u64 = 0
     left: u64 = 0
     manual: bool = false
+    trailing: bool = false
     wheel_x: f32 = 0.0
     wheel_y: f32 = 0.0
     preferred: Option<u64> = .None
@@ -104,8 +107,8 @@ priv fn code_check(text: str) -> bool {
 
 // Long lines containing tabs or Unicode get sparse grapheme-safe checkpoints.
 // At most one per 512 source bytes across the entire file.
-priv fn code_advance(text: str, p: CodeStop, tab: u64) -> CodeStop {
-    if text.byte(p.at) == 9 { return CodeStop { at: p.at + 1, col: p.col + tab - p.col % tab } }
+priv fn code_advance(text: str, p: CodeStop, tab: u64, offset: u64 = 0) -> CodeStop {
+    if text.byte(p.at) == 9 { return CodeStop { at: p.at + 1, col: p.col + tab - (p.col + offset) % tab } }
     let cluster = std.text.cluster_at(text, p.at)
     CodeStop { at: cluster.end, col: p.col + std.num.max(1u64, cluster.width) }
 }
@@ -140,7 +143,7 @@ priv fn code_cols(b: CodeBuffer, row: CodeLine, at: u64) -> u64 {
     if at <= row.start { return 0 }
     if row.simple { return at - row.start }
     let p = code_seek(b.stops, row, at, false)
-    while p.at < at { p = code_advance(b.doc.text(), p, b.tab) }
+    while p.at < at { p = code_advance(b.doc.text(), p, b.tab, row.offset) }
     p.col
 }
 
@@ -149,7 +152,7 @@ priv fn code_pos(b: CodeBuffer, row: CodeLine, col: u64, after: bool = false) ->
     if row.simple { return row.start + col }
     let p = code_seek(b.stops, row, col, true)
     while p.at < row.end && p.col < col {
-        let next = code_advance(b.doc.text(), p, b.tab)
+        let next = code_advance(b.doc.text(), p, b.tab, row.offset)
         if !after && (col - p.col) * 2 < next.col - p.col { break }
         p = next
     }
@@ -247,7 +250,14 @@ priv fn code_caret(at: u64) -> ui.FieldSelection {
     ui.FieldSelection { anchor: at, caret: at }
 }
 
+priv fn code_active(b: CodeBuffer) -> u64 {
+    let at = code_index(b.rows, b.range.caret)
+    if b.trailing && at > 0 && b.rows[at].offset != 0 && b.rows[at].start == b.range.caret { at - 1 }
+    else { at }
+}
+
 priv fn code_focus(mut b: CodeBuffer) {
+    b.trailing = false
     b.manual = false
     b.wheel_x = 0.0
     b.wheel_y = 0.0

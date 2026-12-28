@@ -237,55 +237,6 @@ priv fn profiles(s: State, mut v: ui.View<Msg>) {
     account_setup(s, mut v)
 }
 
-priv fn detail(s: State, mut v: ui.View<Msg>) {
-    let cols = std.num.max(34u64, ((v.width() - 350.0) / 8.7).to_u64())
-    for line in s.snapshot.lines {
-        if line.id != s.detail { continue }
-        v.row("by", row()) { mut v =>
-            title(mut v, "author", short(speaker(line, !guest(s)), 34), 17.0)
-            gap(mut v, "gap")
-            command_button(mut v, "open", "maximize-2", "Open text", .ReadSource { id: line.id, start: 0, end: 0 }, .Quiet, .Hug, 32.0)
-            if can_post(s) { action(mut v, "quote", "Quote", .Fixed(78.0), .Quote(line.id), .Active) }
-            action(mut v, "copy", "Copy", .Fixed(73.0), .CopyText(line.id))
-        }
-        let lines = wrap(line.body, cols, 1800)
-        v.col("all", ui.Box { gap: 5.0 }) { mut v =>
-            for i in 0..lines.len() { label(mut v, "row$i", lines[i], 14.0, TEXT) }
-        }
-        if !guest(s) && lines.len() < 1800 { link_options(line, mut v) }
-        if lines.len() == 1800 { help(mut v, "limit", "Preview limit reached. Copy for the full message.") }
-        else if !guest(s) && line.kind == "guest" {
-            rule(mut v, "divide")
-            title(mut v, "approve", "Run this guest request", 17.0)
-            help(mut v, "why", "Review the whole message first. Selected agents use your host and accounts.")
-            help(mut v, "audience", "Their replies are visible to everyone in this thread.")
-            v.row("agents", row(6.0)) { mut v =>
-                chip(s, mut v, "claude", 78.0)
-                chip(s, mut v, "codex", 71.0)
-                chip(s, mut v, "review", 74.0)
-                chip(s, mut v, "navigator", 92.0)
-            }
-            if !s.targets.is_empty() {
-                let .Some(writes) = approval_mode(s) else {
-                    help(mut v, "unknown", "Refresh the project to verify permissions before approval.")
-                    return
-                }
-                for id in ["claude", "codex"] {
-                    if s.targets.contains(id) {
-                        help(mut v, "profile-$id", "${agent_label(id)}    ${active_alias(s, id)}")
-                    }
-                }
-                help(mut v, "where", "Project    ${short(project_name(s, s.project), 40)}")
-                let label_text = if writes { "Approve with Codex write access" } else { "Approve read-only work" }
-                action(mut v, "confirm", label_text, .Fixed(286.0), .Approve { id: line.id, write: writes },
-                       if writes { .Danger } else { .Primary })
-            }
-        }
-        return
-    }
-    help(mut v, "lost", "Message is outside this window of history.")
-}
-
 priv fn panel(s: State, mut v: ui.View<Msg>) {
     match s.page {
         .Project | .Thread | .Join | .Browser => entry(s, mut v),
@@ -293,14 +244,12 @@ priv fn panel(s: State, mut v: ui.View<Msg>) {
         .Fleet => fleet_view(s, mut v),
         .Tasks => tasks(s, mut v, s.snapshot),
         .Accounts => profiles(s, mut v),
-        .Detail => detail(s, mut v),
         .Tools => toolbox(s, mut v),
         .Extensions => extension_view(s, mut v),
         .Mobile => mobile_view(s, mut v),
         .Archive => archive_view(s, mut v),
-        .Preview => draft_preview(s, mut v),
         .Events => event_view(s, mut v),
         .Computer => device_view(s, mut v),
-        .Chat | .Reader | .Files | .Messages => {},
+        .Chat | .Detail | .Preview | .Reader | .Files | .Messages => {},
     }
 }

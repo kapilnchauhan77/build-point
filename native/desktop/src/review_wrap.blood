@@ -1,0 +1,97 @@
+namespace studio
+
+// A soft break has zero source bytes. Retain the physical line and column
+// for the gutter, tab stops and Go to line, even after a window resize.
+priv struct ReviewRows {
+    lines: Vec<CodeLine> = []
+    longest: u64 = 0
+}
+
+priv fn review_columns(width: f32, cell: f32) -> u64 {
+    // Reserve the widest possible line number and a column for the caret.
+    let room = (width - CODE_EDGE - 34.0) / std.num.max(1.0, cell) - 7.0
+    std.num.max(8.0, room).to_u64()
+}
+
+priv fn review_rows(b: CodeBuffer, cols: u64) -> ReviewRows {
+    let out = ReviewRows {}
+    let text = b.doc.text()
+    out.lines.reserve(b.rows.len())
+    for i in 0..b.rows.len() {
+        let row = b.rows[i]
+        row.number = i + 1
+        while row.columns > cols {
+            let p = CodeStop { at: row.start, col: 0 }
+            let word = p
+            while p.at < row.end {
+                let ch = text.byte(p.at)
+                let next = if row.simple { CodeStop { at: p.at + 1, col: p.col + 1 } }
+                    else { code_advance(text, p, b.tab, row.offset) }
+                if next.col > cols && p.at > row.start { break }
+                p = next
+                if ch == 32 || ch == 9 { word = p }
+            }
+            if word.at > row.start { p = word }
+            let part = row
+            part.end = p.at
+            part.columns = p.col
+            out.lines.push(part)
+            out.longest = std.num.max(out.longest, p.col)
+            row.start = p.at
+            row.offset += p.col
+            row.columns -= p.col
+        }
+        out.longest = std.num.max(out.longest, row.columns)
+        out.lines.push(row)
+    }
+    out
+}
+
+priv fn review_sheet(s: State, mut v: ui.View<Msg>, width: f32, height: f32) needs { ui.WindowHost } {
+    let b = s.review.buffer
+    let hint = if s.page == .Preview { "Find in draft" } else { "Find in message" }
+    let cell = v.measure_text("0000000000", ui.Font.sized(CODE_SIZE, code_face())) / 10.0
+    let cols = review_columns(width, cell)
+    if !s.review.wrap || b.longest <= cols {
+        code_view(b, mut v, s.host, width, height, hint)
+        return
+    }
+    let flow = review_rows(b, cols)
+    let shown = b.clone()
+    shown.rows = move flow.lines
+    shown.longest = flow.longest
+    shown.stops = []
+    shown.first = code_index(shown.rows, s.review.top)
+    shown.left = 0
+    code_view(shown, mut v, s.host, width, height, hint)
+}
+
+// Pointer and vertical key input use the same visual rows as paint. Search,
+// selection, copying and speaker attribution always use original offsets.
+priv fn review_dispatch(mut s: State, serial: u64, move edit: CodeEdit,
+                        mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    if !review_allowed(s, serial) || s.review.show_links { return }
+    let parent = review_parent(s)
+    let host = s.host
+    if edit is .Input { frame, event } {
+        if event.kind is .Text | .Composing { return }
+        if event.kind is .Key { key, .. } && key is .Enter | .Tab | .Space { return }
+        let cols = review_columns(frame.width, frame.cell)
+        if s.review.wrap && s.review.buffer.longest > cols {
+            let flow = review_rows(s.review.buffer, cols)
+            let raw = std.mem.replace(mut s.review.buffer.rows, move flow.lines)
+            let stops = std.mem.replace(mut s.review.buffer.stops, [])
+            code_dispatch(mut s.review.buffer, host, move edit, mut cmds, parent)
+            let i = std.num.min(s.review.buffer.first, s.review.buffer.rows.len() - 1)
+            s.review.top = s.review.buffer.rows[i].start
+            s.review.buffer.rows = move raw
+            s.review.buffer.stops = move stops
+            s.review.buffer.first = code_index(s.review.buffer.rows, s.review.top)
+            return
+        }
+    }
+    if edit is .Native | .Paste | .Cut | .Undo | .Redo | .Indent | .Outdent | .ToggleTabs { return }
+    code_dispatch(mut s.review.buffer, host, move edit, mut cmds, parent)
+    let i = std.num.min(s.review.buffer.first, s.review.buffer.rows.len() - 1)
+    s.review.top = s.review.buffer.rows[i].start
+}

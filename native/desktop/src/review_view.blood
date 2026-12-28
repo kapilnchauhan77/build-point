@@ -1,0 +1,132 @@
+namespace studio
+
+priv fn review_shortcuts(s: State, mut v: ui.View<Msg>) {
+    if s.review.show_links { v.key(.Escape, ui.Mods {}, review_cmd(s, .Links)); return }
+    let b = s.review.buffer
+    let mods = primary_mod()
+    if b.finding || b.locating { v.key(.Escape, ui.Mods {}, .Code { serial: s.serial, edit: .Escape }) }
+    else { v.key(.Escape, ui.Mods {}, .Back) }
+    if !review_allowed(s, s.serial) { return }
+    v.key(.Char('f'), mods, .Code { serial: s.serial, edit: .Find })
+    v.key(.Char('g'), mods, .Code { serial: s.serial, edit: if b.finding { .Next } else { .Locate } })
+    if std.os.macos() { v.key(.Char('g'), ui.Mods { ctrl: true }, .Code { serial: s.serial, edit: .Locate }) }
+    if b.finding { v.key(.F(3), ui.Mods {}, .Code { serial: s.serial, edit: .Next }) }
+}
+
+priv fn review_title(s: State) -> str {
+    if s.page == .Preview { return thread_name(s, s.thread) }
+    for line in s.snapshot.lines {
+        if line.id == s.review.message { return speaker(line, !guest(s)) }
+    }
+    ""
+}
+
+priv fn review_header(s: State, mut v: ui.View<Msg>, width: f32) {
+    let r = s.review
+    let b = r.buffer
+    let quote = s.page == .Detail && can_post(s)
+    let links = !guest(s) && r.links > 0
+    let room = width - 331.0 - if quote { 93.0 } else { 0.0 } - if links { 98.0 } else { 0.0 }
+    v.row("toolbar", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
+        let name = review_title(s)
+        let title_width = room - if room > 286.0 { 151.0 } else { 0.0 }
+        let display = fitted(mut v, name, title_width, 16.0, ui.FACE_SEMIBOLD)
+        title(mut v, "identity", display, 16.0)
+        v.describe(0u8, name)
+        if room > 286.0 {
+            let bytes = if b.range.empty() { "${b.doc.len()} bytes" }
+                else { "${b.range.end() - b.range.start()} bytes selected" }
+            label(mut v, "length", "·  $bytes", 12.0, MUTED)
+        }
+        gap(mut v, "gap")
+        if r.show_links {
+            command_button(mut v, "text", "arrow-left", "Message text", review_cmd(s, .Links), .Active, .Hug, 32.0)
+            return
+        }
+        command_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
+            if b.finding { .Active } else { .Quiet }, .Hug, 32.0)
+        command_button(mut v, "wrap", "wrap-text", "Wrap", review_cmd(s, .Wrap),
+            if r.wrap { .Active } else { .Quiet }, .Hug, 32.0)
+        if links {
+            command_button(mut v, "links", "link", "Links ${r.links}", review_cmd(s, .Links), .Quiet, .Hug, 32.0)
+        }
+        if quote {
+            let name = if b.range.empty() { "Quote" } else { "Add to draft" }
+            command_button(mut v, "quote", "quote", name, review_cmd(s, .Quote), .Quiet, .Hug, 32.0)
+        }
+        command_button(mut v, "copy", "copy", if b.range.empty() { "Copy all" } else { "Copy selection" },
+            review_cmd(s, .Copy), .Plain, .Hug, 32.0, true)
+    }
+}
+
+priv fn review_delivery(s: State, mut v: ui.View<Msg>, width: f32) {
+    let approving = s.page == .Detail
+    let write = approval_mode(s) == .Some(true)
+    v.row("agents", ui.Box { h: .Fixed(32.0), gap: 6.0, align: .Center }) { mut v =>
+        label(mut v, "label", if approving { "Ask agents" } else { "Send to" }, 13.0, MUTED, ui.FACE_MEDIUM)
+        if guest(s) && s.snapshot.agents.is_empty() { label(mut v, "team", "Thread participants", 13.0, TEXT) }
+        else { agent_choices(s, mut v) }
+        gap(mut v, "gap")
+        if s.targets.is_empty() && !approving { badge(mut v, "note", "Note only") }
+    }
+    let destination = if approving && s.targets.is_empty() { "No agents selected" } else { recipients(s) }
+    let route = if guest(s) { destination.clone() } else { "${project_name(s, s.project)}  ·  $destination" }
+    let columns = std.num.max(30u64, ((width - 24.0) / 8.4).to_u64())
+    let lines = wrap(route, columns, route.len() + 1)
+    v.scroll("route", ui.Box { h: .Fixed(40.0), gap: 2.0 }) { mut v =>
+        for i in 0..lines.len() { label(mut v, "name-$i", lines[i], 13.0, TEXT, ui.FACE_MONO) }
+    }
+    let audience = if approving { "Agents use your host and accounts. Everyone in the thread can read their replies." }
+        else if guest(s) || !s.snapshot.grants.is_empty() { "Everyone with thread access can read this message and its replies." }
+        else if s.targets.is_empty() { "No agent will run when you post this note." }
+        else { "Selected agents receive the full message." }
+    v.row("scope", ui.Box { h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
+        icon(mut v, "who", if approving || guest(s) || !s.snapshot.grants.is_empty() { "users" } else { "message-square" }, 14.0, MUTED)
+        label(mut v, "audience", audience, 12.5, MUTED)
+    }
+    v.row("actions", ui.Box { h: .Fixed(36.0), gap: 10.0, align: .Center }) { mut v =>
+        command_button(mut v, "back", "arrow-left", if approving { "Back" } else { "Back to editor" }, .Back, .Quiet)
+        gap(mut v, "gap")
+        let block = review_block(s)
+        if !block.is_empty() { label(mut v, "why", block, 13.0, MUTED, ui.FACE_MEDIUM); return }
+        if write {
+            icon(mut v, "warning", "triangle-alert", 15.0, WARNING)
+            label(mut v, "write", "Codex can edit this project.", 13.0, WARNING, ui.FACE_MEDIUM)
+        }
+        let caption = if approving { if write { "Approve with write access" } else { "Approve read-only work" } }
+            else if s.targets.is_empty() { "Post note" } else { "Send" }
+        command_button(mut v, "confirm", if approving { "check" } else { "arrow-up" },
+            caption, review_confirm(s), if write { .Danger } else { .Primary }, .Hug, 36.0)
+    }
+}
+
+priv fn review_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
+    if !review_allowed(s, s.serial) {
+        let reason = if s.review.buffer.serial == s.serial && !s.review.buffer.supported {
+            "This text contains unsupported characters or is too large to display safely."
+        } else { "The original text or access changed. Reopen this review from the thread." }
+        help(mut v, "gone", reason)
+        action(mut v, "back", "Back", .Fixed(90.0), .Back, .Quiet)
+        return
+    }
+    let delivery = s.page == .Preview || (!guest(s) && s.review.kind == "guest")
+    // Fixed chrome keeps Back and the explicit confirmation outside the
+    // virtualized document, including at the minimum window size.
+    let height = v.height() - 98.0 - 42.0 - if s.notice.is_empty() { 0.0 } else { 47.0 }
+    if delivery { height -= 158.0 }
+    v.col("review-${s.serial}", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        review_header(s, mut v, width)
+        if s.review.show_links {
+            v.scroll("links", ui.Box { h: .Fill, gap: 13.0 }) { mut v =>
+                for line in s.snapshot.lines { if line.id == s.review.message { link_options(line, mut v); break } }
+            }
+            return
+        }
+        if height < 125.0 || width < 360.0 {
+            help(mut v, "compact", "Enlarge the window to review the full text.")
+            return
+        }
+        review_sheet(s, mut v, width, height)
+        if delivery { review_delivery(s, mut v, width) }
+    }
+}

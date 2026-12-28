@@ -117,7 +117,7 @@ test "composer recovery preserves both drafts and reuses the original receipt on
     event(mut s, .RecoverDraft(4))
     assert s.draft == "first\nrequest" && s.client == q.client && s.targets == ["review"]
     assert s.page == .Preview && s.held.len() == 1 && s.pending.op == ""
-    event(mut s, .Send)
+    event(mut s, review_confirm(s))
     let retry = next_request(mut s, 3)
     assert retry.client == q.client && retry.body == q.body && retry.agents == q.agents
     assert receive(mut s, retry, wire.Response { ok: true }, 4)
