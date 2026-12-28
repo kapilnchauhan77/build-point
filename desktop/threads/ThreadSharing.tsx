@@ -80,10 +80,11 @@ export function ThreadSharing({ children }: { children: ReactNode }) {
 type Place = 'chat' | 'terminal' | 'thread' | 'activity' | 'project' | 'bot'
 const reveal: Record<Exclude<Place, 'chat' | 'terminal'>, string> = {
   thread: 'group-hover/thread:opacity-100 group-focus-within/thread:opacity-100',
-  activity: 'size-4 group-hover:opacity-100 group-focus-within:opacity-100',
+  activity:
+    'size-4 group-hover:opacity-100 group-focus-within:opacity-100 group-hover/inbox-row:opacity-100 group-focus-within/inbox-row:opacity-100',
   project:
     'group-hover/compact-agent-row:opacity-100 group-focus-within/compact-agent-row:opacity-100 group-hover/agent-row:opacity-100 group-focus-within/agent-row:opacity-100',
-  bot: 'group-hover/bot-thread:opacity-100 group-focus-within/bot-thread:opacity-100'
+  bot: 'relative group-hover/bot-thread:opacity-100 group-focus-within/bot-thread:opacity-100 group-hover/bot-chat:opacity-100 group-focus-within/bot-chat:opacity-100'
 }
 
 export function ThreadShareButton({

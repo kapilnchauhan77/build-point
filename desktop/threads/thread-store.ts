@@ -57,6 +57,10 @@ export class ThreadStore {
           message TEXT NOT NULL, operation TEXT UNIQUE NOT NULL,
           fingerprint TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY(link, message)
+        );
+        CREATE TABLE IF NOT EXISTS authors (
+          fence TEXT NOT NULL, marker TEXT NOT NULL,
+          PRIMARY KEY(fence, marker)
         );`)
       this.prune()
     } catch (error) {
@@ -111,22 +115,39 @@ export class ThreadStore {
       .get(id, message) as Receipt | undefined
   }
 
-  reserve(id: string, message: string, operation: string, fingerprint: string) {
-    this.db
-      .prepare('INSERT INTO receipts(link,message,operation,fingerprint) VALUES (?,?,?,?)')
-      .run(id, message, operation, fingerprint)
+  reserve(
+    grant: ThreadGrant,
+    message: string,
+    operation: string,
+    fingerprint: string,
+    marker: string
+  ) {
+    // Revocation removes the invitation and its retry state. Keep guest labels
+    // accurate with opaque marks covering the most recent 160 visible messages.
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db
+        .prepare('INSERT INTO receipts(link,message,operation,fingerprint) VALUES (?,?,?,?)')
+        .run(grant.id, message, operation, fingerprint)
+      this.db.prepare('INSERT INTO authors(fence,marker) VALUES (?,?)').run(grant.fence, marker)
+      this.db
+        .prepare(
+          'DELETE FROM authors WHERE rowid IN (SELECT rowid FROM authors WHERE fence=? ORDER BY rowid DESC LIMIT -1 OFFSET 256)'
+        )
+        .run(grant.fence)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   confirm(operation: string) {
     this.db.prepare('UPDATE receipts SET sent=1 WHERE operation=?').run(operation)
   }
 
-  author(fence: string, operation: string): string | undefined {
-    const row = this.db
-      .prepare(`SELECT name FROM grants JOIN receipts ON grants.id=receipts.link
-      WHERE grants.fence=? AND receipts.operation=?`)
-      .get(fence, operation)
-    return row?.name as string | undefined
+  authored(fence: string, marker: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM authors WHERE fence=? AND marker=?').get(fence, marker)
   }
 
   close() {

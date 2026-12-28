@@ -6,10 +6,10 @@ const guest = "src/renderer/src/web/room/";
 
 export function prepareThreadSharing({ edit, write }) {
   const copy = (name, root) =>
-    write(root + name, readFileSync(new URL("./" + name, import.meta.url), "utf8"));
+    write(root + name, readFileSync(new URL(`./${  name}`, import.meta.url), "utf8"));
   copy("thread.ts", "src/shared/build-point/");
   for (const name of ["thread-rooms.ts", "thread-store.ts", "native-thread.ts", "terminal-thread.ts"]) {
-    copy(name, server + "build-point/");
+    copy(name, `${server  }build-point/`);
   }
 
   // The trusted, registered desktop frame selects the target. A shared window
@@ -36,7 +36,7 @@ export function prepareThreadSharing({ edit, write }) {
 ipcMain.handle('ui:consumePendingOpenMobilePairing', (e) =>`],
   ]);
 
-  edit(server + "runtime-rpc.ts", [
+  edit(`${server  }runtime-rpc.ts`, [
     ["import { startRoomHost }", `import { registerThreadRooms } from './build-point/thread-rooms'
 import { startRoomHost }`],
     ["  private stopRoomHost?: () => void", `  private stopRoomHost?: () => void
@@ -55,7 +55,7 @@ import { startRoomHost }`],
     }`],
     ["    this.stopRoomHost?.()", "    this.stopThreadRooms?.()\n    this.stopRoomHost?.()"],
   ]);
-  edit(server + "room-web-requests.ts", [
+  edit(`${server  }room-web-requests.ts`, [
     ["import { discoverStoredBotGroups }", `import { threadRoomsFor, ThreadRequestError } from './build-point/thread-rooms'
 import { discoverStoredBotGroups }`],
     ["      const groups = runtime.bots.enabled() && (await discoverStoredBotGroups(runtime))", `      const service = threadRoomsFor(runtime)
@@ -90,11 +90,13 @@ import { discoverStoredBotGroups }`],
     ["export type RoomPage = {", `export type RoomPage = {
   thread?: { agent: string; readOnly: boolean; limited: boolean; working: boolean }`],
   ]);
-  edit(guest + "room-client.ts", [
+  edit(`${guest  }room-client.ts`, [
     ["AbortSignal.timeout(15_000)",
       "AbortSignal.timeout(globalThis.navigator?.userAgent?.includes('BuildPointRoom/1') ? 55_000 : 15_000)"],
   ]);
-  edit(guest + "RoomGuest.tsx", [
+  edit(`${guest  }RoomGuest.tsx`, [
+    ["            <time\n              className=", "            {line.at > 0 && Number.isFinite(at.getTime()) && <time\n              className="],
+    ["            </time>", "            </time>}"],
     ["          {page.lines.length === 0 && (", `          {page.thread?.limited && !page.before && (
             <p className="text-xs text-muted-foreground">Showing recent messages only.</p>
           )}

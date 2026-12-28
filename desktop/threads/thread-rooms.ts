@@ -43,7 +43,7 @@ const identifier = z
   .string()
   .min(1)
   .max(4096)
-  .regex(/^[^\u0000-\u001f\u007f]+$/)
+  .regex(/^\P{Cc}+$/u)
 const Selection = z.strictObject({
   kind: z.enum(['chat', 'terminal']),
   id: identifier,
@@ -60,7 +60,8 @@ const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 const key = (text: string) => Number.parseInt(hash(text).slice(0, 12), 16) + 1
 const scopeOf = (target: ProjectThreadTarget) =>
   hash(JSON.stringify([target.kind, target.workspace, target.id]))
-const guestPrefix = (name: string) => '[Guest · ' + name + '] '
+const guestPrefix = (name: string) => `[Guest · ${name}] `
+const authorKey = (operation: string, name: string) => hash(JSON.stringify([operation, name]))
 const MAX_LINES = 48
 const ONLINE_MS = 15_000
 const hosts = new WeakMap<OrcaRuntimeService, ThreadRooms>()
@@ -88,7 +89,9 @@ export function registerThreadRooms(
   hosts.get(runtime)?.stop()
   hosts.set(runtime, rooms)
   return () => {
-    if (hosts.get(runtime) === rooms) hosts.delete(runtime)
+    if (hosts.get(runtime) === rooms) {
+      hosts.delete(runtime)
+    }
     rooms.stop()
   }
 }
@@ -106,7 +109,9 @@ class ThreadRooms {
   ) {}
 
   private get store() {
-    if (this.stopped) throw new ThreadRequestError(503)
+    if (this.stopped) {
+      throw new ThreadRequestError(503)
+    }
     return (this.storage ??= new ThreadStore(this.profile))
   }
 
@@ -123,7 +128,9 @@ class ThreadRooms {
   }
 
   stop() {
-    if (this.stopped) return
+    if (this.stopped) {
+      return
+    }
     this.stopped = true
     this.waiting.forEach((callbacks) => callbacks.forEach((wake) => wake()))
     this.waiting.clear()
@@ -195,7 +202,7 @@ class ThreadRooms {
         fence,
         expiresAt: Date.now() + action.hours * 3_600_000
       })
-      invitation = localOrigin + '/web-index.html?room=' + id + '#' + secret
+      invitation = `${localOrigin}/web-index.html?room=${id}#${secret}`
     }
     return {
       links: matching().map((row) => this.link(row)),
@@ -210,16 +217,22 @@ class ThreadRooms {
   private admit(grant: ThreadGrant): Visitor {
     const now = Date.now()
     for (const [id, visitor] of this.visitors) {
-      if (!visitor.active && now - visitor.seen > ONLINE_MS) this.visitors.delete(id)
+      if (!visitor.active && now - visitor.seen > ONLINE_MS) {
+        this.visitors.delete(id)
+      }
     }
     const visitor = this.visitors.get(grant.id) ?? { seen: now, next: now, nextPost: 0, active: 0 }
-    if (visitor.active >= 3 || visitor.next - now > 3500) throw new ThreadRequestError(429)
+    if (visitor.active >= 3 || visitor.next - now > 3500) {
+      throw new ThreadRequestError(429)
+    }
     const joined = now - visitor.seen >= ONLINE_MS || !this.visitors.has(grant.id)
     visitor.active++
     visitor.next = Math.max(now, visitor.next) + 400
     visitor.seen = now
     this.visitors.set(grant.id, visitor)
-    if (joined) this.wake(grant.fence)
+    if (joined) {
+      this.wake(grant.fence)
+    }
     return visitor
   }
 
@@ -243,7 +256,9 @@ class ThreadRooms {
       check()
       const prior = this.store.receipt(grant.id, input.messageId)
       if (prior) {
-        if (prior.fingerprint !== fingerprint) throw new ThreadRequestError(409)
+        if (prior.fingerprint !== fingerprint) {
+          throw new ThreadRequestError(409)
+        }
         if (!prior.sent) {
           // A crash after admission but before the acknowledgement must never
           // start another turn. Only the exact published operation proves success.
@@ -259,19 +274,31 @@ class ThreadRooms {
         return
       }
       const now = Date.now()
-      if (visitor.nextPost > now) throw new ThreadRequestError(429, visitor.nextPost - now)
+      if (visitor.nextPost > now) {
+        throw new ThreadRequestError(429, visitor.nextPost - now)
+      }
       const operation = newThreadOperation()
       visitor.nextPost = now + 750
-      this.store.reserve(grant.id, input.messageId, operation, fingerprint)
+      this.store.reserve(
+        grant,
+        input.messageId,
+        operation,
+        fingerprint,
+        authorKey(operation, grant.name)
+      )
       try {
         await post(guestPrefix(grant.name) + input.text, operation, grant.id, check)
       } catch (error) {
-        if (error instanceof ThreadRequestError) throw error
+        if (error instanceof ThreadRequestError) {
+          throw error
+        }
         throw new ThreadRequestError(409)
       } finally {
         this.wake(grant.fence)
       }
-      if (!this.stopped) this.store.confirm(operation)
+      if (!this.stopped) {
+        this.store.confirm(operation)
+      }
     })
   }
 
@@ -294,17 +321,20 @@ class ThreadRooms {
       const sequence = ids[start + index]
       const at = entry.at ?? 0
       const agent = entry.role === 'assistant'
+      const prefix =
+        !agent && entry.operationId && /^\[Guest · ([^\]\r\n]{1,48})\] /u.exec(entry.text)?.[1]
       const name =
-        !agent && entry.operationId ? this.store.author(grant.fence, entry.operationId) : undefined
-      let text =
-        name && entry.text.startsWith(guestPrefix(name))
-          ? entry.text.slice(guestPrefix(name).length)
-          : entry.text
+        prefix &&
+        entry.operationId &&
+        this.store.authored(grant.fence, authorKey(entry.operationId, prefix))
+          ? prefix
+          : undefined
+      let text = name ? entry.text.slice(guestPrefix(name).length) : entry.text
       if (text.length > ROOM_TEXT_LIMIT) {
-        text = text.slice(0, ROOM_TEXT_LIMIT) + '…'
+        text = `${text.slice(0, ROOM_TEXT_LIMIT)}…`
         limited = true
       }
-      if (agent)
+      if (agent) {
         return {
           sequence,
           at,
@@ -312,6 +342,7 @@ class ThreadRooms {
           text: '',
           replies: [{ name: thread.agent, text, status: 'completed' }]
         }
+      }
       return { sequence, at, speaker: name ? 'guest' : 'host', name, text, replies: [] }
     })
     return {
@@ -335,7 +366,9 @@ class ThreadRooms {
     callbacks.add(wake)
     this.waiting.set(grant.fence, callbacks)
     signal.addEventListener('abort', wake, { once: true })
-    if (signal.aborted) wake()
+    if (signal.aborted) {
+      wake()
+    }
     const timer = setTimeout(
       wake,
       Math.min(thread.watch ? 3500 : 1200, grant.expiresAt - Date.now())
@@ -345,7 +378,9 @@ class ThreadRooms {
       dispose: () => {
         clearTimeout(timer)
         callbacks.delete(wake)
-        if (!callbacks.size) this.waiting.delete(grant.fence)
+        if (!callbacks.size) {
+          this.waiting.delete(grant.fence)
+        }
         signal.removeEventListener('abort', wake)
         unsubscribe?.()
       }
@@ -361,16 +396,18 @@ class ThreadRooms {
   ): Promise<RoomVisitResult> {
     const digest = Buffer.from(hash(secret))
     const access = () => {
-      if (this.stopped || context.signal.aborted || !context.accepting())
+      if (this.stopped || context.signal.aborted || !context.accepting()) {
         throw new ThreadRequestError(503)
+      }
       const current = this.store.get(id)
       if (
         !current ||
         current.origin !== origin ||
         origin !== this.origin() ||
         !timingSafeEqual(digest, Buffer.from(current.digest))
-      )
+      ) {
         throw new ThreadRequestError(403)
+      }
       return current
     }
     const grant = access()
@@ -414,11 +451,15 @@ class ThreadRooms {
         access()
         return await result(thread)
       }
-      if (!input.waitForChange || !input.version) return await result(thread)
+      if (!input.waitForChange || !input.version) {
+        return await result(thread)
+      }
       const watch = this.follow(grant, thread, context.signal)
       try {
         const initial = await result(thread)
-        if (initial.page) return initial
+        if (initial.page) {
+          return initial
+        }
         await watch.changed
         access()
         return await result(await open())

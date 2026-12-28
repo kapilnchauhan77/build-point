@@ -1,6 +1,7 @@
 import type { ProjectThreadTarget } from '#shared/build-point/thread'
 import type { AgentStatusEntry } from '#shared/agent-status/contracts/agent-status-types'
 import { chatPaneKeySessionId } from '#shared/agent-session/view/chat-pane-address'
+import type { BotChatTreeChat } from '#shared/bots/chat-tree/bot-chat-tree'
 import { isBotGroupMemberSession } from '#shared/bots/groups/bot-group'
 import { isProgramStatusRow } from '#shared/program-status/program-status-row'
 import { folderWorkspaceKey } from '#shared/workspace/identity/workspace-scope'
@@ -81,21 +82,33 @@ export function ChatShare({
 export function BotChatShare({
   host,
   folderId,
-  sessionId,
+  workspace,
+  row,
   title
 }: {
   host: string
   folderId: string
-  sessionId: string
+  workspace?: string
+  row: BotChatTreeChat
   title: string
 }) {
+  if (
+    row.run ||
+    row.person ||
+    row.homeOf !== undefined ||
+    (row.origin !== 'home' && row.origin !== 'side')
+  ) {
+    return null
+  }
+  const ownerWorkspace = folderWorkspaceKey(folderId)
   return (
     <ThreadShareButton
       place="bot"
       title={title}
       resolve={() =>
-        host === LOCAL_EXECUTION_HOST_ID
-          ? chat(folderWorkspaceKey(folderId), sessionId, title)
+        host === LOCAL_EXECUTION_HOST_ID &&
+        (workspace === undefined || workspace === ownerWorkspace)
+          ? chat(ownerWorkspace, row.chatId, title)
           : remote
       }
     />

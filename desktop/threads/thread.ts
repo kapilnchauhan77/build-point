@@ -18,6 +18,7 @@ export type ProjectThreadLinksResult = RoomLinksResult & {
 }
 
 declare global {
+  // oxlint-disable-next-line typescript/consistent-type-definitions -- Extend the Electron preload's existing Window declaration.
   interface Window {
     buildPointRooms: {
       links: (

@@ -45,6 +45,15 @@ import { TooltipProvider }`],
     ["              <TooltipProvider delayDuration={800}", `              <ListedThreadShare thread={thread} place="activity" />
               <TooltipProvider delayDuration={800}`],
   ]);
+  add("activity/inbox/activity-inbox-entries", "ListedThreadShare", "import { ThreadAgentMark,", [
+    ["      avatar={bot ? botAvatar(bot) : <ThreadProjectMark", `      actions={entry.gone ? controls.actions : (
+        <>
+          <ListedThreadShare thread={thread} place="activity" />
+          {controls.actions}
+        </>
+      )}
+      avatar={bot ? botAvatar(bot) : <ThreadProjectMark`],
+  ]);
   add("sidebar/workspace-card/activity/worktree-card-compact-agent-row", "ProjectAgentShare", "import { AgentTypeIcon }", [
     ["      {hasChildDisclosure ? (", `      {!sendTargetStatus && <ProjectAgentShare row={agent} title={primary} />}
       {hasChildDisclosure ? (`],
@@ -58,10 +67,12 @@ import { TooltipProvider }`],
       <BotChatContextMenu bot=`],
     ["'group/bot-chat flex h-6", "'group/bot-chat flex flex-1 h-6"],
     ["      </BotChatContextMenu>", `      </BotChatContextMenu>
-      {(chat.origin === 'home' || chat.origin === 'side') && (
-        <BotChatShare host={bot.hostId} folderId={bot.folderWorkspaceId} sessionId={chat.chatId} title={title} />
-      )}
+      <BotChatShare host={bot.hostId} folderId={bot.folderWorkspaceId} row={chat} title={title} />
       </div>`],
+  ]);
+  add("bots/chat-tree/BotChatTreeGroup", "BotChatShare", "import { BotChatPaging,", [
+    ["              <BotChatRowEnd", `              <BotChatShare host={bot.hostId} folderId={bot.folderWorkspaceId} workspace={workspaceId} row={chat} title={title} />
+              <BotChatRowEnd`],
   ]);
 
   // A closed CLI thread can lose its pane. Preserve the exact host ID alongside

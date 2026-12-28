@@ -507,6 +507,8 @@ if (app.buildPointProduction) {
   await verifyTerminalThread(isolatedModule, stage);
   const { verifyThreadRooms } = await import("./threads/verify-thread-rooms.mjs");
   await verifyThreadRooms(stage);
+  const { verifyThreadUI } = await import("./threads/verify-thread-ui.mjs");
+  await verifyThreadUI(stage);
   verifyLockTemp();
   verifyProfile("linux", "/xdg", "/xdg");
   verifyProfile("linux", "relative", "/disposable/.config");
