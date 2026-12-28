@@ -49,34 +49,43 @@ priv fn exact_name(dir: std.os.DirFd, name: str) needs { std.os.Libc } fails { I
 
 // Apply the same path gates to direct selection as to browsing. Checking
 // ignore rules alone would let a typed path escape through a nested repo.
-priv fn selectable(dir: std.os.DirFd, path: str, device: u64, mut ig: walk.Ignore, at: u64 = 0)
+priv fn selectable(dir: std.os.DirFd, path: str, device: u64, mut ig: walk.Ignore, at: u64 = 0,
+                   listed: std.Map<str, std.sys.Stat> = std.Map.new())
     needs { std.os.Libc } fails { Issue } {
     let prefix = if at == 0 { "" } else { path[0..at-1] }
     rules(dir, prefix, device, mut ig)?
     let end = std.bytes.find_byte(path, at, path.len(), '/')
     let last = end == path.len()
     if ig.ignored(path[0..end], if last { .File } else { .Dir }) { fail .Denied }
-    exact_name(dir, path[at..end])?
+    // A fresh traversal supplied this exact spelling. Reuse it only while
+    // the containing directory is unchanged. Always recheck ignore rules,
+    // nested repositories and all no-follow descriptor gates.
+    if listed.get_cloned_str(prefix) is .Some(before) {
+        if before != descriptor(dir)? { fail .Changed }
+    } else { exact_name(dir, path[at..end])? }
     if last { return }
     let child = directory(dir, path[at..end], device)?
     defer std.os.DirFd.close_quiet(move child)
-    selectable(child, path, device, mut ig, end + 1)?
+    selectable(child, path, device, mut ig, end + 1, listed)?
 }
 
-priv fn selected_file(root: std.os.DirFd, path: str, device: u64) -> Data
+priv fn selected_file(root: std.os.DirFd, path: str, device: u64, limit: u64 = PREVIEW_BYTES,
+                      listed: std.Map<str, std.sys.Stat> = std.Map.new()) -> Data
     needs { std.os.Libc } fails { Issue } {
     if !safe_path(path) { fail .Denied }
     let start = walk.Ignore.empty()
-    selectable(root, path, device, mut start)?
-    let data = read_at(root, path, device, PREVIEW_BYTES)?
+    selectable(root, path, device, mut start, 0, listed)?
+    let data = read_at(root, path, device, limit)?
     let end = walk.Ignore.empty()
-    selectable(root, path, device, mut end)?
+    selectable(root, path, device, mut end, 0, listed)?
     if lookup(root, path, device)? != data.info { fail .Changed }
     move data
 }
 
 priv struct Scan {
     paths: Vec<str> = []
+    directories: std.Map<str, std.sys.Stat> = std.Map.new()
+    capture: bool = false
     visited: u64 = 0
     name_bytes: u64 = 0
     partial: bool = false
@@ -88,9 +97,14 @@ priv fn descend(dir: std.os.DirFd, device: u64, prefix: str, depth: u64, mut ig:
     needs { std.os.Libc, std.sys.Clock } fails { Issue } {
     let mark = ig.mark()
     defer ig.rewind(mark)
-    rules(dir, prefix, device, mut ig) catch {
-        Issue.Denied => { if prefix.is_empty() { scan.partial = true }; return },
-        _ => { scan.partial = true; return },
+    match try rules(dir, prefix, device, mut ig) {
+        .Ok(_) => (),
+        .Err(.Denied) => { if prefix.is_empty() { scan.partial = true }; return },
+        .Err(_) => { scan.partial = true; return },
+    }
+    if scan.capture {
+        scan.directories.insert_str_view(prefix, descriptor(dir)?)
+        scan.name_bytes += prefix.len()
     }
     let cursor = std.os.DirCursor.new()
     let buf = std.bytes.Bytes.new()
@@ -126,8 +140,8 @@ priv fn descend(dir: std.os.DirFd, device: u64, prefix: str, depth: u64, mut ig:
     }
 }
 
-priv fn files(root: std.os.DirFd, device: u64) -> Scan needs { std.os.Libc, std.sys.Clock } fails { Issue } {
-    let scan = Scan { started: std.sys.Clock.now() }
+priv fn files(root: std.os.DirFd, device: u64, capture: bool = false) -> Scan needs { std.os.Libc, std.sys.Clock } fails { Issue } {
+    let scan = Scan { capture, started: std.sys.Clock.now() }
     let ig = walk.Ignore.empty()
     let dir = directory(root, "", device)?
     defer std.os.DirFd.close_quiet(move dir)

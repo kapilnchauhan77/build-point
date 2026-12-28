@@ -188,6 +188,7 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     }
     if guest(s) { return }
     if s.project != 0 { v.key(.Char('j'), mods, .Show(.Files)) }
+    if s.project != 0 { v.key(.Char('f'), ui.Mods { cmd: true, shift: true }, .SearchProject) }
     if s.page == .Files {
         v.key(.Down, ui.Mods {}, .Browse(.Move(true)))
         v.key(.Up, ui.Mods {}, .Browse(.Move(false)))

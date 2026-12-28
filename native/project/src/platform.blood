@@ -22,7 +22,7 @@ priv extern service Platform {
         -> i32 = "fgetattrlist"
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 priv struct LinuxVolume {
     kind: u64 = 0
     fields: [u64; 9] = [0; 9]
@@ -32,7 +32,7 @@ priv struct LinuxVolume {
 
 // Public Darwin arm64 statfs and attrlist layouts. Request only the
 // returned-attribute bitmap and the presence of extended security metadata.
-@repr(C) @derive(Copy)
+@repr(C)
 priv struct MacVolume {
     fields: [u64; 8] = [0; 8]
     flags: u32 = 0
@@ -49,7 +49,7 @@ priv struct MacQuery {
     rest: [u32; 4] = [0; 4]
 }
 
-@repr(C) @derive(Copy)
+@repr(C)
 priv struct MacReply {
     length: u32 = 0
     common: u32 = 0
@@ -97,23 +97,25 @@ priv fn volume_ok(fd: i32) -> bool needs { Platform } {
     false
 }
 
-priv fn metadata_ok(fd: i32) -> bool needs { std.os.Libc, Platform } {
+priv fn validate_metadata(fd: i32) needs { std.os.Libc, Platform } fails { Issue } {
     if std.os.target() == .Linux {
-        if Platform.list_linux(fd, 0, 0) != 0 { return false }
+        if Platform.list_linux(fd, 0, 0) != 0 { fail .ReadOnly }
         // FS_IOC_GETFLAGS on Linux x86_64 and arm64. Keep only the ordinary
         // extents layout bit. In particular, do not drop nodump, encryption,
         // immutable, append-only, no-COW or other inode-specific settings.
         let flags = std.os.SockValue { bytes: [0u8; 128] }
-        let _ = std.os.Libc.ioctl(fd, 0x80086601u64, mut flags) catch { _ => return false }
+        let _ = std.os.Libc.ioctl(fd, 0x80086601u64, mut flags) catch { _ => fail .ReadOnly }
         let value = std.bytes.load_u32_le(flags.bytes, 0)
-        return value == 0 || value == 0x00080000u32
+        if value != 0 && value != 0x00080000u32 { fail .ReadOnly }
+        return
     }
     if std.os.target() == .MacOs {
-        if Platform.list_mac(fd, 0, 0, 0) != 0 { return false }
+        if Platform.list_mac(fd, 0, 0, 0) != 0 { fail .ReadOnly }
         let request = MacQuery {}
         let reply = MacReply {}
-        if Platform.attributes_mac(fd, mut request, mut reply, std.mem.size_of<MacReply>(), 0) != 0 { return false }
-        return reply.common == 0x80000000u32 && reply.security == 0 && reply.length == 32
+        if Platform.attributes_mac(fd, mut request, mut reply, std.mem.size_of<MacReply>(), 0) != 0 { fail .ReadOnly }
+        if reply.common != 0x80000000u32 || reply.security != 0 || reply.length != 32 { fail .ReadOnly }
+        return
     }
-    false
+    fail .ReadOnly
 }

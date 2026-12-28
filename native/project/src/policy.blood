@@ -96,11 +96,11 @@ priv fn safe_path(path: str) -> bool {
 // A second gate for ordinary-looking filenames. Inspect the entire bounded
 // text (both sides of a patch), even when a page requests just one line.
 // This covers common credentials, not arbitrary confidential source text.
-priv fn sensitive(text: str) -> bool {
+priv fn sensitive(text: str, path: str = "") -> bool {
     let compact = std.text.Builder.new()
     for i in 0..text.len() {
         let b = text.byte(i)
-        if b >= 128 || b <= 32 || b == '"' || b == 39 || b == '_' || b == '-' { continue }
+        if skip_label_byte(b) { continue }
         compact.push_byte(std.text.ascii_lower(b))
     }
     let lower = compact.finish()
@@ -108,8 +108,11 @@ priv fn sensitive(text: str) -> bool {
                    "githubpat", "sklive", "skproj", "xoxb", "xoxp", "awssecretaccesskey",
                    "awsaccesskeyid", "refreshtoken", "clientsecret", "accesstoken", "authtoken",
                    "apikey=", "apikey:", "password=", "password:", "passwd=", "passwd:",
-                   "secret=", "secret:", "token=", "token:", "databaseurl=", "cookie:", "bearer=", "clientkeydata:", "signingkey="] {
+                   "secret=", "secret:", "databaseurl=", "bearer=", "clientkeydata:", "signingkey="] {
         if lower.contains(marker) { return true }
+    }
+    if lower.contains("token=") || lower.contains("token:") || lower.contains("cookie=") || lower.contains("cookie:") {
+        if !source_file(path) || !only_source_bindings(text, lower) { return true }
     }
     if token_marker(text) || text.contains("Bearer ") || text.contains("bearer ") { return true }
     if text.contains("://") && text.contains("@") {
@@ -126,9 +129,9 @@ priv fn sensitive(text: str) -> bool {
     false
 }
 
-priv fn inspect_bytes(raw: [u8]) -> str fails { Issue } {
+priv fn inspect_bytes(raw: [u8], path: str = "") -> str fails { Issue } {
     let text = std.bytes.to_str(raw) catch { _ => fail .Binary }
     if unsafe_text(text, true) { fail .Binary }
-    if sensitive(text) { fail .Denied }
+    if sensitive(text, path) { fail .Denied }
     move text
 }

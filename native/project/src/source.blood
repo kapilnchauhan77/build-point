@@ -1,0 +1,127 @@
+namespace viewer
+
+priv fn source_file(path: str) -> bool {
+    let name = std.text.ascii_lower_str(path)
+    for ext in [".blood", ".c", ".cc", ".cpp", ".h", ".hpp", ".rs", ".go", ".swift", ".java",
+                ".kt", ".cs", ".ts", ".tsx", ".js", ".jsx", ".py", ".rb", ".dart", ".zig"] {
+        if name.ends_with(ext) { return true }
+    }
+    false
+}
+
+priv fn skip_label_byte(b: u8) -> bool {
+    b >= 128 || b <= 32 || b == '"' || b == 39 || b == '_' || b == '-'
+}
+
+priv fn end_expression(tail: str) -> bool {
+    let s = tail.trim()
+    s.is_empty() || s.starts_with(",") || s.starts_with(")") || s.starts_with("}") ||
+        s.starts_with("]") || s.starts_with(";") || s.starts_with("//")
+}
+
+// Recognize a small grammar of symbolic references and function calls.
+// A bare value, string literal, interpolated value, encoded key or unknown
+// expression is never accepted as a reference.
+priv fn reference(expr: str) -> bool {
+    if expr.starts_with("\"\"") || expr.starts_with("''") { return end_expression(expr[2..expr.len()]) }
+    if expr.starts_with(".None") { return end_expression(expr[5..expr.len()]) }
+    let at = 0u64
+    let dotted = false
+    let call = false
+    let named = false
+    loop {
+        if at == expr.len() || !std.text.is_ascii_alpha(expr.byte(at)) { return false }
+        let first = at
+        while at < expr.len() && (std.text.is_ascii_alnum(expr.byte(at)) || expr.byte(at) == '_') { at += 1 }
+        if at - first > 26 { return false }
+        let part = expr[first..at]
+        named = part == "token" || part == "cookie"
+        if at < expr.len() && expr.byte(at) == '(' {
+            call = true
+            at += 1
+            let arg = at
+            while at < expr.len() && expr.byte(at) != ')' {
+                let c = expr.byte(at)
+                if (c < 'a' || c > 'z') && c != '_' && c != '.' { return false }
+                at += 1
+            }
+            if at == expr.len() || at - arg > 24 { return false }
+            at += 1
+        } else if at < expr.len() && expr.byte(at) == '[' {
+            // A short loop variable in a subscript, never a literal key.
+            at += 1
+            let index = at
+            while at < expr.len() && expr.byte(at) >= 'a' && expr.byte(at) <= 'z' { at += 1 }
+            if at == index || at - index > 8 || at == expr.len() || expr.byte(at) != ']' { return false }
+            at += 1
+            named = false
+        }
+        if at == expr.len() || expr.byte(at) != '.' { break }
+        dotted = true
+        at += 1
+    }
+    if at < expr.len() && expr.byte(at) == '?' { at += 1 }
+    (call || (dotted && named)) && end_expression(expr[at..expr.len()])
+}
+
+priv fn source_binding(text: str, op: u64) -> bool {
+    let end = op
+    while end > 0 && (text.byte(end-1) == ' ' || text.byte(end-1) == '\t') { end -= 1 }
+    let begin = end
+    while begin > 0 && (std.text.is_ascii_alnum(text.byte(begin-1)) || text.byte(begin-1) == '_') { begin -= 1 }
+    if end == begin || end - begin > 64 { return false }
+    let is_token = end-begin >= 5 && std.text.eq_ignore_ascii_case(text[end-5..end], "token")
+    let is_cookie = end-begin >= 6 && std.text.eq_ignore_ascii_case(text[end-6..end], "cookie")
+    if !is_token && !is_cookie { return false }
+
+    let first = begin
+    while first > 0 && text.byte(first-1) != '\n' && op-first <= 512 { first -= 1 }
+    if op-first > 512 { return false }
+    let left = text[first..begin].trim()
+    if left.contains("//") || left.contains("/*") || left.starts_with("#") { return false }
+    let quote = 0u8
+    let escaped = false
+    for i in 0..left.len() {
+        let c = left.byte(i)
+        if escaped { escaped = false; continue }
+        if c == '\\' && quote != 0 { escaped = true; continue }
+        if c == quote { quote = 0 }
+        else if quote == 0 && (c == '"' || c == 39 || c == 96) { quote = c }
+    }
+    if quote != 0 { return false }
+    let finish = std.bytes.find_byte(text, op+1, text.len(), '\n')
+    if finish - op > 512 { return false }
+    let right = text[op+1..finish].trim()
+    if text.byte(op) == ':' {
+        for ty in ["str", "string", "String", "&str", "Option<str>", "Option<String>", "u64", "bool"] {
+            if !right.starts_with(ty) { continue }
+            let tail = right[ty.len()..right.len()].trim()
+            if end_expression(tail) { return true }
+            if tail.starts_with("=") { return reference(tail[1..tail.len()].trim()) }
+        }
+    }
+    if left.ends_with(".") || left.ends_with("{") || left.ends_with(",") || left.ends_with("(") ||
+        left == "let" || left == "var" || left == "const" {
+        if right.starts_with("=") { return reference(right[1..right.len()].trim()) }
+        return reference(right)
+    }
+    false
+}
+
+// The compact credential scan normalizes punctuation. Check every weak
+// token/cookie label against its original byte position, so one harmless
+// type declaration can never mask a separate value elsewhere in the file.
+priv fn only_source_bindings(text: str, compact: str) -> bool {
+    let pos = 0u64
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if skip_label_byte(c) { continue }
+        if c == ':' || c == '=' {
+            let token = pos >= 5 && compact[pos-5..pos] == "token"
+            let cookie = pos >= 6 && compact[pos-6..pos] == "cookie"
+            if (token || cookie) && !source_binding(text, i) { return false }
+        }
+        pos += 1
+    }
+    true
+}

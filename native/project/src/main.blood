@@ -3,7 +3,7 @@ namespace viewer
 priv bundle Access = { std.sys.Env, std.sys.Fs, std.os.Libc, point.Native, std.sys.Clock, std.sys.Random, Platform }
 
 @derive(Copy, Eq)
-priv enum Issue { Invalid, Project, Denied, Changed, Large, Missing, Binary, Unsupported, Limit, NoGit, External, ReadOnly, Conflict, Save, Recovery }
+priv enum Issue { Invalid, Project, Denied, Changed, Large, Missing, Binary, Unsupported, Limit, NoGit, External, ReadOnly, Conflict, Save, Recovery, Stale }
 
 priv fn failure(issue: Issue) -> wire.ProjectResponse {
     let error = match issue {
@@ -18,6 +18,7 @@ priv fn failure(issue: Issue) -> wire.ProjectResponse {
         .Limit => "This request exceeds the local review limit.",
         .NoGit => "This project has no Git history.",
         .External => "Git metadata is outside this project. Project files remain available.",
+        .Stale => "This search result changed. Search again before opening it.",
         .ReadOnly => "This file is available for viewing only.",
         .Conflict => "The file changed or is in use. Reopen it before saving.",
         .Save => "Could not safely save this file. Keep your edits and reopen the file.",
@@ -28,6 +29,10 @@ priv fn failure(issue: Issue) -> wire.ProjectResponse {
 
 priv fn run(q: wire.ProjectRequest) -> wire.ProjectResponse needs { Access } fails { Issue } {
     if q.project == 0 || q.query.len() > 256 || unsafe_text(q.query, false) { fail .Invalid }
+    if q.op != "search" && (q.case_sensitive || !q.path_filter.is_empty()) { fail .Invalid }
+    if !q.snapshot.is_empty() && (q.op != "open" || q.snapshot.len() != 64) { fail .Invalid }
+    if q.op == "search" && (q.mode != "combined" || q.query.trim().is_empty() ||
+        q.path_filter.len() > 256 || unsafe_text(q.path_filter, false)) { fail .Invalid }
     if q.op != "save" && (q.text.is_some() || !q.version.is_empty()) { fail .Invalid }
     if q.op == "open" || q.op == "save" {
         if q.start != 0 || q.limit != 0 || !q.query.is_empty() || q.mode != "combined" { fail .Invalid }
@@ -42,13 +47,13 @@ priv fn run(q: wire.ProjectRequest) -> wire.ProjectResponse needs { Access } fai
     if q.op == "save" { return save_file(root, project, q)? }
     let out = match q.op {
         "open" => open_file(root, project, q)?,
-
+        "search" => search(root, project, q)?,
         "tree" => listing(root, project.device, q)?,
         "status" => git_view(root, project, q)?,
         "diff" => git_view(root, project, q)?,
         "read" => {
             let data = selected_file(root, q.path, project.device)?
-            preview(inspect_bytes(data.bytes.view_of())?, page_for(q))
+            preview(inspect_bytes(data.bytes.view_of(), q.path)?, page_for(q))
         },
         _ => fail .Invalid,
     }
@@ -63,6 +68,10 @@ priv fn request() -> wire.ProjectResponse needs { Access, std.sys.Stdio } fails 
     let bytes = std.sys.Stdio.read_all_bytes(3_211_264) catch { _ => fail .Invalid }
     let text = bytes.to_str() catch { _ => fail .Invalid }
     let q = std.json.decode<wire.ProjectRequest>(text) catch { _ => fail .Invalid }
+    if q.op != "search" && (q.case_sensitive || !q.path_filter.is_empty()) { fail .Invalid }
+    if !q.snapshot.is_empty() && (q.op != "open" || q.snapshot.len() != 64) { fail .Invalid }
+    if q.op == "search" && (q.mode != "combined" || q.query.trim().is_empty() ||
+        q.path_filter.len() > 256 || unsafe_text(q.path_filter, false)) { fail .Invalid }
     if q.op != "save" && text.len() > 16_384 { fail .Invalid }
     run(q)?
 }

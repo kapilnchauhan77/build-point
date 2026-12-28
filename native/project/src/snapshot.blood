@@ -9,7 +9,6 @@ priv struct Revision {
 
 priv fn exists(rev: Revision) -> bool { rev.oid.is_some() || rev.large }
 
-@derive(Copy)
 priv struct Versions {
     head: Revision = Revision {}
     index: Revision = Revision {}
@@ -96,11 +95,11 @@ priv fn needs_walk(root: std.os.DirFd, store: Store, mut snap: Snapshot, path: s
         .Err(.Large) => row.work = Revision { large: true },
         .Err(e) => fail e,
     }
-    snap.items.insert_str_view(path, row)
-    if exists(row.head) { return false }
+    let tracked = exists(row.head)
     let staged = exists(row.index)
     let dst = if staged { row.index } else { row.work }
-    if dst.oid.is_none() { return false }
+    snap.items.insert_str_view(path, move row)
+    if tracked || dst.oid.is_none() { return false }
     for source in snap.items.keys_view() {
         let .Some(src) = snap.items.get_cloned_str(source) else { continue }
         if src.blocked || !exists(src.head) || exists(src.index) == staged { continue }

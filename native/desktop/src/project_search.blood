@@ -1,0 +1,144 @@
+namespace studio
+
+// Only the owner's explicit project query goes to the local viewer. Changes
+// invalidate every old row before the debounce expires.
+priv fn file_search_change(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    stop_browse(mut s)
+    s.files.data = wire.ProjectResponse {}
+    s.files.cursor = 0
+    s.files.start = 1
+    s.files.jump = .None
+    s.notice = ""
+    if s.files.filter.trim().is_empty() { return }
+    s.files.waiting = true
+    cmds.after(std.time.Duration { ns: 150_000_000 }, .Browse(.Lookup(s.file_stamp)))
+}
+
+priv fn matching_hit(files: Explorer, q: wire.ProjectRequest, data: wire.ProjectResponse) -> bool {
+    let .Some(hit) = files.jump else { return false }
+    if !files.searching || q.op != "open" || q.snapshot.len() != 64 || data.snapshot != q.snapshot ||
+        hit.snapshot != q.snapshot || hit.path != q.path || hit.offset > hit.start || hit.start >= hit.end ||
+        hit.end > data.text.len() || hit.end - hit.offset > hit.text.len() { return false }
+    let left = hit.start - hit.offset
+    let right = hit.end - hit.offset
+    if std.text.floor_char_boundary(data.text, hit.start) != hit.start ||
+        std.text.floor_char_boundary(data.text, hit.end) != hit.end ||
+        std.text.floor_char_boundary(hit.text, left) != left ||
+        std.text.floor_char_boundary(hit.text, right) != right { return false }
+    data.text[hit.start..hit.end] == hit.text[left..right]
+}
+
+// Preserve the words immediately before a match without shaping every
+// possible prefix of every visible result on each frame.
+priv fn snippet_begin(mut v: ui.View<Msg>, text: str, pos: u64, budget: f32, font: ui.Font) -> u64 {
+    if pos == 0 || v.measure_text(text[0..pos], font) <= budget { return 0 }
+    let stops: Vec<u64> = []
+    let at = 0u64
+    while at < pos {
+        at = std.num.min(pos, std.text.next_grapheme(text, at))
+        stops.push(at)
+    }
+    let available = budget - v.measure_text("…", font)
+    let lo = 0u64
+    let hi = stops.len() - 1
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if v.measure_text(text[stops[mid]..pos], font) <= available { hi = mid }
+        else { lo = mid + 1 }
+    }
+    stops[lo]
+}
+
+priv fn search_snippet(mut v: ui.View<Msg>, match_row: wire.ProjectMatch, width: f32) {
+    if match_row.start < match_row.offset || match_row.end <= match_row.start { return }
+    let pos = match_row.start - match_row.offset
+    let end = match_row.end - match_row.offset
+    let text = match_row.text
+    if pos >= end || end > text.len() || std.text.floor_char_boundary(text, pos) != pos ||
+        std.text.floor_char_boundary(text, end) != end { return }
+    let font = source_face(text)
+    let style = ui.Font.sized(13.0, font)
+    let hit = fitted(mut v, text[pos..end].clone(), width * 0.75, 13.0, font)
+    let rest = width - v.measure_text(hit, style) - 16.0
+    let left = snippet_begin(mut v, text, pos, std.num.max(16.0, rest * 0.56), style)
+    let prefix = if left > 0 { "…${text[left..pos]}" } else { text[0..pos].clone() }
+    let suffix = fitted(mut v, text[end..text.len()].clone(), rest - v.measure_text(prefix, style), 13.0, font)
+    v.row("sample", ui.Box { h: .Fixed(21.0), align: .Center }) { mut v =>
+        if !prefix.is_empty() { label(mut v, "left", prefix, 13.0, MUTED, font) }
+        let accent = fill(mut v, 0x51401c, 3.0)
+        v.row("tag", ui.Box { style: accent, w: .Hug, h: .Fixed(20.0), align: .Center }) { mut v =>
+            label(mut v, "hit", hit, 13.0, 0xffdf85, font)
+        }
+        if !suffix.is_empty() { label(mut v, "right", suffix, 13.0, MUTED, font) }
+    }
+}
+
+priv fn project_hit(s: State, mut v: ui.View<Msg>, hit: wire.ProjectMatch, i: u64, width: f32) {
+    let selected = s.files.cursor == i
+    let style = button_style(mut v, if selected { .Active } else { .Quiet })
+    v.col("match-$i", ui.Box { h: .Fixed(61.0), pad: ui.Insets.xy(12.0, 7.0), style, gap: 4.0 }) { mut v =>
+        v.row("file", ui.Box { h: .Fixed(21.0), gap: 8.0, align: .Center }) { mut v =>
+            icon(mut v, "type", "file-code", 15.0, if selected { PRIMARY } else { MUTED })
+            let name = fitted(mut v, hit.path, width - 205.0, 13.0, ui.FACE_MEDIUM)
+            label(mut v, "name", name, 13.0, if selected { PRIMARY } else { TEXT }, ui.FACE_MEDIUM)
+            gap(mut v, "space")
+            label(mut v, "line", "Line ${hit.line}", 12.5, MUTED)
+            if selected { icon(mut v, "open", "corner-down-left", 14.0, PRIMARY) }
+        }
+        search_snippet(mut v, hit, width - 69.0)
+    }
+    click(mut v, "${hit.path}, line ${hit.line}", .Browse(.Row { slot: i, stamp: s.file_stamp }), selected)
+}
+
+priv fn project_search_view(s: State, mut v: ui.View<Msg>, width: f32) {
+    let files = s.files
+    let data = files.data
+    let busy = files.waiting || !files.queued.op.is_empty()
+    v.row("filter", ui.Box { h: .Fixed(42.0), gap: 7.0, align: .Center }) { mut v =>
+        let spec = field(mut v, .Fill, 39.0)
+        v.field("query", "Find text across files…", files.filter, spec, |move word| .Browse(.Filter(move word)))
+        v.on_key(.Enter, ui.Mods {}, .Browse(.Activate))
+        icon_button(mut v, "case", "case-sensitive", "Match case", .Browse(.MatchCase),
+            if files.sensitive { .Active } else { .Quiet }, 35.0, 18.0)
+        let paths = field(mut v, .Fixed(std.num.min(253.0, width * 0.31)), 39.0)
+        v.field("path", "Limit to path…", files.path_filter, paths, |move word| .Browse(.PathFilter(move word)))
+        v.on_key(.Enter, ui.Mods {}, .Browse(.Activate))
+    }
+    if !data.note.is_empty() { help(mut v, "note", data.note) }
+    let n = data.matches.len()
+    let any = !files.filter.trim().is_empty()
+    v.row("heading", ui.Box { h: .Fixed(30.0), align: .Center, gap: 7.0 }) { mut v =>
+        let range = if files.start > 1 || data.next > 0 { "${files.start}–${files.start + n - 1} of " } else { "" }
+        let found = if data.total == 1 { "1 match" } else { "$range${data.total} matches" }
+        let status = if busy { "Searching…" } else if !any { "Search visible text files" } else { found }
+        label(mut v, "count", status, 13.0, MUTED, ui.FACE_MEDIUM)
+        if files.start > 1 {
+            let prev = files.start - std.num.min(files.start - 1, 64u64)
+            icon_button(mut v, "prev", "chevron-left", "Previous matches", .Browse(.Page(prev)), .Plain, 27.0)
+        }
+        if data.next != 0 {
+            icon_button(mut v, "next", "chevron-right", "Next matches", .Browse(.Page(data.next)), .Plain, 27.0)
+        }
+        gap(mut v, "space")
+        if n != 0 { label(mut v, "keys", "↑ ↓ to select    Enter to open", 12.5, SUBTLE) }
+    }
+    if n == 0 {
+        if !busy {
+            v.col("empty", ui.Box { h: .Fill, gap: 10.0, justify: .Center, align: .Center }) { mut v =>
+                icon(mut v, "glass", "search", 25.0, MUTED)
+                title(mut v, "title", if !any { "Search this project" } else { "No matching text" }, 18.0)
+                let hint = if !any { "Enter a word or phrase. Hidden and private files are excluded." }
+                    else { "Try fewer words or a different path." }
+                help(mut v, "detail", hint)
+            }
+        }
+        return
+    }
+    let room = std.num.max(63.0, v.height() - 247.0 - (if s.notice.is_empty() { 0.0 } else { 47.0 })
+        - (if data.note.is_empty() { 0.0 } else { 40.0 }))
+    let rows = std.num.max(1u64, (room / 63.0).to_u64())
+    let first = (files.cursor / rows) * rows
+    v.scroll("results-${s.file_stamp}-$first", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+        for i in first..n { project_hit(s, mut v, data.matches[i], i, width) }
+    }
+}

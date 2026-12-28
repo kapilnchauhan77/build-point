@@ -7,7 +7,7 @@ priv enum Page { Chat, Project, Thread, Share, Join, Tasks, Fleet, Tools, Accoun
 priv enum Msg {
     RequestExit, KeepEditing, DiscardFile, ResumeAfterSave
     BeginEdit { serial: u64 }, SaveFile { serial: u64 }
-    Browse { action: FileAction }
+    Browse { action: FileAction }, SearchProject
     Code { serial: u64, edit: CodeEdit },
     ReadSource { id: u64, start: u64, end: u64 }, QuoteCode { serial: u64 }, CopySource { serial: u64 },
     FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
@@ -491,6 +491,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .DiscardFile => discard_edits(mut s, mut cmds),
         .ResumeAfterSave => resume_after_save(mut s, mut cmds),
         .Browse { action } => file_action(mut s, move action, mut cmds),
+        .SearchProject => if !guest(s) && !locked(s) && s.project != 0 {
+            show(mut s, .Files)
+            file_action(mut s, .Search, mut cmds)
+        },
         .ReadSource { id, start, end } => {
             read_message(mut s, id, start, end)
             if s.page == .Reader { cmds.focus(code_id(reader_parent(s))) }

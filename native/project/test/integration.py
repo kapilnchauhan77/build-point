@@ -688,3 +688,134 @@ with tempfile.TemporaryDirectory() as tmp:
             break
     assert fired, "The fixture did not reach the exchange window"
     print("Concurrent readers saw complete files and an in-flight independent replacement survived.")
+
+    root = home / "find"
+    root.mkdir()
+    project = register(root)
+    sample = ("😀 Début\r\n" + "♣" * 110 + " Kelvin Straße STRASSE Äpfel ΚαληΜΈΡΑ Σςσ İst ﻻ ﬃ " +
+              "é" * 160 + "\r\nliteral .*[]$ next\nlast")
+    put("src/Résumé.txt", sample)
+    put("plain/word.txt", "STRASSE\nstrasse\n")
+    put("single.txt", "ß")
+    put(".gitignore", "local.txt\n")
+    put("local.txt", "Straße SUPPRESSED_CANARY")
+    put("src/.env", "Straße SUPPRESSED_CANARY")
+    put("access.credentials.json", "Straße SUPPRESSED_CANARY")
+    put("nested/.git/HEAD", "Straße SUPPRESSED_CANARY")
+    put("nested/other", "Straße SUPPRESSED_CANARY")
+    put("private/token", "Straße SUPPRESSED_CANARY")
+    put("auth-data", "Straße SUPPRESSED_CANARY\n" + "filler\n" * 200 + "password = hidden")
+    put("image.bin", b"STRASSE SUPPRESSED_CANARY\0")
+    put("bad-name\nline", "Straße SUPPRESSED_CANARY")
+    (root / "pointer").symlink_to(hidden / "outside")
+    os.link(hidden / "outside", root / "alias")
+    os.mkfifo(root / "pipe")
+
+    def find(query, **options):
+        result = view("search", query=query, **options)
+        assert result["ok"] and not result["text"] and not result["version"], result
+        return result
+
+    def checked(hit, text):
+        raw = text.encode()
+        start, end = hit["start"], hit["end"]
+        part = raw[start:end]
+        assert hit["line"] == raw[:start].count(b"\n") + 1, hit
+        assert hit["column"] == start - raw[:start].rfind(b"\n"), hit
+        assert "\n" not in hit["text"] and "\r" not in hit["text"], hit
+        context = hit["text"].encode()
+        offset = hit["offset"]
+        assert offset <= start < end <= offset + len(context)
+        assert raw[offset:offset + len(context)] == context
+        assert part == context[start-offset:end-offset]
+        assert len(hit["snapshot"]) == 64
+        return part.decode()
+
+    all_hits = find("strasse")
+    assert not all_hits["partial"] and all_hits["total"] == 4, all_hits
+    assert [m["path"] for m in all_hits["matches"]] == ["plain/word.txt"] * 2 + ["src/Résumé.txt"] * 2
+    assert [checked(m, sample) for m in all_hits["matches"][2:]] == ["Straße", "STRASSE"]
+    assert find("STRASSE", case_sensitive=True)["total"] == 2
+    assert find("Straße", case_sensitive=True)["total"] == 1
+    for needle, expected in [("KELVIN", "Kelvin"), ("ÄPFEL", "Äpfel"), ("καλημέρα", "ΚαληΜΈΡΑ"),
+                             ("σσσ", "Σςσ"), ("i\u0307St", "İst"), ("FFI", "ﬃ"), (".*[]$", ".*[]$"),
+                             ("début", "Début"), ("LAST", "last")]:
+        results = find(needle, path_filter="RÉSUMÉ")
+        assert results["total"] == 1, (needle, results)
+        assert checked(results["matches"][0], sample) == expected
+    assert find("s", path_filter="single")["total"] == 0
+    assert checked(find("SS", path_filter="single")["matches"][0], "ß") == "ß"
+    assert find("SUPPRESSED_CANARY")["matches"] == []
+    hit = all_hits["matches"][-1]
+    selected = view("open", path=hit["path"], snapshot=hit["snapshot"])
+    assert selected["ok"] and selected["snapshot"] == hit["snapshot"] and selected["text"] == sample
+    assert not selected["writable"] and not selected["version"]
+    put(hit["path"], "new bytes\n")
+    rejected(view("open", path=hit["path"], snapshot=hit["snapshot"]))
+    rejected(view("open", path="plain/word.txt", snapshot=hit["snapshot"]))
+    for kwargs in [dict(query=""), dict(query="\n"), dict(query="x" * 257),
+                   dict(query="x", path="../"), dict(query="x", path_filter="\n")]:
+        rejected(view("search", **kwargs))
+    print("Literal search, original Unicode byte ranges, hidden content, snippets and stale opens passed.")
+
+    put("pages/many.txt", "some matches here\r\n" * 620)
+    put("pages/large.txt", "matches SUPPRESSED_CANARY" + "x" * 524288)
+    page = find("MATCHES", path_filter="pages/", limit=128)
+    rows = []
+    while True:
+        assert page["partial"] and page["note"] and page["total"] == 620, page["note"]
+        rows.extend(page["matches"])
+        if not page["next"]:
+            break
+        page = find("MATCHES", path_filter="pages/", limit=128, start=page["next"])
+    assert [r["line"] for r in rows] == list(range(1, 621))
+    assert checked(rows[-1], "some matches here\r\n" * 620) == "matches"
+    assert not find("matches", path_filter="pages/many.txt")["partial"]
+    put("bound.txt", "x" * 52000)
+    bound = find("x", path_filter="bound.txt", start=49999, limit=2)
+    assert bound["partial"] and bound["total"] == 50000 and bound["next"] == 0
+    assert [m["start"] for m in bound["matches"]] == [49998, 49999]
+    print("Paginated partial search and hard match limits passed.")
+
+    root = home / "source-review"
+    root.mkdir()
+    project = register(root, writable=True)
+    repo = Fixture(root)
+    name = "src/panel.blood"
+    first = 'pub token: str = ""\nlet token = next_token()\n'
+    source = {name: first.encode()}
+    repo.commit(source)
+    repo.index(source)
+    repo.write_loose()
+    repo.work(source)
+    opened = opening(name)
+    assert opened["writable"] and opened["text"] == first
+    result = find("next_token")
+    assert result["total"] == 1 and checked(result["matches"][0], first) == "next_token"
+    match_snapshot = result["matches"][0]["snapshot"]
+    assert match_snapshot == opened["snapshot"] and match_snapshot != opened["version"]
+    rejected(save(match_snapshot, "invalid edit", name))
+    next_text = 'pub token: str = ""\nlet token = source.token.clone()\n'
+    result = save(opened["version"], next_text, name)
+    assert result["ok"] and opening(name)["text"] == next_text
+    assert safe_lines(patch(name))[-2:] == [first.splitlines()[-1], next_text.splitlines()[-1]]
+    rejected(view("open", path=name, snapshot=match_snapshot))
+    version = opening(name)["version"]
+    samples = ['let token = "SUPPRESSED_CANARY"', "x.cookie = 'SUPPRESSED_CANARY'",
+               "const token = SUPPRESSED_CANARY", "payload.token = parse('SUPPRESSED_CANARY')",
+               'pub token: str = "SUPPRESSED_CANARY"', 'Authorization: SUPPRESSED_CANARY',
+               'row.token = "SUPPRESSED_CANARY"; row.cookie = state.cookie',
+               'let token = state.token; let cookie = "SUPPRESSED_CANARY"']
+    for danger in samples:
+        rejected(save(version, next_text + danger + "\n", name))
+    assert (root / name).read_text() == next_text
+    for danger in samples:
+        put(name, next_text + danger + "\n")
+        rejected(opening(name))
+        denied(path=name)
+        rejected(patch(name))
+        assert not find("CANARY")["matches"] and not find("source.token")["matches"]
+    put("data.txt", next_text)
+    rejected(opening("data.txt"))
+    assert not find("source.token")["matches"]
+    print("Source declarations, edit versions and whole-file credential exclusions passed.")

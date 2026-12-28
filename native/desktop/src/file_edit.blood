@@ -19,7 +19,7 @@ priv fn saving_file(s: State) -> bool {
 
 priv fn navigates_away(msg: Msg) -> bool {
     if msg is .Browse { action } { return action is .Compare | .ViewFile }
-    msg is .RequestExit | .Back | .Show | .NewThread | .Cycle | .Open | .Project | .Share |
+    msg is .RequestExit | .Back | .Show | .NewThread | .Cycle | .Open | .Project | .Share | .SearchProject |
         .Detail | .Join | .Leave | .QuoteCode | .Archive | .InspectLink | .InspectSources
 }
 
@@ -70,7 +70,7 @@ priv fn saved_file(mut s: State, q: wire.ProjectRequest, data: wire.ProjectRespo
     s.reader.version = data.version.clone()
     s.reader.just_saved = true
     s.files.refresh = true
-    s.notice = ""
+    s.notice = data.note.clone()
 }
 
 priv fn keep_editing(mut s: State, mut cmds: ui.Cmds<Msg>) {

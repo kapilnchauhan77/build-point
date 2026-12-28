@@ -28,7 +28,8 @@ priv fn ordinary(file: std.os.Fd, expected: std.sys.Stat, device: u64) -> u32
     let .Some(uid) = std.os.current_euid() else { fail .ReadOnly }
     if !regular(info, device) || (info.mode & 0o7000) != 0 || (info.mode & 0o600) != 0o600 ||
         (info.mode & 0o022) != 0 || info.len > PREVIEW_BYTES || std.sys.stat_uid(raw) != uid ||
-        std.sys.stat_flags(raw) != 0 || !metadata_ok(file.borrow().raw_fd()) { fail .ReadOnly }
+        std.sys.stat_flags(raw) != 0 { fail .ReadOnly }
+    validate_metadata(file.borrow().raw_fd())?
     std.sys.stat_gid(raw)
 }
 
@@ -61,8 +62,14 @@ priv fn writable_version(root: std.os.DirFd, project: point.RegisteredRoot, q: w
 priv fn open_file(root: std.os.DirFd, project: point.RegisteredRoot, q: wire.ProjectRequest)
     -> wire.ProjectResponse needs { std.os.Libc, Platform } fails { Issue } {
     let data = selected_file(root, q.path, project.device)?
-    let text = inspect_bytes(data.bytes.view_of())?
-    let version = writable_version(root, project, q, data) catch { Issue.ReadOnly => "", e => fail e }
-    let writable = !version.is_empty()
-    wire.ProjectResponse { ok: true, text: move text, version: move version, writable }
+    let text = inspect_bytes(data.bytes.view_of(), q.path)?
+    let snapshot = file_snapshot(q.project, q.path, data)
+    if !q.snapshot.is_empty() && q.snapshot != snapshot { fail .Stale }
+    match try writable_version(root, project, q, data) {
+        .Ok(version) => wire.ProjectResponse {
+            ok: true, text: move text, version: version.clone(), writable: true, snapshot: move snapshot,
+        },
+        .Err(.ReadOnly) => wire.ProjectResponse { ok: true, text: move text, snapshot: move snapshot },
+        .Err(e) => fail e,
+    }
 }

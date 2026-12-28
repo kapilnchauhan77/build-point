@@ -1,6 +1,5 @@
 namespace viewer
 
-@derive(Copy)
 priv struct Exchange {
     old: std.sys.Stat
     draft: std.sys.Stat
@@ -56,7 +55,7 @@ priv fn remove_stage(parent: std.os.DirFd, stage: std.os.DirFd, label: str)
     needs { std.os.Libc } fails { Issue } {
     stage_matches(parent, stage, label)?
     parent.unlink_at(label, std.os.AT_REMOVEDIR) catch { _ => fail .Recovery }
-    let _ = try parent.sync()
+    parent.sync() catch { _ => fail .Save }
 }
 
 priv fn moved_data(dir: std.os.DirFd, name: str, before: std.sys.Stat, content: [u8]) -> std.sys.Stat
@@ -68,7 +67,6 @@ priv fn moved_data(dir: std.os.DirFd, name: str, before: std.sys.Stat, content: 
     stamp
 }
 
-@derive(Copy)
 priv struct Swapped {
     displaced: std.sys.Stat
     published: std.sys.Stat
@@ -120,6 +118,9 @@ priv fn confirm(parent: std.os.DirFd, stage: std.os.DirFd, label: str, original:
     let version = version_for(q.project, project, q.path, descriptor(parent)?, new, plan.gid, text)
     if metadata(parent, leaf)? != new || metadata(stage, DRAFT)? != old { fail .Conflict }
     stage.unlink_at(DRAFT, 0) catch { _ => fail .Save }
-    let _ = try stage.sync()
-    wire.ProjectResponse { ok: true, writable: true, version: move version }
+    // Publication is final once the displaced entry is unlinked. No failure
+    // here or in staging-directory cleanup may trigger a second exchange.
+    let result = wire.ProjectResponse { ok: true, writable: true, version: move version }
+    if (try stage.sync()).is_err() { result.note = "Saved. Private cleanup could not be synced." }
+    move result
 }

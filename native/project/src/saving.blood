@@ -61,9 +61,9 @@ priv fn save_file(root: std.os.DirFd, project: point.RegisteredRoot, q: wire.Pro
     let .Some(text) = q.text else { fail .Invalid }
     if q.version.len() != 64 { fail .Invalid }
     if text.len() > PREVIEW_BYTES { fail .Large }
-    if unsafe_text(text, true) || sensitive(text) { fail .Denied }
+    if unsafe_text(text, true) || sensitive(text, q.path) { fail .Denied }
     let previous = selected_file(root, q.path, project.device)?
-    let _ = inspect_bytes(previous.bytes.view_of())?
+    let _ = inspect_bytes(previous.bytes.view_of(), q.path)?
     let parent = save_parent(root, q.path, project.device)?
     defer std.os.DirFd.close_quiet(move parent)
     let leaf = q.path[last_part(q.path)..q.path.len()]
@@ -89,12 +89,14 @@ priv fn save_file(root: std.os.DirFd, project: point.RegisteredRoot, q: wire.Pro
     let result = stage_edit(parent, stage, label, original, project, q, previous, gid, text) catch {
         Issue.Recovery => fail .Recovery,
         issue => {
-            remove_stage(parent, stage, label) catch { _ => fail .Recovery }
+            remove_stage(parent, stage, label) catch { Issue.Save => fail issue, _ => fail .Recovery }
             fail issue
         },
     }
-    remove_stage(parent, stage, label) catch {
-        _ => result.note = "Saved. A private staging folder could not be removed.",
+    match try remove_stage(parent, stage, label) {
+        .Ok(_) => (),
+        .Err(.Save) => result.note = "Saved. Private cleanup could not be synced.",
+        .Err(_) => result.note = "Saved. A private staging folder could not be removed.",
     }
     move result
 }

@@ -13,6 +13,7 @@ added to the core, guest, agent or remote dispatch tables.
 | --- | --- | --- |
 | status | project | Current branch, changes and net line totals against HEAD |
 | tree | project | Sorted visible project-relative file paths |
+| search | project, query | Matching working files with context and exact byte ranges |
 | read | project, path | Selected text with 1-based source lines |
 | diff | project, path | Unified hunks and numbered lines for one change |
 | open | project, path | Complete bounded text and an optional version for editing |
@@ -38,6 +39,33 @@ that side has no line. The UI supplies the leading plus or minus from kind.
 If git is false, show the note and keep file browsing available. A partial
 result or skipped count means some data was unavailable within the limits.
 Excluded private paths never contribute to the displayed totals.
+
+## Find in files
+
+Send an explicit user-entered literal in `query`. It must contain nonblank
+text on one line and fit in 256 UTF-8 bytes. `case_sensitive` defaults to
+false. An optional `path_filter` is a case-insensitive literal substring of
+the relative path, also limited to 256 bytes. There is no pattern syntax.
+Case-insensitive matching uses Unicode case folding without normalization.
+A complete character may match multiple letters, as in Straße and STRASSE.
+A single s does not match half of ß. Matches do not overlap.
+
+Entries in `matches` follow path order and then source order. Line and
+UTF-8 byte column start at one. The half-open range `[start, end)` uses
+absolute zero-based bytes of the original file, including CRLF. Each
+`text` snippet starts at absolute byte `offset`. Highlight
+`text[start - offset .. end - offset]` in the snippet. Pass the hit's
+`path` and `snapshot` to `open` and jump only on success. A changed file
+requires a new search. Never apply those offsets to a modified buffer.
+A snapshot cannot be used as a save version.
+
+Search visits the visible working tree and reapplies the same path and
+whole-file checks as open. It skips binary and excluded files. Budgets
+include 512 KiB per file, 32 MiB of scanned file content, 50,000 matches
+and a 2.5 second elapsed-time check between files. If `partial` is true,
+show the note. The available prefix can still be paged with `next`.
+A narrower path filter can reduce the bytes to scan. Each page performs
+a fresh scan. File changes or time limits may alter the results.
 
 ## Owner editing
 
@@ -84,7 +112,9 @@ operating-system user. The editor is for a local owner, never a guest or agent.
 - Hide dot paths, credential stores and common key/database names. Evaluate
   only bounded local .gitignore bytes. Screen all selected bytes for control
   characters and common credential patterns before returning any line.
-  This conservative screen can exclude ordinary text. It cannot recognize
+  In recognized source files, simple token and cookie declarations or
+  symbolic references can pass. Literal values and stronger credential
+  markers are still excluded. This screen can exclude ordinary text. It cannot recognize
   every possible confidential value. Keep results local to the owner.
 - Read only the fixed Git metadata needed to decode HEAD, refs, index, trees
   and blobs. Never evaluate repository settings, hooks, attributes, helpers,

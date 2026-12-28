@@ -42,6 +42,53 @@ test "only an active local project can produce coherent file requests and consum
     s.token = "guest"
     event(mut s, .Show(.Files))
     assert s.page == .Chat && configure(s, "browse").name.is_empty() && !file_scope(s)
+    event(mut s, .SearchProject)
+    assert s.page == .Chat && !s.files.searching && !file_scope(s)
+}
+
+test "search discards late responses and validates the exact slice and snapshot before opening" {
+    let s = sample_project(true)
+    event(mut s, .SearchProject)
+    assert s.files.searching && s.files.queued.op.is_empty()
+    event(mut s, .Browse(.Filter("Old")))
+    event(mut s, .Browse(.Lookup(s.file_stamp)))
+    let early = configure(s, "browse")
+    event(mut s, .Browse(.Filter("claim")))
+    event(mut s, .Browse(.MatchCase))
+    let stale = s.file_stamp
+    event(mut s, .Browse(.PathFilter("src/")))
+    event(mut s, .Browse(.Lookup(stale)))
+    assert s.files.queued.op.is_empty() && s.files.waiting
+    event(mut s, .Browse(.Lookup(s.file_stamp)))
+    let lookup = configure(s, "browse")
+    let q = s.files.queued
+    assert q.op == "search" && q.query == "claim" && q.case_sensitive && q.path_filter == "src/"
+    let snapshot = "f".repeat(64)
+    let result = wire.ProjectResponse { ok: true, total: 1, matches: [
+        wire.ProjectMatch { path: "src/main.ts", line: 2, start: 9, end: 14, text: "db.claim()", offset: 6,
+            snapshot: snapshot.clone() },
+    ] }
+    browse_reply(mut s, early, std.json.encode(result))
+    assert !s.files.data.ok
+    browse_reply(mut s, lookup, std.json.encode(result))
+    event(mut s, .Browse(.Activate))
+    assert s.files.queued.op == "open" && s.files.queued.snapshot == snapshot
+    let body = "start\ndb.claim()\n"
+    let opened = wire.ProjectResponse { ok: true, text: body.clone(), snapshot: "0".repeat(64) }
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(opened))
+    assert s.page == .Files && s.notice.contains("changed")
+    opened.snapshot = snapshot.clone()
+    opened.text = "start\ndb.other()\n"
+    event(mut s, .Browse(.Activate))
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(opened))
+    assert s.page == .Files && s.notice.contains("changed")
+    opened.text = body.clone()
+    event(mut s, .Browse(.Activate))
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(opened))
+    assert s.page == .Reader && s.reader.buffer.doc.text() == body
+    assert s.reader.buffer.range.start() == 9 && s.reader.buffer.range.end() == 14
+    event(mut s, .Back)
+    assert s.page == .Files && s.files.searching && s.files.filter == "claim" && s.files.data.total == 1
 }
 
 test "editing requires both registry permissions and a valid version from this exact open" {
@@ -68,8 +115,10 @@ test "editing requires both registry permissions and a valid version from this e
     s.reader.version = "b".repeat(64)
     assert !valid_save(s, q)
     s.reader.version = q.version.clone()
-    browse_reply(mut s, task, std.json.encode(wire.ProjectResponse { ok: true, writable: true, version: "c".repeat(64) }))
+    browse_reply(mut s, task, std.json.encode(wire.ProjectResponse { ok: true, writable: true,
+        version: "c".repeat(64), note: "Saved. Private cleanup could not be synced." }))
     assert !file_dirty(s) && s.reader.version == "c".repeat(64) && s.reader.just_saved
+    assert s.notice.contains("cleanup")
     event(mut s, .Back)
     assert s.page == .Files && s.files.queued.op == "tree"
 }

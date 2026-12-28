@@ -16,11 +16,11 @@ priv fn contents(root: std.os.DirFd, mut store: Store, rev: Revision, path: str,
     if work {
         let data = selected_file(root, path, store.device)?
         if git.Oid.hash_object(store.fmt, .Blob, data.bytes.view_of()) != oid { fail .Changed }
-        return inspect_bytes(data.bytes.view_of())?
+        return inspect_bytes(data.bytes.view_of(), path)?
     }
     let raw = object_data(root, mut store, oid, .Blob)?
     if raw.len() > PREVIEW_BYTES { fail .Large }
-    inspect_bytes(raw.view_of())?
+    inspect_bytes(raw.view_of(), path)?
 }
 
 priv fn line_budget(text: str) fails { Issue } {

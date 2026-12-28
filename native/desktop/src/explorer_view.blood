@@ -74,12 +74,14 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
     }
     v.row("tabs", ui.Box { h: .Fixed(35.0), gap: 7.0, align: .Center }) { mut v =>
         command_button(mut v, "files", "files", "Files", .Browse(.Switch(false)),
-            if changed { .Quiet } else { .Active }, .Hug, 34.0)
+            if changed || files.searching { .Quiet } else { .Active }, .Hug, 34.0)
         command_button(mut v, "changes", "git-branch", "Changes", .Browse(.Switch(true)),
             if changed { .Active } else { .Quiet }, .Hug, 34.0)
+        command_button(mut v, "search", "search", "Search", .Browse(.Search),
+            if files.searching { .Active } else { .Quiet }, .Hug, 34.0)
         gap(mut v, "space")
         if changed && data.git {
-            let branch = fitted(mut v, data.branch, width - 492.0, 13.0, ui.FACE_MEDIUM)
+            let branch = fitted(mut v, data.branch, width - 543.0, 13.0, ui.FACE_MEDIUM)
             if !branch.is_empty() { label(mut v, "branch", branch, 13.0, MUTED, ui.FACE_MEDIUM) }
             label(mut v, "added", "+$added", 13.0, PRIMARY, ui.FACE_MONO)
             label(mut v, "removed", "−$removed", 13.0, DANGER, ui.FACE_MONO)
@@ -89,6 +91,7 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
         }
         icon_button(mut v, "refresh", "refresh-cw", "Refresh project files", .Browse(.Refresh), .Quiet)
     }
+    if files.searching { project_search_view(s, mut v, width); return }
     v.row("filter", ui.Box { h: .Fixed(42.0), align: .Center, gap: 7.0 }) { mut v =>
         let spec = field(mut v, .Fill, 40.0)
         v.field("query", if changed { "Filter changed files…" } else { "Find a file by name or path…" },

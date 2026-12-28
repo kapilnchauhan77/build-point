@@ -89,6 +89,15 @@ priv fn read_project(mut s: State, q: wire.ProjectRequest, move data: wire.Proje
     let syntax_path = if diff { "change.diff" } else { q.path.clone() }
     s.serial += 1
     let buffer = code_open(move text, syntax_path, s.serial)
+    if !q.snapshot.is_empty() && buffer.supported {
+        if s.files.jump is .Some(hit) {
+            buffer.range = ui.FieldSelection {
+                anchor: ui.doc.boundary(buffer.doc.text(), hit.start, .Before),
+                caret: ui.doc.boundary(buffer.doc.text(), hit.end, .After),
+            }
+            buffer.first = if hit.line > 9 { hit.line - 9 } else { 0u64 }
+        }
+    }
     buffer.patch = move patch
     buffer.read_only = true
     let deleted = !data.files.is_empty() && data.files[0].status == "deleted"
