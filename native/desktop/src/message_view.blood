@@ -1,5 +1,6 @@
 namespace studio
 
+@derive(Copy)
 priv struct Calendar {
     wall: std.time.Timestamp = std.time.Timestamp { ns: 0 }
     offset: i64 = 0

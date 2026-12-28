@@ -136,6 +136,27 @@ priv fn composer_test_on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -
     cmds
 }
 
+test "expanded real field routes primary-Return and regular Return independently" {
+    provide { ui.WindowHost } {
+        let s = State { thread: 5, project: 8, instance: "sample", reload: false, expanded_draft: true }
+        let w = ui.Scene.open<Msg>(64, 600.0, 240.0)
+        let shell = ui.Window.headless(.Dark)
+        let field = ui.key("document").child("message")
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, composer_test_draw)
+        w.input_with(mut s, .Focus { id: field }, composer_test_draw, composer_test_on)
+        w.input_with(mut s, .Commit { text: "line one", composed: false }, composer_test_draw, composer_test_on)
+        w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, composer_test_draw, composer_test_on)
+        w.input_with(mut s, .Commit { text: "line two", composed: false }, composer_test_draw, composer_test_on)
+        assert s.pending.op.is_empty() && s.draft == "line one\nline two"
+        w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } }, composer_test_draw, composer_test_on)
+        assert s.pending.op == "post" && s.pending.body == "line one\nline two" && w.focused() == field
+        let first = next_request(mut s, 1)
+        assert first.op == "post" && !first.client.is_empty()
+        assert next_request(mut s, 2).op != "post"
+    }
+}
+
 test "composer native field routes IME candidates without submitting them or losing focus" {
     provide { ui.WindowHost } {
         let s = State { thread: 5, project: 8, instance: "sample", reload: false }

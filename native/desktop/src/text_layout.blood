@@ -167,8 +167,8 @@ priv fn layout_block(source: Block, text: str, width: f32, metrics: TextWidths) 
         while at <= source.end {
             if p.height > 8000.0 || p.runs.len() >= 1536 { p.truncated = true; break }
             let end = std.num.min(source.end, line_end(text, at))
-            let raw = text[at..without_cr(text, at, end)]
-            let display = raw.clone().replace("\t", "    ")
+            let raw = text[at..without_cr(text, at, end)].clone()
+            let display = raw.replace("\t", "    ")
             let spans = code_spans(mut lexer, display)
             layout_line(mut p, display, spans, metrics, width - 30.0, raw, at)
             if p.truncated { break }

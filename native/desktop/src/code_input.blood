@@ -8,7 +8,6 @@ priv const CODE_EDGE: f32 = 12.0
 @derive(Copy, Eq)
 priv enum CodeDrag { Idle, Text, Lines, Vertical, Horizontal }
 
-@derive(Copy)
 priv struct CodeFrame {
     width: f32
     height: f32
@@ -264,7 +263,7 @@ priv fn code_input(b: CodeBuffer, f: CodeFrame, move e: ui.InputEvent) -> ui.Rep
         .Move | .Up | .Cancel => if b.drag == .Idle { return .Pass },
         _ => return .Pass,
     }
-    code_reply(b, .Input { frame: f, event: move e })
+    code_reply(b, .Input { frame: f.clone(), event: move e })
 }
 
 priv fn code_query_input(b: CodeBuffer, move e: ui.InputEvent) -> ui.Reply<Msg> {

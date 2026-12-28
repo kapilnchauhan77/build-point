@@ -6,7 +6,6 @@ priv const CODE_MAX_BYTES: u64 = 1_048_576
 priv const CODE_MAX_LINES: u64 = 65_536
 priv const CODE_LEX_LIMIT: u64 = 16_384
 
-@derive(Copy)
 priv struct CodeLine {
     start: u64 = 0
     end: u64 = 0
@@ -173,7 +172,10 @@ priv fn code_reindex(mut b: CodeBuffer, delta: ui.doc.EditDelta) {
     let lexer = b.rows[first].lexer
     let prior = std.mem.replace(mut b.stops, [])
     for p in prior { if p.at < start { b.stops.push(p) } }
-    while b.rows.len() < n { b.rows.push(CodeLine {}) }
+    if b.rows.len() < n {
+        b.rows.reserve(n - b.rows.len())
+        while b.rows.len() < n { b.rows.push(CodeLine {}) }
+    }
     for i in 0..old - tail {
         let j = if n > old { old - 1 - i } else { tail + i }
         let row = b.rows[j]
