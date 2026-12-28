@@ -1,0 +1,177 @@
+namespace studio
+
+// The query and its temporary viewport belong only to the active composer.
+// Previewing results never changes the document, its selection or its history.
+priv struct DraftFind {
+    open: bool = false
+    query: ui.TextField = ui.TextField {}
+    too_long: bool = false
+    hits: Vec<u64> = []
+    cursor: u64 = 0
+    scroll: bool = false
+    first: u64 = 0
+    wheel: f32 = 0.0
+}
+
+priv enum DraftFindAction {
+    Open, Query { change: ui.FieldChange }, Step { next: bool }, Select, Close
+}
+
+priv fn draft_finding(s: State) -> bool {
+    s.editor.find.open && s.expanded_draft && s.page == .Chat && can_post(s) && !s.ended &&
+        s.editor.doc.text() == s.draft
+}
+
+priv fn draft_cmd(thread: u64, move action: DraftFindAction) -> Msg {
+    .FindDraft { thread, action: move action }
+}
+
+priv fn draft_query_id(thread: u64) -> ui.Id {
+    chat_id().child("draft-find-$thread").child("query")
+}
+
+priv fn draft_hits(text: str, needle: str) -> Vec<u64> {
+    let result: Vec<u64> = []
+    if needle.is_empty() || needle.len() > text.len() { return result }
+    let offset = 0u64
+    while offset < text.len() {
+        let .Ok(at) = try std.text.find_fold_from(text, needle, offset) else { break }
+        let end = at + needle.len()
+        // A literal match inside a combining sequence or ZWJ emoji would
+        // produce an invalid edit selection. Skip the whole cluster.
+        if ui.doc.boundary(text, at, .Before) == at && ui.doc.boundary(text, end, .After) == end {
+            result.push(at)
+            offset = end
+        } else { offset = ui.doc.boundary(text, at + 1, .After) }
+    }
+    result
+}
+
+priv fn draft_find_scan(mut find: DraftFind, text: str, from: u64) {
+    find.too_long = false
+    find.hits = draft_hits(text, find.query.value)
+    find.cursor = 0
+    for i in 0..find.hits.len() {
+        if find.hits[i] >= from { find.cursor = i; break }
+    }
+    find.scroll = false
+    find.wheel = 0.0
+}
+
+priv fn draft_hit(find: DraftFind) -> Option<ui.FieldSelection> {
+    if find.cursor >= find.hits.len() { return .None }
+    let anchor = find.hits[find.cursor]
+    .Some(ui.FieldSelection { anchor, caret: anchor + find.query.value.len() })
+}
+
+priv fn draft_find_action(mut s: State, thread: u64, move action: DraftFindAction, mut cmds: ui.Cmds<Msg>) {
+    if thread != s.thread || !s.expanded_draft || s.page != .Chat || !can_post(s) || s.ended ||
+        s.nav.search || !s.editor.marked.is_empty() { return }
+    if !(action is .Open) && !draft_finding(s) { return }
+    match move action {
+        .Open => {
+            if !draft_finding(s) {
+                let sel = compose_range(s)
+                if s.editor.doc.text() != s.draft {
+                    s.editor = Composer { doc: ui.doc.Document.new(s.draft.clone(), ui.doc.HistoryLimit {}), range: sel }
+                }
+                let find = DraftFind { open: true }
+                if !sel.empty() && sel.end() - sel.start() <= 512 {
+                    let chosen = s.draft[sel.start()..sel.end()]
+                    if !chosen.contains("\n") && !chosen.contains("\t") { find.query.set(chosen) }
+                }
+                draft_find_scan(mut find, s.draft, sel.start())
+                s.editor.find = move find
+                s.editor.dragging = false
+            }
+            s.editor.find.query.select_all()
+        },
+        .Query { change } => {
+            // Do not send an oversized paste through native text layout.
+            let n = s.editor.find.query.value.len()
+            let replaced = std.num.min(n, change.selection.end() - change.selection.start())
+            if change.text.len() > wire.PROMPT_LIMIT - (n - replaced) {
+                s.editor.find.too_long = true
+                s.editor.find.hits.clear()
+                return
+            }
+            let at = compose_range(s).start()
+            if s.editor.find.query.apply_change(change) is .Changed {
+                draft_find_scan(mut s.editor.find, s.draft, at)
+            }
+            return
+        },
+        .Step { next } => {
+            let n = s.editor.find.hits.len()
+            if n > 0 {
+                let i = s.editor.find.cursor
+                s.editor.find.cursor = if next { (i + 1) % n } else if i == 0 { n - 1 } else { i - 1 }
+                s.editor.find.scroll = false
+                s.editor.find.wheel = 0.0
+            }
+        },
+        .Select => {
+            let .Some(selection) = draft_hit(s.editor.find) else { return }
+            s.editor.find = DraftFind {}
+            compose_edit(mut s, thread, .Move { selection, trailing: true, preferred: -1.0, dragging: false })
+        },
+        .Close => s.editor.find = DraftFind {},
+    }
+    cmds.focus(if s.editor.find.open { draft_query_id(thread) } else { compose_id(thread) })
+}
+
+// Center the start of a new result, keeping both ends of a soft-wrapped
+// result in view whenever it fits. Explicit wheel movement wins until Next.
+priv fn draft_find_reveal(mut layout: ComposeLayout, find: DraftFind) {
+    let limit = layout.lines.len() - layout.count
+    if find.scroll { layout.first = std.num.min(find.first, limit); return }
+    let .Some(hit) = draft_hit(find) else { return }
+    let first = 0u64
+    let last = 0u64
+    for i in 0..layout.lines.len() {
+        let row = layout.lines[i]
+        if row.start <= hit.start() { first = i }
+        if row.start >= hit.end() { break }
+        last = i
+    }
+    let covered = std.num.min(layout.count, last - first + 1)
+    let above = (layout.count - covered) / 2
+    let top = if first > above { first - above } else { 0u64 }
+    layout.first = std.num.min(limit, top)
+}
+
+priv fn draft_find_bar(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
+    let id = s.thread
+    let n = s.editor.find.hits.len()
+    let empty = s.editor.find.query.value.is_empty() && !s.editor.find.too_long
+    let count = if s.editor.find.too_long { "Too long" } else if n == 0 { "No matches" } else { "${s.editor.find.cursor + 1} of $n" }
+    v.row("draft-find-$id", ui.Box { h: .Fixed(34.0), gap: 7.0, align: .Center }) { mut v =>
+        icon(mut v, "glass", "search", 16.0, PRIMARY)
+        let room = std.num.max(112.0, width - 305.0)
+        let face = prompt_face(s.editor.find.query.value)
+        let style = v.style(ui.Style { bg: .Some(rgb(CANVAS)), border: .Some(rgb(EDGE)), border_w: 1.0,
+            radius: 7.0, pad: ui.Insets.xy(12.0, 8.0), color: .Some(rgb(TEXT)),
+            font: ui.Font.sized(14.0, face), caret_ink: .Some(rgb(PRIMARY)) })
+        let spec = ui.FieldSpec { w: .Fixed(room), h: .Fixed(34.0), style }
+        let q = ui.TextField { value: s.editor.find.query.value.clone(), selection: s.editor.find.query.selection,
+                              rev: s.editor.find.query.rev }
+        q.layout(s.host, ui.FieldFont { size: 14.0, face }, room - 24.0)
+        v.text_field("query", "Find in draft…", q, spec, |move change| draft_cmd(id, .Query(move change)))
+        v.on_key(.Enter, ui.Mods {}, draft_cmd(id, .Step(true)))
+        v.on_key(.Enter, ui.Mods { shift: true }, draft_cmd(id, .Step(false)))
+        v.on_key(.Escape, ui.Mods {}, draft_cmd(id, .Close))
+        if !empty {
+            label(mut v, "count", count, 12.5, if n > 0 { MUTED } else { WARNING })
+            v.describe_live_polite()
+        }
+        gap(mut v, "gap")
+        if n > 1 {
+            icon_button(mut v, "previous", "chevron-up", "Previous match", draft_cmd(id, .Step(false)), .Quiet, 28.0)
+            icon_button(mut v, "next", "chevron-down", "Next match", draft_cmd(id, .Step(true)), .Quiet, 28.0)
+        }
+        if n > 0 {
+            action(mut v, "select", "Select", .Fixed(64.0), draft_cmd(id, .Select), .Plain, 30.0)
+        }
+        icon_button(mut v, "close", "x", "Close draft find", draft_cmd(id, .Close), .Quiet, 28.0)
+    }
+}

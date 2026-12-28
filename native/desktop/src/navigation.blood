@@ -165,7 +165,14 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
         if can_post(s) { v.key(.Enter, mods, .QuoteCode(s.serial)) }
     } else if s.page != .Chat { v.key(.Escape, ui.Mods {}, .Back) }
     if s.page == .Chat && s.thread != 0 {
-        v.key(.Char('f'), mods, .FindThread)
+        if s.expanded_draft && can_post(s) {
+            v.key(.Char('f'), mods, draft_cmd(s.thread, .Open))
+            if draft_finding(s) {
+                v.key(.Escape, ui.Mods {}, draft_cmd(s.thread, .Close))
+                v.key(.Char('g'), mods, draft_cmd(s.thread, .Step(true)))
+                v.key(.F(3), ui.Mods {}, draft_cmd(s.thread, .Step(true)))
+            }
+        } else { v.key(.Char('f'), mods, .FindThread) }
         if s.lookup.open {
             v.key(.Escape, ui.Mods {}, .FindThread)
             v.key(.Char('g'), mods, .Hit(true))
@@ -177,7 +184,7 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
         v.key(.Char('l'), mods, .FocusComposer)
         v.key(.Char('e'), mods, .ExpandDraft)
         v.key(.Char('p'), mods, .Show(.Preview))
-        if s.expanded_draft { v.key(.Escape, ui.Mods {}, .ExpandDraft) }
+        if s.expanded_draft && !draft_finding(s) { v.key(.Escape, ui.Mods {}, .ExpandDraft) }
     }
     if guest(s) { return }
     if s.project != 0 { v.key(.Char('j'), mods, .Show(.Files)) }

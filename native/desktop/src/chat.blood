@@ -54,7 +54,7 @@ priv fn speaker(line: wire.Line, local_author: bool) -> str {
 
 priv fn conversation(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
     if s.expanded_draft && can_post(s) {
-        writing_header(s, mut v)
+        if draft_finding(s) { draft_find_bar(s, mut v, width) } else { writing_header(s, mut v, width) }
         composer(s, mut v, width)
         return
     }

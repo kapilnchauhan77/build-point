@@ -1,0 +1,189 @@
+namespace studio
+
+priv fn query_prompt(mut s: State, move text: str) {
+    let selection = ui.FieldSelection { caret: s.editor.find.query.value.len() }
+    event(mut s, draft_cmd(s.thread, .Query(ui.FieldChange { operation: .Type, text: move text, selection })))
+}
+
+test "draft Find counts complete UTF-8 clusters, wraps, and keeps the original selection" {
+    assert draft_hits("", "x").is_empty()
+    assert draft_hits("abc", "").is_empty()
+    assert draft_hits("aaaa", "aa").len() == 2
+    assert draft_hits("é e 👩🏾‍💻", "e").len() == 1
+    assert draft_hits("👩🏾‍💻 👩", "👩").len() == 1
+    assert draft_hits("hello 你好 你好", "你好").len() == 2
+    assert draft_hits("abc ABC aBc", "AbC").len() == 3
+    let s = State { project: 2, thread: 3, expanded_draft: true }
+    compose_edit(mut s, 3, .Insert("hello\nHELLO\nhello"))
+    s.editor.range = ui.FieldSelection { anchor: 11, caret: 6 }
+    s.editor.trailing = true
+    s.editor.preferred = 61.5
+    let rev = s.editor.doc.rev()
+    event(mut s, draft_cmd(3, .Open))
+    assert draft_finding(s) && s.editor.find.query.value == "HELLO"
+    assert s.editor.find.hits.len() == 3 && s.editor.find.cursor == 1
+    event(mut s, draft_cmd(3, .Step(false)))
+    assert s.editor.find.cursor == 0
+    event(mut s, draft_cmd(3, .Step(false)))
+    assert s.editor.find.cursor == 2
+    event(mut s, draft_cmd(3, .Step(true)))
+    assert s.editor.find.cursor == 0
+    query_prompt(mut s, "unmatched")
+    assert draft_hit(s.editor.find).is_none()
+    event(mut s, draft_cmd(3, .Step(false)))
+    event(mut s, draft_cmd(3, .Close))
+    assert !draft_finding(s) && s.expanded_draft && s.editor.doc.rev() == rev
+    assert s.editor.range.anchor == 11 && s.editor.range.caret == 6
+    assert s.editor.preferred == 61.5 && s.editor.trailing
+}
+
+test "draft Find reveals both soft-wrapped ends, scrolls independently, and can explicitly select for editing" {
+    let s = State { project: 2, thread: 3, expanded_draft: true }
+    let lead = "before\n".repeat(75)
+    let term = "needle你好👩🏾‍💻button"
+    let tail = "\nafter".repeat(75)
+    let body = "$lead$term$tail"
+    compose_edit(mut s, 3, .Insert(body.clone()))
+    compose_edit(mut s, 3, .Scroll { top: 2, wheel: 1.5 })
+    let v = ui.View.empty<Msg>(420.0, 300.0)
+    event(mut s, draft_cmd(3, .Open))
+    query_prompt(mut s, term.clone())
+    assert s.editor.find.hits.len() == 1
+    let layout = compose_size(s, mut v, 96.0, 6)
+    let a = layout.lines[layout.first]
+    let b = layout.lines[layout.first + layout.count - 1]
+    assert a.start <= lead.len() && b.end >= lead.len() + term.len()
+    let wrapped = false
+    for row in layout.lines {
+        if row.start > lead.len() && row.start < lead.len() + term.len() { wrapped = true }
+    }
+    assert wrapped
+    compose_edit(mut s, 3, .Scroll { top: 1 })
+    assert compose_size(s, mut v, 96.0, 6).first == 1
+    event(mut s, draft_cmd(3, .Step(true)))
+    assert compose_size(s, mut v, 96.0, 6).first == layout.first
+    event(mut s, draft_cmd(3, .Close))
+    assert compose_size(s, mut v, 96.0, 6).first == 2 && s.editor.wheel == 1.5
+    event(mut s, draft_cmd(3, .Open))
+    query_prompt(mut s, term.clone())
+    event(mut s, draft_cmd(3, .Select))
+    assert !draft_finding(s) && s.editor.range.anchor == lead.len() && s.editor.range.caret == lead.len() + term.len()
+    compose_edit(mut s, 3, .Insert("replacement"))
+    assert s.draft == "${lead}replacement$tail"
+    compose_edit(mut s, 3, .Undo)
+    assert s.draft == body
+}
+
+test "draft Find is local to writable expanded prompts and never changes a pending delivery" {
+    let s = State { project: 2, thread: 3, instance: "demo", reload: false, live: true, targets: ["review"] }
+    compose_edit(mut s, 3, .Insert("prior"))
+    event(mut s, draft_cmd(3, .Open))
+    assert !draft_finding(s)
+    event(mut s, .ExpandDraft)
+    event(mut s, .Send)
+    let receipt = s.pending.client.clone()
+    compose_edit(mut s, 3, .Insert("follow-up"))
+    event(mut s, draft_cmd(3, .Open))
+    query_prompt(mut s, "private query")
+    event(mut s, .Send)
+    assert s.pending.op == "post" && s.pending.body == "prior" && s.pending.client == receipt
+    assert s.draft == "follow-up" && s.submitting.is_some() && s.targets == ["review"]
+    let q = next_request(mut s, 1)
+    assert receive(mut s, q, wire.Response { ok: true }, 2)
+    assert s.draft == "follow-up" && draft_finding(s)
+    event(mut s, .Send)
+    assert s.pending.op.is_empty() && s.client.is_empty()
+    event(mut s, .Open { id: 4, project: 2 })
+    assert !draft_finding(s) && !s.editor.find.open && !s.expanded_draft
+    event(mut s, .ExpandDraft)
+    event(mut s, draft_cmd(3, .Open))
+    assert !draft_finding(s)
+    s.token = "guest"
+    s.snapshot.role = "viewer"
+    event(mut s, draft_cmd(4, .Open))
+    assert !s.editor.find.open
+    s.snapshot.role = "contributor"
+    event(mut s, draft_cmd(4, .Open))
+    assert draft_finding(s)
+    event(mut s, .FindThread)
+    assert !draft_finding(s) && s.lookup.open && !s.expanded_draft
+}
+
+priv fn draft_scene_draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    draw(ui.app.MAIN, s, mut v)
+}
+
+priv fn draft_scene_dispatch(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { ui.WindowHost } {
+    dispatch(mut s, move msg, mut cmds)
+    cmds
+}
+
+test "draft Find owns the native field, keeps IME separate, and never turns Enter into a post" {
+    provide { ui.WindowHost } {
+        let s = State { project: 2, thread: 3, instance: "demo", reload: false, expanded_draft: true }
+        compose_edit(mut s, 3, .Insert("hello 你好\nhello 你好\nlast"))
+        let original = s.draft.clone()
+        let rev = s.editor.doc.rev()
+        let w = ui.Scene.open<Msg>(4096, 1140.0, 760.0)
+        let shell = ui.Window.headless(.Dark)
+        let field = compose_id(3)
+        let query = draft_query_id(3)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+        w.input_with(mut s, .Focus { id: field }, draft_scene_draw, draft_scene_dispatch)
+        assert w.focused() == field
+        w.input_with(mut s, .Preedit { text: "ni", cursor_end: 2 }, draft_scene_draw, draft_scene_dispatch)
+        w.input_with(mut s, .Key { key: .Char('f'), mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+        assert !draft_finding(s) && s.editor.marked == "ni"
+        w.input_with(mut s, .Preedit { text: "" }, draft_scene_draw, draft_scene_dispatch)
+        w.input_with(mut s, .Key { key: .Char('f'), mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+        assert draft_finding(s) && w.focused() == query && !s.lookup.open
+        w.input_with(mut s, .Preedit { text: "ni", cursor_end: 2 }, draft_scene_draw, draft_scene_dispatch)
+        w.input_with(mut s, .Key { key: .Enter }, draft_scene_draw, draft_scene_dispatch)
+        assert s.editor.marked.is_empty() && s.draft == original && s.pending.op.is_empty()
+        w.input_with(mut s, .Preedit { text: "" }, draft_scene_draw, draft_scene_dispatch)
+        w.input_with(mut s, .Commit { text: "你好", composed: true }, draft_scene_draw, draft_scene_dispatch)
+        assert s.editor.find.hits.len() == 2 && s.editor.find.cursor == 0
+        w.input_with(mut s, .Key { key: .Enter }, draft_scene_draw, draft_scene_dispatch)
+        assert s.editor.find.cursor == 1
+        w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { shift: true } }, draft_scene_draw, draft_scene_dispatch)
+        assert s.editor.find.cursor == 0
+        w.input_with(mut s, .Key { key: .Enter, mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+        assert s.pending.op.is_empty() && s.draft == original && s.editor.doc.rev() == rev && w.focused() == query
+        w.input_with(mut s, .Key { key: .Escape }, draft_scene_draw, draft_scene_dispatch)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+        assert w.focused() == field && !draft_finding(s) && s.expanded_draft
+        w.input_with(mut s, .Commit { text: "!" }, draft_scene_draw, draft_scene_dispatch)
+        assert s.draft == "$original!"
+        w.input_with(mut s, .Key { key: .Char('z'), mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+        assert s.draft == original
+        w.input_with(mut s, .Key { key: .Escape }, draft_scene_draw, draft_scene_dispatch)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+        assert !s.expanded_draft && !s.lookup.open
+        w.input_with(mut s, .Key { key: .Char('f'), mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+        assert s.lookup.open && !draft_finding(s) && !s.expanded_draft
+    }
+}
+
+test "a complete 64 KiB prompt stays intact across dense hits, large pastes and restored drafts" {
+    let body = "a".repeat(wire.PROMPT_LIMIT)
+    let s = State { project: 2, thread: 3, expanded_draft: true, draft: body.clone(), client: "receipt" }
+    event(mut s, draft_cmd(3, .Open))
+    query_prompt(mut s, "A")
+    assert s.editor.find.hits.len() == wire.PROMPT_LIMIT
+    event(mut s, draft_cmd(3, .Step(false)))
+    assert s.editor.find.cursor == wire.PROMPT_LIMIT - 1
+    let .Some(hit) = draft_hit(s.editor.find) else { assert false; return }
+    assert hit.end() == wire.PROMPT_LIMIT
+    event(mut s, draft_cmd(3, .Query(ui.FieldChange { operation: .Paste, selection: ui.FieldSelection { caret: 1 },
+        text: "x".repeat(wire.PROMPT_LIMIT + 1) })))
+    assert s.editor.find.too_long && s.editor.find.hits.is_empty()
+    event(mut s, draft_cmd(3, .Step(true)))
+    event(mut s, .Send)
+    assert s.pending.op.is_empty() && s.draft == body && s.client == "receipt"
+    query_prompt(mut s, "aa")
+    assert !s.editor.find.too_long && s.editor.find.hits.len() == wire.PROMPT_LIMIT / 2
+    event(mut s, draft_cmd(3, .Close))
+    assert s.draft == body && compose_range(s).caret == wire.PROMPT_LIMIT && s.editor.doc.undo_len() == 0
+}

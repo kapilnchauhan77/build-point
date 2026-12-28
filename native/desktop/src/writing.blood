@@ -34,7 +34,7 @@ priv fn fence_selection(mut s: State) {
     }
 }
 
-priv fn writing_header(s: State, mut v: ui.View<Msg>) {
+priv fn writing_header(s: State, mut v: ui.View<Msg>, width: f32) {
     v.row("focus", ui.Box { h: .Fixed(34.0), align: .Center, gap: 9.0 }) { mut v =>
         icon(mut v, "draft", "square-pen", 17.0, PRIMARY)
         title(mut v, "title", "Draft", 16.0)
@@ -44,7 +44,13 @@ priv fn writing_header(s: State, mut v: ui.View<Msg>) {
         gap(mut v, "gap")
         let saved = saved_label(s)
         if !saved.is_empty() { label(mut v, "saved", saved, 12.0, if saved == "Unsaved" { WARNING } else { SUBTLE }) }
-        command_button(mut v, "code", "code-xml", "Code block", .InsertFence, .Quiet, .Hug, 31.0)
+        if width >= 740.0 {
+            command_button(mut v, "find", "search", "Find", draft_cmd(s.thread, .Open), .Quiet, .Hug, 31.0)
+            command_button(mut v, "code", "code-xml", "Code block", .InsertFence, .Quiet, .Hug, 31.0)
+        } else {
+            icon_button(mut v, "find", "search", "Find in draft", draft_cmd(s.thread, .Open))
+            icon_button(mut v, "code", "code-xml", "Insert code block", .InsertFence)
+        }
         if !s.draft.is_empty() { icon_button(mut v, "copy", "copy", "Copy draft", .CopyDraft) }
         command_button(mut v, "close", "minimize-2", "Back to thread", .ExpandDraft, .Plain, .Hug, 32.0, true)
     }

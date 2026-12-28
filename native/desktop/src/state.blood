@@ -12,7 +12,7 @@ priv enum Msg {
     ReadSource { id: u64, start: u64, end: u64 }, QuoteCode { serial: u64 }, CopySource { serial: u64 },
     FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
     Highlight { mark: Passage }, ClearMark, EndMark, QuoteMark, CopyMark,
-    ExpandDraft, InsertFence,
+    ExpandDraft, InsertFence, FindDraft { thread: u64, action: DraftFindAction },
     Sidebar, Palette, ClosePalette, Query { text: str }, Cursor { down: bool }, Choose { index: u64 },
     Expand { id: u64 }, NewThread { project: u64 }, Cycle { next: bool },
     Show { page: Page },
@@ -228,6 +228,7 @@ priv fn show(mut s: State, page: Page) {
         }
         if s.page == .Reader { s.reader = Reader {}; s.resume_after = .None }
         close_lookup(mut s)
+        s.editor.find = DraftFind {}
         s.editor.marked = ""
         s.editor.dragging = false
         if s.page == .Browser {
@@ -408,7 +409,7 @@ priv fn join(mut s: State) {
 }
 
 priv fn post(mut s: State) {
-    if !can_post(s) || s.draft.trim().is_empty() || !s.editor.marked.is_empty() { return }
+    if draft_finding(s) || !can_post(s) || s.draft.trim().is_empty() || !s.editor.marked.is_empty() { return }
     if !check_tools(mut s) { return }
     if s.draft.len() > wire.PROMPT_LIMIT {
         s.notice = "Message exceeds the 64 KiB limit."
@@ -496,7 +497,9 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .QuoteCode { serial } => quote_code(mut s, serial),
         .CopySource { serial } => copy_source(mut s, serial),
+        .FindDraft { thread, action } => draft_find_action(mut s, thread, move action, mut cmds),
         .FindThread => if s.page == .Chat && s.thread != 0 {
+            s.editor.find = DraftFind {}
             if s.lookup.open {
                 close_lookup(mut s)
                 if can_post(s) { cmds.focus(compose_id(s.thread)) }
@@ -517,11 +520,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CopyMark => use_passage(mut s, false),
         .ExpandDraft => if s.page == .Chat && can_post(s) {
             close_lookup(mut s)
+            s.editor.find = DraftFind {}
             s.expanded_draft = !s.expanded_draft
             s.editor.scroll = false
             cmds.focus(compose_id(s.thread))
         },
-        .InsertFence => if s.page == .Chat && can_post(s) {
+        .InsertFence => if s.page == .Chat && can_post(s) && !draft_finding(s) {
             fence_selection(mut s)
             cmds.focus(compose_id(s.thread))
         },
@@ -530,6 +534,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else { s.nav.hidden = !s.nav.hidden }
         },
         .Palette => if !guest(s) {
+            s.editor.find = DraftFind {}
             s.nav.search = !s.nav.search
             s.nav.query = ""
             s.nav.cursor = 0
@@ -558,7 +563,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Cycle { next } => if !guest(s) && !locked(s) { cycle_thread(mut s, next) },
         .ReturnLocal => {},
-        .FocusComposer => if s.page == .Chat && can_post(s) { cmds.focus(compose_id(s.thread)) },
+        .FocusComposer => if s.page == .Chat && can_post(s) {
+            s.editor.find = DraftFind {}
+            cmds.focus(compose_id(s.thread))
+        },
         .RecoverDraft { thread } => if s.thread == thread { review_held(mut s) },
         .Draft { text } => { s.editor = Composer {}; s.draft = move text; s.client = "" },
         .Compose { thread, edit } => compose_edit(mut s, thread, move edit),
