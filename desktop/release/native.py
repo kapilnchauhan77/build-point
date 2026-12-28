@@ -65,7 +65,16 @@ def digest(path):
 
 def fetch(folder, base, name, expected):
     target = folder / name
-    if not target.exists():
+    if not target.exists() and not target.is_symlink():
+        # A manually populated cache on the destination avoids relaying native
+        # bundles over slow SSH connections. Never execute a cached file in place.
+        parent = "Library/Caches/BuildPoint" if MAC else ".cache/build-point-installer"
+        cache = Path.home() / parent / "archives"
+        cached = cache / name
+        if not cache.is_symlink() and not cached.is_symlink() and cached.is_file():
+            require(digest(cached) == expected, "Replace or remove invalid cached input " + name)
+            shutil.copyfile(cached, target)
+    if not target.exists() and not target.is_symlink():
         print("Fetching", name, flush=True)
         with tempfile.TemporaryDirectory(dir=folder) as temp:
             part = Path(temp) / "archive"
@@ -112,12 +121,14 @@ def validate_metadata(assets, revision):
 
 def runtime(stage, target, electron, companion):
     if MAC:
-        run("/usr/bin/ditto", "-x", "-k", companion, stage, timeout=480)
+        print("Extracting and authenticating Mac native helpers", flush=True)
+        run("/usr/bin/ditto", "-x", "-k", companion, stage, timeout=1800)
         stock = stage / "Orca.app"
         run("/usr/bin/codesign", "--verify", "--strict", "-R",
             'anchor apple generic and identifier "com.stablyai.orca" and '
-            'certificate leaf[subject.OU] = "6CX3WHS9HZ"', stock, timeout=600)
-        run("/usr/bin/ditto", "-x", "-k", electron, stage)
+            'certificate leaf[subject.OU] = "6CX3WHS9HZ"', stock, timeout=1200)
+        print("Extracting Electron on the Mac", flush=True)
+        run("/usr/bin/ditto", "-x", "-k", electron, stage, timeout=900)
         (stage / "Electron.app").rename(target)
         (target / "Contents/MacOS/Electron").rename(target / EXECUTABLE)
         framework = target / "Contents/Frameworks/Electron Framework.framework"
@@ -194,11 +205,22 @@ def install_resources(stock, payload, target, meta):
     after = 'ELECTRON="$CONTENTS/MacOS/Build Point"' if MAC else "for candidate in build-point; do"
     require(body.count(before) == 1, "Review CLI launcher for new upstream layout")
     body = body.replace(before, after).replace("Unable to determine Orca.app", "Unable to determine Build Point.app")
+    if not MAC:
+        # A complete release never needs an Electron from PATH or a parent editor.
+        start = body.index('if [ -z "$ELECTRON" ] && [[ ')
+        end = body.index("# The unpacked entrypoint", start)
+        body = (body[:start] + 'if [ -z "$ELECTRON" ]; then\n'
+                '  echo "Build Point is incomplete. Reinstall the desktop." >&2\n  exit 1\nfi\n\n'
+                + body[end:])
     first, rest = body.split("\n", 1)
-    launcher.write_text(first + "\nunset ORCA_CLI_COMMAND ORCA_CLI_HANDOFF\n"
+    launcher.write_text(first + "\nunset ORCA_CLI_COMMAND ORCA_CLI_HANDOFF ORCA_APP_EXECUTABLE\n"
+                        "unset ORCA_CLI_APP_ROOT ORCA_CLI_ELECTRON_EXECUTABLE ORCA_APP_RESOURCES_PATH\n"
+                        "unset ORCA_DEV_USER_DATA_PATH ORCA_E2E_USER_DATA_DIR ORCA_DEV_CLI_INVOCATION\n"
                         "export ORCA_DISABLE_BUN_AOT_RUNTIME=1\n"
                         'export ORCA_USER_DATA_PATH="' + profile + '"\n' + rest)
     launcher.chmod(0o755)
+    if MAC:
+        copy_item(launcher, launcher.with_name("build-point-cli"))
 
 
 def sign_mac(target, payload, version, peer):
@@ -262,26 +284,46 @@ term.onExit(({ exitCode }) => {
 """
     env = dict(os.environ, ELECTRON_RUN_AS_NODE="1", ORCA_BACKGROUND_LAUNCH="1")
     env.pop("NODE_OPTIONS", None)
-    run(target / EXECUTABLE, "-e", script, target / ASSETS, env=env, timeout=45)
+    run(target / EXECUTABLE, "-e", script, target / ASSETS, env=env, timeout=240 if MAC else 45)
 
 
-def assemble(stage, revision, payload_hash, peer):
+def probe_cli(target, version):
+    cli = target / ASSETS / "bin" / ("build-point-cli" if MAC else "orca-ide")
+    with tempfile.TemporaryDirectory() as directory:
+        env = {"HOME": directory, "PATH": "/usr/bin:/bin", "ORCA_BACKGROUND_LAUNCH": "1",
+               "XDG_CONFIG_HOME": directory, "ORCA_CLI_COMMAND": "/usr/bin/false"}
+        def read(flag):
+            return run(cli, flag, cwd=directory, env=env, timeout=240 if MAC else 45,
+                       capture_output=True, text=True).stdout.strip()
+        require(read("--version") == version, "Wrong desktop CLI version")
+        help_text = read("--help")
+        require("Build Point CLI" in help_text and "build-point-cli" in help_text,
+                "Incorrect desktop CLI commands")
+
+
+def assemble(stage, revision, payload_hash, peer, pairing):
     require((sys.platform, platform.machine()) in {("darwin", "arm64"), ("linux", "x86_64")},
             "Unsupported platform")
     require(not peer or ALIAS.fullmatch(peer), "Invalid SSH alias")
+    require(re.fullmatch(r"[a-f0-9]{64}", pairing), "Bad pairing fingerprint")
     target = stage / BUNDLE
     require(not target.is_symlink() and not target.exists(), "Expected a fresh build directory")
     payload = stage / "release-files"
+    print("Checking the desktop archive and unpacking", revision, flush=True)
     unpack(stage / "build-point.tar.gz", payload, payload_hash)
     metadata = validate_metadata(payload, revision)
     electron, companion = [fetch(stage, *item) for item in SOURCES[sys.platform]]
     stock = runtime(stage, target, electron, companion)
+    print("Preparing the application bundle", flush=True)
     install_resources(stock, payload, target, metadata)
+    (target / ASSETS / "build-point-pairing").write_text(pairing + "\n")
     if MAC:
+        print("Signing and verifying the local Mac application", flush=True)
         sign_mac(target, payload, metadata["version"], peer)
     else:
         copy_item(payload / "linux-icon.png", target / "build-point.png")
     probe(target)
+    probe_cli(target, metadata["version"])
 
 
 if __name__ == "__main__":

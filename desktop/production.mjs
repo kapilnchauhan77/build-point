@@ -1,10 +1,12 @@
 // Additions to the pinned development overlay. Every patch must match exactly once.
 import { readFileSync } from "node:fs";
+import { prepareCliBrand } from "./cli-brand.mjs";
 
 const main = "src/main/";
 const updateHint = "Quit Build Point on both computers and run build-point-update on Linux.";
 
 export function prepareProduction({ edit, write }) {
+  prepareCliBrand({ edit });
   const patch = (path, pairs) => edit(main + path + ".ts", pairs);
   // Run before any imported module can capture a sibling terminal's CLI or profile.
   write(main + "startup/build-point-environment.ts", `import { app } from 'electron'
@@ -59,6 +61,18 @@ process.env.ORCA_AGENT_HOOKS_DISABLED = '1'
       "  (app.isPackaged || (!runWslHolderUninstallPreflight() && !runAgentHooksUninstallPreflight())) &&"],
   ]);
 
+  write(main + "startup/profile-startup/build-point-lock-temp.ts",
+    readFileSync(new URL("./lock-temp.ts", import.meta.url), "utf8"));
+  patch("startup/profile-startup/single-instance-lock", [
+    ["import type { App } from 'electron'",
+      "import type { App } from 'electron'\nimport { withLockTemp } from './build-point-lock-temp'"],
+    ["if (!app.requestSingleInstanceLock({ launchKind }))",
+      "if (!withLockTemp(() => app.requestSingleInstanceLock({ launchKind })))"],
+  ]);
+  patch("startup/linux-display/ensure-virtual-display", [
+    ["orca-ide serve", "build-point-cli serve"],
+  ]);
+
   // These IDs also select macOS cache, notification and managed-preference directories.
   const bundle = "io.github.kapilnchauhan77.buildpoint";
   for (const [file, suffix] of [
@@ -101,10 +115,30 @@ process.env.ORCA_AGENT_HOOKS_DISABLED = '1'
     ["state.isServeMode ? 'unsupported-headless-serve' : 'interactive'", "'unsupported-headless-serve'"],
   ]);
   patch("startup/runtime-startup/main-process-runtime-launch", [
-    ["const devWsPort = !app.isPackaged && !isE2E ? 6772 : undefined",
+    ["const devWsPort = !app.isPackaged && !isE2E ? 16774 : undefined",
       `const isolated = process.env.ORCA_BACKGROUND_LAUNCH === '1' && process.env.BUILD_POINT_ISOLATED_ROOMS === '1'
   const roomPort = (process.platform === 'darwin' ? 6773 : 6772) + (isolated ? 10000 : 0)
   const devWsPort = isE2E || serveOptions ? undefined : roomPort`],
+    // A link's port identifies the paired host. Never use the other machine's
+    // port, even if a previous build persisted it as a fallback.
+    ["...(devWsPort !== undefined ? { wsPort: devWsPort } : {}),",
+      "...(devWsPort !== undefined ? { wsPort: devWsPort, pinnedBindHost: '127.0.0.1',\n" +
+      "      preferPinnedWsPort: true, requirePinnedWsPort: true, keepLocalRpcOnPortConflict: true } : {}),"],
+  ]);
+  // A busy sharing port should disable invitations, not workers or the local CLI.
+  // Explicit serve --port must still refuse to start when unavailable.
+  patch("runtime/rpc/server/runtime-rpc-pairing-types", [
+    ["  requirePinnedWsPort?: boolean", "  requirePinnedWsPort?: boolean\n  keepLocalRpcOnPortConflict?: boolean"],
+  ]);
+  patch("runtime/rpc/server/runtime-rpc-parts", [
+    ["  requirePinnedWsPort = false,", "  requirePinnedWsPort = false,\n  keepLocalRpcOnPortConflict = false,"],
+    ["{ userDataPath, pid, platform, enableWebSocket, keepaliveIntervalMs },",
+      "{ userDataPath, pid, platform, enableWebSocket, keepaliveIntervalMs, keepLocalRpcOnPortConflict },"],
+  ]);
+  patch("runtime/rpc/server/runtime-rpc-lifecycle", [
+    ["  keepaliveIntervalMs: number", "  keepaliveIntervalMs: number\n  keepLocalRpcOnPortConflict?: boolean"],
+    ["if (error instanceof PinnedPortUnavailableError)",
+      "if (error instanceof PinnedPortUnavailableError && !options.keepLocalRpcOnPortConflict)"],
   ]);
   patch("daemon/executable-host/macos/macos-stable-daemon-launch", [
     ["  return null", `  // This distribution does not ship the signed launchd helper. Use the stock fork fallback.
@@ -195,6 +229,14 @@ process.env.ORCA_AGENT_HOOKS_DISABLED = '1'
   // Ignore discarded crash-lane`],
   ]);
 
+  for (const file of ["components/bots/groups/BotGroupShareDialog.tsx", "i18n/locales/en.json"]) {
+    edit("src/renderer/src/" + file, [
+      ["The local address works on this computer or through an SSH tunnel. For other devices, enter your trusted HTTPS proxy origin. Orca won’t open a port.",
+        "Keep the suggested address for a paired Mac or Linux computer. Custom HTTPS links open in a browser."],
+      ["Sharing needs Orca Web on the host and a group of agents on that host only.",
+        "Use a group of local agents. If the sharing port is busy, free it and restart Build Point."],
+    ]);
+  }
   write(main + "menu/share-room.ts", readFileSync(new URL("./share-room.ts", import.meta.url), "utf8"));
   patch("menu/register-app-menu", [
     ["import { BrowserWindow, Menu, app } from 'electron'", `import { BrowserWindow, Menu, app, dialog } from 'electron'
@@ -232,7 +274,7 @@ import { joinSharedRoom } from './share-room'`],
             if (!isBackgroundLaunch()) {
               void dialog.showMessageBox({
                 message: 'Share a bot group or thread',
-                detail: 'Open a group or thread in Bots and click Share beside its title. Create a separate private link for each guest. Guests can copy the full link and choose Rooms → Join Shared Room from Clipboard. Another computer needs a trusted SSH connection.'
+                detail: 'Open a group or thread in Bots and click Share beside its title. Enter a guest name and keep the suggested address. Choose Contributor to let a trusted guest direct your agents, or Viewer for read-only access. Copy the link before closing. On a paired computer, use Rooms → Join Shared Room from Clipboard.'
               })
             }
           }

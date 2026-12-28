@@ -147,7 +147,7 @@ edit(configure, [
     "  void isDev\n  return false"],
 ]);
 edit(main + "startup/runtime-startup/main-process-runtime-launch.ts", [
-  ["!isE2E ? 6769 : undefined", "!isE2E ? 6772 : undefined"],
+  ["!isE2E ? 6769 : undefined", "!isE2E ? 16774 : undefined"],
 ]);
 
 // Preserve local CLI wrappers, never register/unregister global commands.

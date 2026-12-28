@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -67,6 +68,48 @@ class NativeTests(unittest.TestCase):
                 entry.size = len(data)
                 package.addfile(entry, io.BytesIO(data))
         return archive, hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    @patch.object(native, "run")
+    def test_destination_cache_is_verified_and_copied_privately(self, run):
+        content = b"pinned native package"
+        digest = hashlib.sha256(content).hexdigest()
+        for mac, parent in [(True, "Library/Caches/BuildPoint"),
+                            (False, ".cache/build-point-installer")]:
+            with self.subTest(mac=mac), patch.object(native, "MAC", mac), \
+                    patch.object(Path, "home", return_value=self.root):
+                directory = self.root / parent
+                cached = directory / "archives/runtime.zip"
+                cached.parent.mkdir(parents=True)
+                stage = directory / "private"
+                stage.mkdir()
+                args = (stage, "https://example.invalid", cached.name, digest)
+                cached.write_bytes(b"corrupt")
+                with self.assertRaisesRegex(ValueError, "cached input"):
+                    native.fetch(*args)
+                cached.write_bytes(content)
+                target = native.fetch(*args)
+                self.assertEqual(target.read_bytes(), content)
+                target.write_bytes(b"new")
+                self.assertEqual(cached.read_bytes(), content)
+        run.assert_not_called()
+
+    def test_cli_checks_the_actual_bundled_identity(self):
+        for mac, name in [(True, "build-point-cli"), (False, "orca-ide")]:
+            with self.subTest(mac=mac), patch.object(native, "MAC", mac):
+                binary = self.root / native.ASSETS / "bin" / name
+                binary.parent.mkdir(parents=True, exist_ok=True)
+                binary.write_text('#!/bin/sh\ncase "$1" in\n--version) echo 2.3.4;;\n'
+                                  '--help) echo "Build Point CLI build-point-cli";;\nesac\n')
+                binary.chmod(0o700)
+                native.probe_cli(self.root, "2.3.4")
+                with self.assertRaisesRegex(ValueError, "version"):
+                    native.probe_cli(self.root, "2.3.5")
+                binary.write_text('#!/bin/sh\necho 2.3.4\n')
+                with self.assertRaisesRegex(ValueError, "commands"):
+                    native.probe_cli(self.root, "2.3.4")
+                binary.write_text('#!/bin/sh\nexit 1\n')
+                with self.assertRaises(subprocess.CalledProcessError):
+                    native.probe_cli(self.root, "2.3.4")
 
     def test_unpack_checks_digest_and_rejects_linked_archive_before_writing(self):
         archive, expected = self.archive(("app.asar", tarfile.REGTYPE, 0o644))

@@ -187,8 +187,45 @@ function isolatedModule(file, platform, env, mocks, log = console) {
   run(mod, mod.exports, (name) => {
     assert(Object.hasOwn(mocks, name), "Unmocked dependency " + name);
     return mocks[name];
-  }, { platform, env }, log);
+  }, { platform, env, getuid: () => 1000 }, log);
   return mod.exports;
+}
+
+function verifyLockTemp() {
+  const long = "/" + "界".repeat(29);
+  const env = { TMPDIR: long, XDG_RUNTIME_DIR: "/runtime" };
+  const paths = {};
+  const directory = (uid, mode) => ({ uid, mode, isDirectory: () => true });
+  const getLock = (platform) => isolatedModule("startup/profile-startup/build-point-lock-temp.ts",
+    platform, env, {
+      "node:path": require("node:path").posix,
+      "node:fs": { lstatSync(path) {
+        if (!Object.hasOwn(paths, path)) throw new Error("unavailable");
+        return paths[path];
+      } },
+    }).withLockTemp;
+  const lock = getLock("linux");
+  const current = () => env.TMPDIR;
+  assert.equal(getLock("darwin")(current), long);
+  assert.throws(() => lock(current), /shorter TMPDIR/);
+  paths["/runtime"] = directory(1000, 0o700);
+  assert.equal(lock(current), "/runtime");
+  assert.equal(current(), long);
+  assert.throws(() => lock(() => { throw new Error("lock failed"); }), /lock failed/);
+  assert.equal(current(), long);
+  paths["/runtime"] = { isDirectory: () => false }; // A symlink
+  paths["/run/user/1000"] = directory(1234, 0o700);
+  paths["/tmp"] = directory(0, 0o777);
+  assert.throws(() => lock(current), /shorter TMPDIR/);
+  paths["/tmp"] = directory(0, 0o1777);
+  assert.equal(lock(current), "/tmp");
+  paths["/run/user/1000"] = directory(1000, 0o700);
+  assert.equal(lock(current), "/run/user/1000");
+  assert.equal(lock(() => false), false);
+  env.TMPDIR = "/ordinary";
+  assert.equal(lock(current), "/ordinary");
+  delete env.TMPDIR;
+  assert.equal(lock(current), undefined);
 }
 
 function verifyProfile(platform, xdg, expected) {
@@ -278,7 +315,10 @@ async function verifyRooms(platform, isolated) {
     isDestroyed() { return Boolean(this.destroyed); }
     destroy() { this.destroyed = true; this.emit("closed"); }
   }
+  let localOrigin = null;
+  const runtimeRpc = { roomWebOrigin: () => localOrigin };
   const { joinSharedRoom } = isolatedModule("menu/share-room.ts", platform, env, {
+    "../startup/main-process-state": { mainProcessState: { core: { runtimeRpc } } },
     electron: { app: lifecycle, BrowserWindow, session, clipboard: { readText: async () => clipboard } },
     "node:child_process": { spawn },
     "node:crypto": require("node:crypto"),
@@ -297,6 +337,12 @@ async function verifyRooms(platform, isolated) {
   assert.equal(children.length, 0);
   assert.equal(rooms.length, 0);
   clipboard = link(localPort);
+  await joinSharedRoom();
+  assert.equal(rooms.length, 0, "A different process occupies the port");
+  localOrigin = new URL(link(remotePort)).origin;
+  await joinSharedRoom();
+  assert.equal(rooms.length, 0, "A stale fallback must not receive the invitation");
+  localOrigin = new URL(clipboard).origin;
   await joinSharedRoom();
   assert.equal(children.length, 0);
   assert.equal(rooms[0].url, clipboard);
@@ -348,11 +394,19 @@ async function verifyRooms(platform, isolated) {
   assert(!rooms[0].isDestroyed());
   rooms[0].destroy();
   lifecycle.emit("before-quit");
+  clipboard = link(localPort);
+  await joinSharedRoom();
+  assert.equal(rooms.length, 5, "Join must still work after a canceled quit");
+  rooms[4].destroy();
+  lifecycle.emit("will-quit");
+  await joinSharedRoom();
+  assert.equal(rooms.length, 5);
   assert(!JSON.stringify(logs).includes("A".repeat(43)));
 }
 
 if (app.buildPointProduction) {
   assert.equal(app.version, require(join(project, "package.json")).version);
+  verifyLockTemp();
   verifyProfile("linux", "/xdg", "/xdg");
   verifyProfile("linux", "relative", "/disposable/.config");
   verifyProfile("darwin", "/xdg", "/disposable/Library/Application Support");

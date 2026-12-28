@@ -1,6 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, session } from 'electron'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { mainProcessState } from '../startup/main-process-state'
 import { isBackgroundLaunch } from '../window/activation/foreground-activation-policy'
 
 const isolated = process.env.ORCA_BACKGROUND_LAUNCH === '1' && process.env.BUILD_POINT_ISOLATED_ROOMS === '1'
@@ -38,7 +39,8 @@ function disconnect(tunnel: Tunnel) {
   for (const win of tunnel.windows) if (!win.isDestroyed()) win.destroy()
 }
 
-app.once('before-quit', () => {
+// A user can still cancel before-quit and keep working.
+app.once('will-quit', () => {
   quitting = true
   if (active) disconnect(active)
 })
@@ -100,6 +102,10 @@ export async function joinSharedRoom(): Promise<void> {
     return
   }
   const remote = match[1] === peerPort
+  if (!remote && mainProcessState.core.runtimeRpc?.roomWebOrigin() !== new URL(invitation).origin) {
+    report('This room is unavailable', 'Check that Build Point is sharing on port ' + localPort + ' here. If another app uses this port, close it and restart Build Point.')
+    return
+  }
   const host = process.env.BUILD_POINT_SSH_HOST ?? ''
   if (remote && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(host) || process.platform === 'win32')) {
     report('Configure a trusted SSH connection', 'Start Build Point with BUILD_POINT_SSH_HOST set to an existing SSH host alias for the other computer.')

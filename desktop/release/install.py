@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import platform
@@ -13,13 +14,15 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+# The installed updater uses Python isolated mode. Import only its sibling release modules.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from activate import fingerprints
 from native import (ALIAS, BUNDLE, REPOSITORY, REVISION, SOURCES, assemble, digest, require, run)
 
+HERE = Path(__file__).resolve().parent
 ORIGIN = "https://github.com/" + REPOSITORY + ".git"
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "UpdateHostKeys=no",
@@ -51,7 +54,7 @@ class Host:
         return run("ssh", "-T", *SSH_OPTIONS, self.alias, command, **kwargs)
 
     def send(self, files):
-        run("scp", "-q", *SSH_OPTIONS, *files, self.alias + ":" + self.remote + "/", timeout=2400)
+        run("scp", "-q", *SSH_OPTIONS, *files, self.alias + ":" + self.remote + "/", timeout=5400)
 
     def prepare(self):
         if self.alias:
@@ -62,7 +65,7 @@ class Host:
                 shutil.copyfile(HERE / name, self.stage / name)
 
     def invoke(self, *args, capture=False, timeout=900, module="activate.py"):
-        cmd = [BUILDER, "-B", module, *args]
+        cmd = [BUILDER, "-I", "-B", module, *args]
         options = dict(timeout=timeout, text=True, stdout=subprocess.PIPE if capture else None)
         if self.alias:
             result = self.ssh("cd " + self.remote + " && " + shlex.join(cmd), **options)
@@ -144,7 +147,12 @@ def configure_linux(stage, project, args, compiler):
     (app / "checksums.json").write_text(json.dumps(fingerprints(app), sort_keys=True))
 
 
-def stage_apps(stage, project, hosts, args, revision):
+def pairing_id(mac, linux_peer):
+    # Alias changes are real upgrades even if both executables come from the same commit.
+    return hashlib.sha256(json.dumps([mac, linux_peer]).encode("ascii")).hexdigest()
+
+
+def stage_apps(stage, project, hosts, args, revision, pairing):
     compilers = build(stage, project, args, revision)
     payload = stage / "build-point.tar.gz"
     payload_hash = digest(payload)
@@ -164,14 +172,18 @@ def stage_apps(stage, project, hosts, args, revision):
                         shutil.copyfile(cached, stage / name)
         if host.alias:
             host.send(files)
-            host.invoke(revision, payload_hash, args.linux_peer, module="native.py", timeout=6500)
+            host.invoke(revision, payload_hash, args.linux_peer, pairing, module="native.py", timeout=12000)
         else:
-            assemble(stage, revision, payload_hash, args.mac)
+            assemble(stage, revision, payload_hash, args.mac, pairing)
             configure_linux(stage, project, args, compilers)
 
 
-def switch(hosts, states, revision, *, rollback=False):
-    changed = [h for h in hosts if states[h]["current"] != revision]
+def matches(status, revision, pairing):
+    return status["current"] == revision and status.get("pairing") == pairing
+
+
+def switch(hosts, states, revision, *, pairing=None, rollback=False):
+    changed = [h for h in hosts if not matches(states[h], revision, pairing)]
     def command(host, action):
         host.invoke(action, json.dumps(states[host]), revision, "rollback" if rollback else "upgrade")
     for host in changed:
@@ -182,7 +194,7 @@ def switch(hosts, states, revision, *, rollback=False):
             attempted.append(host)
             command(host, "activate")
         for host in hosts:
-            require(host.status()["current"] == revision, host.label + " did not switch releases")
+            require(matches(host.status(), revision, pairing), host.label + " did not switch releases")
             host.invoke("verify", revision)
     except BaseException:
         for host in reversed(attempted):
@@ -197,6 +209,7 @@ def switch(hosts, states, revision, *, rollback=False):
 
 def deploy(stage, hosts, args):
     states = {h: h.status() for h in hosts}
+    pairing = pairing_id(args.mac, args.linux_peer)
     for host, status in states.items():
         print(host.label, status["current"] or "not installed",
               "· previous", status["previous"] or "none", flush=True)
@@ -204,33 +217,45 @@ def deploy(stage, hosts, args):
         for host, status in states.items():
             require(status["current"], "Missing installation on " + host.label)
             host.invoke("verify", status["current"])
-        require(len({s["current"] for s in states.values()}) == 1, "Installed versions differ")
+        require(len({(s["current"], s.get("pairing")) for s in states.values()}) == 1,
+                "Installed versions or pairings differ")
         print("Build Point installations match and passed verification.")
         return
     if args.rollback:
-        releases = {s["previous"] for s in states.values()}
-        require(len(releases) == 1 and None not in releases, "No shared previous release to restore")
-        revision = releases.pop()
+        releases = {(s["previous"], s.get("previousPairing")) for s in states.values()}
+        require(len(releases) == 1 and all(s["previous"] for s in states.values()),
+                "No shared previous release to restore")
+        revision, pairing = releases.pop()
     else:
-        revision = remote_tip() if args.latest or args.check else output("git", "-C", HERE, "rev-parse", "HEAD")
+        revision = remote_tip() if args.check else output("git", "-C", HERE, "rev-parse", "HEAD")
         require(REVISION.fullmatch(revision), "Invalid target revision")
         print("Target", revision, flush=True)
         if args.check:
-            print("Up to date." if all(s["current"] == revision for s in states.values())
+            print("Up to date." if all(matches(s, revision, pairing) for s in states.values())
                   else "An update is available. Quit Build Point before installing.")
             return
-    if any(s["current"] != revision for s in states.values()):
+    if any(not matches(s, revision, pairing) for s in states.values()):
         for host in hosts:
             host.invoke("idle")
         if not args.rollback:
-            source = project_source(stage, revision, args.latest)
-            stage_apps(stage, source, hosts, args, revision)
-    switch(hosts, states, revision, rollback=args.rollback)
+            source = project_source(stage, revision, False)
+            stage_apps(stage, source, hosts, args, revision, pairing)
+    switch(hosts, states, revision, pairing=pairing, rollback=args.rollback)
     print("Build Point is ready on", " and ".join(h.label for h in hosts), "at", revision)
 
 
+def run_latest(cache, argv):
+    # Use this release's builder, native pins and activation checks together, even after a pin change.
+    with tempfile.TemporaryDirectory(prefix="source-", dir=cache) as directory:
+        source = project_source(Path(directory), remote_tip(), True)
+        installer = source / "desktop/release/install.py"
+        require(installer.is_file() and not installer.is_symlink(), "Missing update installer")
+        run(BUILDER, "-I", "-B", installer, *(arg for arg in argv if arg != "--latest"),
+            timeout=21600)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--mac", default="", help="Trusted SSH alias of the Apple Silicon Mac")
     parser.add_argument("--linux-peer", default="", help="Trusted SSH alias of this Linux PC on the Mac")
     parser.add_argument("--source", type=Path, help="Optional local Git checkout containing the pinned desktop")
@@ -250,6 +275,9 @@ def main():
     cache = Path.home() / ".cache/build-point-installer"
     require(not cache.is_symlink(), "Unexpected cache link")
     cache.mkdir(parents=True, exist_ok=True)
+    if args.latest and not (args.check or args.rollback or args.verify):
+        run_latest(cache, sys.argv[1:])
+        return
     fd = os.open(cache / "install.lock", os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     stage = cache / ("release-" + secrets.token_hex(12))

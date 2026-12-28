@@ -1,5 +1,6 @@
 """Prove upgrade, rollback, interrupted updates and launcher ownership using private fixtures."""
 import json
+import subprocess
 from pathlib import Path
 import shutil
 import sys
@@ -70,6 +71,51 @@ class Activation(unittest.TestCase):
         self.app.undo()
         self.assertEqual(self.app.status(), before)
         self.assertEqual(self.profile.read_bytes(), b"synthetic durable room")
+
+    def test_pairing_same_commit_replaces_old_launcher_and_can_be_undone(self):
+        self.update("a")
+        single = install.pairing_id("", "")
+        paired = install.pairing_id("example-mac", "example-linux")
+        self.assertNotEqual(single, paired)
+        for folder, value in [(self.app.current, single), (self.app.incoming, paired)]:
+            if folder == self.app.incoming:
+                synthetic_release(folder, "a" * 40)
+            (folder / native.ASSETS / "build-point-pairing").write_text(value + "\n")
+            (folder / "launch").write_text(value)
+            (folder / "checksums.json").write_text(json.dumps(activate.fingerprints(folder)))
+        before = self.app.status()
+        self.assertFalse(install.matches(before, "a" * 40, paired))
+        self.app.activate(before, "a" * 40, False)
+        self.assertTrue(install.matches(self.app.status(), "a" * 40, paired))
+        self.assertEqual((self.app.current / "launch").read_text(), paired)
+        self.app.undo()
+        self.assertEqual(self.app.status(), before)
+        self.assertEqual((self.app.current / "launch").read_text(), single)
+
+    def test_latest_runs_the_pinned_target_installer_with_its_own_native_code(self):
+        # Host a disposable release locally, so no Internet access or real updater is needed.
+        repo = self.home / "repo"
+        files = repo / "desktop/release"
+        files.mkdir(parents=True)
+        (files / "native.py").write_text('PIN = "release-99"\n')
+        result = self.home / "built"
+        (files / "install.py").write_text(
+            'import pathlib, sys\n'
+            'sys.path.insert(0, str(pathlib.Path(__file__).parent))\n'
+            'import native\n'
+            'pathlib.Path(sys.argv[1]).write_text(native.PIN)\n'
+        )
+        env = {"HOME": str(self.home), "GIT_CONFIG_NOSYSTEM": "1"}
+        with patch.dict("os.environ", env), patch.object(install, "ORIGIN", repo.as_uri()):
+            def git(*args):
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            git("init", "-q", "-b", "main")
+            git("add", "desktop")
+            git("-c", "user.name=Example", "-c", "user.email=example@example.invalid",
+                "commit", "-m", "fixture")
+            install.run_latest(self.home, ["--latest", str(result)])
+        self.assertEqual(result.read_text(), "release-99")
+        self.assertFalse(list(self.home.glob("source-*")))
 
     def test_failed_first_install_does_not_leave_launchers(self):
         synthetic_release(self.app.incoming, "a" * 40)

@@ -7,13 +7,13 @@ The installer builds on x86-64 Linux. It can also install the same desktop paylo
 ## Try a shared session
 
 1. Open Build Point on Linux and use a disposable project. In **Bots**, create two local bots with an available provider and put them in a group chat.
-2. Click **Share** beside the group or thread title. You can also use **Rooms → Share Active Room**. Accept the suggested local address. Choose **Viewer** for read-only access or **Contributor** to send work to the host’s agents. Create one link per person.
+2. Click **Share** beside the group or thread title, or use **Rooms → Share Active Room**. Enter a unique guest name and keep the suggested address. Choose **Viewer** for read-only access or **Contributor** to send work to the host’s agents. Click **Create link** and copy it before you close the dialog. The link is only shown once. Create a separate link per person.
 3. Send the complete link privately to that person. On the Mac, copy it, then choose **Rooms → Join Shared Room from Clipboard** or press **⌘⇧⌥J**. For a same-computer test, use the same menu or open the link in a browser on the host.
-4. Send a note, address both agents and check that the conversation agrees on both screens. Quit and reopen the host, then send another request. Check whether the previous context is available. End the test in **Share** by revoking the link.
+4. With a contributor link, send a note, address both agents and check that the conversation agrees on both screens. Quit and reopen the host, then send another request. Check whether the previous context is available. End the test in **Share** by revoking the link.
 
 **Treat an invitation as a credential.** A contributor can ask the host’s agents to use the host’s tools, files and accounts. A separate profile does not restrict an agent’s filesystem permissions. Use trusted participants. Revoking a link cannot retract copies a participant already made. Do not put links or room data in issues, logs or screenshots.
 
-The guest app uses an in-memory browser session per window with the Electron sandbox enabled, no preload bridge, and a restricted origin. The SSH peer is chosen at installation. An invitation cannot select a host. Keep the host application running for live collaboration. Previously stored conversations and provider sessions can resume after restart, subject to the provider’s support. An interrupted tool call can require review before it is safe to resume.
+The guest app uses an in-memory browser session per window with the Electron sandbox enabled, no preload bridge, and a restricted origin. The SSH peer is chosen at installation. An invitation cannot select a host. Keep the host application running for live collaboration. Previously stored conversations and provider sessions can resume after restart, subject to the provider’s support. If a task stops mid-turn, review the last tool actions on the host before using **Unfinished work → Resume [name]’s queue** or **Continue with [name]**. These controls appear on the host for eligible interrupted work.
 
 ## Build and install
 
@@ -37,7 +37,7 @@ python3 -IB desktop/release/install.py --mac studio-mac --linux-peer studio-linu
 
 The installer builds the current committed revision. It fetches a [pinned desktop base](https://github.com/kapilnchauhan77/orca/tree/374d6ec20f99d31fa998c1b15df45f8460bf9ad4), applies the production changes in a fresh directory, checks both decoders against unmodified sources, typechecks the desktop and verifies the packaged application. Use `--source /path/to/checkout` to supply an existing clone containing that commit. Uncommitted changes in the desktop base are ignored.
 
-Native assets come from [Electron 45.8.2](https://github.com/electron/electron/releases/tag/v45.8.2) and [Orca 1.4.324](https://github.com/stablyai/orca/releases/tag/v1.4.324). The installer verifies archive digests, the Mac donor’s signing identity, native package versions, and a real terminal round trip. It copies only the required native components and supporting resources. No existing app or login is required. The [platform pins](../desktop/release/native.py) and [dependency installer](../desktop/release/dependencies.sh) identify the expected archives. Optional `--archives DIRECTORY` accepts predownloaded files under those names. Their digests are still checked.
+Native assets come from [Electron 45.8.2](https://github.com/electron/electron/releases/tag/v45.8.2) and [Orca 1.4.324](https://github.com/stablyai/orca/releases/tag/v1.4.324). The installer verifies archive digests, the Mac donor’s signing identity, native package versions, and a real terminal round trip. It copies only the required native components and supporting resources. No existing app or login is required. The [platform pins](../desktop/release/native.py) and [dependency installer](../desktop/release/dependencies.sh) identify the expected archives. Optional `--archives DIRECTORY` accepts predownloaded files under those names. Their digests are still checked. On a slow SSH connection, put Mac archives directly in `~/Library/Caches/BuildPoint/archives/` on the Mac and omit those files from the Linux source directory. Linux can also use `~/.cache/build-point-installer/archives/` for its native inputs. Remove cached files at any time to reclaim space.
 
 ## Updates and recovery
 
@@ -49,17 +49,18 @@ build-point-update
 build-point-update --verify
 ```
 
-Quit Build Point on both machines before installing. The installer refuses to replace an open desktop or an unrelated launcher. It checks both staged applications, switches each app locally and repeats native checks. The updater never imports another app’s profile or installs over the stock `orca` command. There is no unattended self-update.
+Quit Build Point on both machines before installing. The installer refuses to replace an open desktop or an unrelated launcher. It checks both staged applications, switches each app locally and repeats native checks. The updater never imports another app’s profile or installs over the stock `orca` command. There is no unattended self-update. To change the paired machines, rerun the installer with both SSH aliases. It checks pairing settings even if the two computers already have the same revision.
 
 After a successful upgrade, use `build-point-update --rollback` to swap back to the matching previous release on both machines. The first install has no previous release. Rollback affects application files only. Keep a separate backup of valuable profiles before upgrading, especially across database migrations. If a connection is lost, the installer attempts to restore both copies. If the host stays unreachable, retain the recovery directories it prints, reconnect, and compare versions with `--check` before retrying. There is no distributed atomic transaction across two computers.
 
 | Item | Linux | macOS |
 | --- | --- | --- |
 | Application | `~/.local/opt/build-point/current` | `~/Applications/Build Point.app` |
+| Command line | `~/.local/bin/build-point-cli` | `"$HOME/Applications/Build Point.app/Contents/Resources/bin/build-point-cli"` |
 | Default data | `~/.config/Build Point` or `$XDG_CONFIG_HOME/Build Point` | `~/Library/Application Support/Build Point` |
 | Previous application | `~/.local/opt/build-point/previous` | `~/Library/Application Support/Build Point Installer/Previous.noindex/Build Point.app` |
-| Default loopback port | 6772 | 6773 |
+| Dedicated loopback port | 6772 | 6773 |
 
-The packaged app uses the Blood room decoder by default with TypeScript fallback. Reuse is off. To diagnose a decoding issue, quit the app and launch once on Linux with `BUILD_POINT_BLOOD=0 build-point`. If the host cannot bind its default port, close any other Build Point instance using it. For a rejected SSH forward, host the session on the other computer if its policy allows that direction. Never expose the room directly to a public interface to fix a tunnel problem.
+The packaged app uses the Blood room decoder by default with TypeScript fallback. Reuse is off. To diagnose a decoding issue, quit the app and launch once on Linux with `BUILD_POINT_BLOOD=0 build-point`. The desktop binds its room service to loopback. If another app uses the dedicated port, local work can continue but sharing is unavailable. Free the port and restart Build Point. For a rejected SSH forward, host the session on the other computer if its policy allows that direction. Never expose the room directly to a public interface to fix a tunnel problem.
 
 To remove Build Point, quit both copies and move the application and previous-application directories above to the trash. On Linux also remove the managed files `~/.local/bin/build-point`, `~/.local/bin/build-point-cli`, `~/.local/bin/build-point-update` and `~/.local/share/applications/build-point.desktop`. Keep the data directories for a later reinstall.

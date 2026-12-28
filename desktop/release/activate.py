@@ -13,6 +13,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from native import (APP_ID, ASSETS, BUNDLE, EXECUTABLE, MAC, PRODUCT, REPOSITORY, REVISION,
                     digest, probe, require, run, validate_metadata)
 
@@ -44,6 +45,16 @@ def revision(folder):
     require(out["commit"] == meta["source"] and out["version"] == meta["version"],
             "Different desktop and CLI builds")
     return meta["revision"]
+
+
+def pairing(folder):
+    marker = folder / ASSETS / "build-point-pairing"
+    require(not marker.is_symlink(), "Unexpected pairing link")
+    if not marker.exists():
+        return None
+    value = marker.read_text().strip()
+    require(re.fullmatch(r"[0-9a-f]{64}", value), "Damaged pairing record")
+    return value
 
 
 def fingerprints(folder):
@@ -153,7 +164,12 @@ class Installation:
                 "Refusing to update a linked app directory")
 
     def status(self):
-        return {"current": revision(self.current), "previous": revision(self.previous)}
+        state = {"current": revision(self.current), "previous": revision(self.previous)}
+        for name, folder in (("pairing", self.current), ("previousPairing", self.previous)):
+            value = pairing(folder)
+            if value:
+                state[name] = value
+        return state
 
     def ensure_idle(self):
         require(not running(self.current), "Quit Build Point on this computer first. Your work is still open.")
@@ -168,7 +184,8 @@ class Installation:
         else:
             require(revision(self.incoming) == expected, "Incorrect staged application")
             validate_metadata(self.incoming / ASSETS, expected)
-            require(before["current"] != expected, "Release already installed")
+            require(before["current"] != expected or before.get("pairing") != pairing(self.incoming),
+                    "Release already installed with this pairing")
         verify(self.previous if rollback else self.incoming, expected)
 
     def activate(self, before, expected, rollback):
@@ -178,8 +195,9 @@ class Installation:
         require(not self.journal.exists(), "This transaction already started")
         # Keep enough state to undo activation even after a lost SSH response.
         absent = [str(p) for p in self.entries if not p.exists()]
+        target = self.previous if rollback else self.incoming
         self.journal.write_text(json.dumps(dict(before=before, expected=expected,
-                                                rollback=rollback, absent=absent)))
+                                                pairing=pairing(target), rollback=rollback, absent=absent)))
         self.ensure_idle()
         try:
             if rollback:
@@ -204,7 +222,8 @@ class Installation:
             return
         record = json.loads(self.journal.read_text())
         old = record["before"]
-        if revision(self.current) == record["expected"]:
+        if (revision(self.current) == record["expected"]
+                and pairing(self.current) == record["pairing"]):
             self.ensure_idle()
             if record["rollback"]:
                 exchange(self.current, self.previous)
@@ -213,7 +232,8 @@ class Installation:
             else:
                 if not self.incoming.exists():
                     self.previous.rename(self.incoming)
-                require(revision(self.incoming) == old["current"], "Missing original release")
+                require(revision(self.incoming) == old["current"] and
+                        pairing(self.incoming) == old.get("pairing"), "Missing original release")
                 exchange(self.current, self.incoming)
                 if (self.stage / "retired").exists():
                     (self.stage / "retired").rename(self.previous)
