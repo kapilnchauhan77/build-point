@@ -23,7 +23,9 @@ function helpers(stage) {
     shared + "agent-session/journal/agent-session-journal-producer",
     shared + "agent-session/requests/agent-session-queued-submission",
     shared + "agent-session/view/messages/antigravity-invented-user-turn",
+    shared + "agent-session/view/structured-agent-session-item-blocks",
     shared + "execution-host/execution-host",
+    "./guest-text",
     "../../../../bots/groups/bot-group-store-path-mask",
     "../../../orchestration/mailbox/structured-pointer/structured-pointer-operation-id",
     "../../../orchestration/turn-delivery/send-agent-turn",
@@ -31,6 +33,7 @@ function helpers(stage) {
   const code = esbuild.buildSync({
     nodePaths: [join(deps, "node_modules")],
     absWorkingDir: stage,
+    alias: { "#shared": join(stage, "src/shared") },
     stdin: {
       resolveDir: join(stage, "src/main", location),
       loader: "ts",
@@ -159,6 +162,51 @@ export async function verifyNativeThread(isolatedModule, stage) {
     ],
     working: true, limited: false,
   });
+  const live = { kind: "turn", turnItemId: "orca:running" };
+  const imported = { kind: "thread" };
+  const historical = (itemId, turnScope) => row(13, "assistant", "Private", { itemId, turnScope });
+  pages.push({
+    direction: "tail",
+    items: [
+      historical("claude:original:old", imported),
+      historical("legacy:pi:history:1", imported),
+      historical("legacy:omp:history:2", undefined),
+      historical("legacy:codex:history:3", imported),
+      { ...historical("claude:original:mixed", imported),
+        body: { kind: "message", role: "assistant", blocks: [
+          { type: "text", text: "Private" }, { type: "text", text: "Flattened reply" },
+        ] } },
+      row(14, "user", "[Image: source: /local/Private File.png]"),
+      { ...row(15, "user", "Prompt"), body: { kind: "message", role: "user", blocks: [
+        { type: "text", text: "[Image: source: /local/Private File.png]" },
+        { type: "text", text: "Prompt" },
+        { type: "text", text: " [Image: source: /local/Second.png] " },
+      ] } },
+      row(16, "assistant", "Claude reply", { itemId: "claude:original:new", turnScope: live }),
+      row(17, "assistant", "Pi reply", { itemId: "legacy:pi:history:4", turnScope: live }),
+    ],
+  });
+  const history = await thread.read();
+  assert.equal(history.limited, true);
+  assert.deepEqual(history.entries.map(e => e.text), ["Prompt", "Claude reply", "Pi reply"]);
+  const automation = "<heartbeat><automation_id>test</automation_id><decision>DONT_NOTIFY</decision>";
+  pages.push({
+    direction: "tail",
+    items: [
+      row(18, "assistant", automation + "<message>Private</message></heartbeat>", {
+        itemId: "codex:thread:turn:1", turnScope: live,
+      }),
+      row(19, "user", "<orca_context>Private</orca_context>\n\nVisible question", {
+        itemId: "legacy:antigravity:session:step%3A42",
+      }),
+      row(20, "assistant", "Normal reply", { itemId: "codex:thread:turn:2" }),
+      row(21, "user", "<cross-session-message>Private</cross-session-message>"),
+      row(22, "assistant", "<USER_REQUEST>Private", {
+        itemId: "legacy:antigravity:session:item%3Am%3Amsg-1%3As10",
+      }),
+    ],
+  });
+  assert.deepEqual((await thread.read()).entries.map(e => e.text), ["Visible question", "Normal reply"]);
   pages.push({ direction: "tail", items: Array.from({ length: 200 }, (_, i) => row(i, "user", String(i))) });
   const bounded = await thread.read();
   assert(bounded.limited && bounded.entries.length >= 100 && bounded.entries.length < 200);

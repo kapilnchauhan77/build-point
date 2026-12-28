@@ -19,6 +19,16 @@ function helpers(stage) {
     "main/agent-hooks/identity/pane-agent-identities",
     "main/agent-hooks/identity/sleeping-agent-records",
     "main/bots/groups/bot-group-store-path-mask",
+    "main/runtime/rpc/server/build-point/guest-decoder",
+    "main/native-chat/transcript-decoding/transcript-line-decoders-claude",
+    "main/native-chat/transcript-decoding/transcript-line-decoders-omp",
+    "main/native-chat/transcript-decoding/transcript-line-decoders-copilot",
+    "main/native-chat/transcript-decoding/transcript-line-decoders-grok",
+    "main/ai-vault/parsing/session-json-object",
+    "main/ai-vault/parsing/session-record-fields",
+    "shared/text/trimmed-string",
+    "shared/native-chat/native-chat-types",
+    "main/runtime/rpc/server/build-point/guest-text",
     "main/native-chat/transcript-decoding/transcript-line-decoders-codex",
     "main/native-chat/transcript-streaming/transcript-zstd-decompression",
     "main/runtime/orchestration/workers/transcripts/worker-transcript-local-checkpoint",
@@ -60,8 +70,102 @@ function helpers(stage) {
   return mod.exports;
 }
 
+function verifyGuestDecoders(isolatedModule, real) {
+  const { decodeMuseTranscriptLine } = isolatedModule(
+    "native-chat/transcript-decoding/transcript-line-decoders-muse.ts", process.platform, {}, {
+      "#shared/native-chat/native-chat-types": real,
+      "../../ai-vault/scanners/muse/session-scanner-muse-parser": { museOrderingMs: () => null },
+      "../../ai-vault/parsing/session-json-object": real,
+      "../../ai-vault/parsing/session-record-fields": real,
+      "#shared/text/trimmed-string": real,
+    },
+  );
+  const plain = { type: "text", text: "I am thinking of an answer." };
+  const thinking = { type: "thinking", thinking: "Private" };
+  const mixed = [thinking, { type: "redacted_thinking", data: "Private" }, plain];
+  const tool = { type: "tool_use", id: "tool", name: "Read", input: { path: "Private" } };
+  const reply = (content) => ({ type: "assistant", message: { role: "assistant", content } });
+  function check(owner, record, expected = []) {
+    const line = typeof record === "string" ? record : JSON.stringify(record);
+    const guest = real.forThreadGuest(owner);
+    assert.notEqual(guest, owner);
+    assert.equal(guest, real.forThreadGuest(owner));
+    const decode = () => owner(line, "owner");
+    const before = decode();
+    const items = [guest(line, "guest")].flat().filter(Boolean);
+    const text = items.filter((m) => m.role === "assistant" || m.role === "user")
+      .flatMap((m) => m.blocks.filter((b) => b.type === "text").map((b) => b.text));
+    assert.deepEqual(text, expected, owner.name);
+    assert.deepEqual(decode(), before);
+  }
+  const claude = real.decodeClaudeTranscriptLine;
+  const raw = JSON.stringify(reply(mixed));
+  assert.match(JSON.stringify(claude(raw, "owner")), /Private/);
+  check(claude, raw.replace("thinking", "think\\u0069ng"), [plain.text]);
+  check(claude, reply([thinking, tool]));
+  check(claude, reply([thinking]));
+  check(claude, raw.slice(0, -1));
+  for (const flags of [{ isSidechain: true }, { parent_tool_use_id: "child" },
+    { isSynthetic: true }, { isMeta: true }, { visibility: "private" }]) {
+    check(claude, { ...reply("Private"), ...flags });
+  }
+  const prompt = { type: "queued_command", commandMode: "prompt", prompt: [plain, thinking] };
+  check(claude, { type: "attachment", attachment: prompt }, [plain.text]);
+  check(claude, { type: "attachment", attachment: { ...prompt, hidden: true } });
+  const shell = "<bash-input>Private</bash-input>";
+  check(claude, { type: "user", message: { content: shell } });
+  check(claude, { type: "user", message: { content: [{ type: "text", text: shell }, plain] } }, [plain.text]);
+  check(real.decodeOmpTranscriptLine, { ...reply(mixed), type: "message" }, [plain.text]);
+  check(real.decodeOmpTranscriptLine, { ...reply([thinking]), type: "message" });
+  check(real.decodeGrokTranscriptLine, { type: "assistant", content: mixed }, [plain.text]);
+  check(real.decodeGrokTranscriptLine, { role: "assistant", message: { content: mixed } }, [plain.text]);
+  const item = { type: "message", role: "assistant", content: mixed };
+  check(real.decodeCodexTranscriptLine, { type: "response_item", payload: item }, [plain.text]);
+  check(real.decodeCodexTranscriptLine, item, [plain.text]);
+  check(real.decodeCodexTranscriptLine, {
+    type: "event_msg", payload: { type: "item_completed", item: { ...item, type: "AgentMessage" } },
+  }, [plain.text]);
+  check(real.decodeCopilotTranscriptLine, {
+    type: "assistant.message", data: { content: plain.text, reasoningText: "Private" },
+  }, [plain.text]);
+  const intent = {
+    payload_type: "runtime.user_intent.accepted",
+    payload: { refill_blocks: [{ kind: "thinking", text: "Private" }, { text: "Prompt" }] },
+  };
+  const replyEvent = { kind: "assistant_message_committed", text: plain.text };
+  check(decodeMuseTranscriptLine, intent, ["Prompt"]);
+  check(decodeMuseTranscriptLine, {
+    children: [
+      { record_json: JSON.stringify(intent) }, { record_json: "incomplete" },
+      { record_json: JSON.stringify({ payload: { kind: "run", event: replyEvent } }) },
+    ],
+  }, ["Prompt", plain.text]);
+
+  const header = { type: "session", id: "chosen" };
+  const start = { ...reply([plain]), type: "message", id: "a", parentId: null };
+  const hidden = { ...start, id: "b", parentId: "a", hidden: true };
+  const end = { ...start, id: "c", parentId: "b" };
+  function scan(lines, limit = 50) {
+    const scan = real.linearOmpScan(header.id, limit);
+    const decode = scan.project(real.decodeOmpTranscriptLine);
+    const rows = lines.toReversed().map((line) => decode(JSON.stringify(line), "row")).filter(Boolean);
+    return { count: rows.length, complete: scan.complete(), limited: scan.limited() };
+  }
+  assert.deepEqual(scan([header, start, hidden, end]), { count: 2, complete: true, limited: false });
+  assert.deepEqual(scan([header, start, hidden, end], 1), { count: 1, complete: true, limited: true });
+  assert.equal(scan([start, hidden, end]).complete, false);
+  for (const lines of [
+    [header, start, end],
+    [header, start, hidden, { ...end, parentId: "a" }],
+    [header, start, hidden, { ...end, id: "a" }],
+    [header, start, { ...hidden, parentId: undefined }],
+    [{ ...header, id: "neighbor" }, start],
+  ]) assert.throws(() => scan(lines), /single OMP/);
+}
+
 export async function verifyTerminalThread(isolatedModule, stage = resolve(process.argv[2])) {
   const real = helpers(stage);
+  verifyGuestDecoders(isolatedModule, real);
   const cache = join(
     homedir(),
     process.platform === "darwin" ? "Library/Caches/BuildPoint" : ".cache/build-point",
@@ -106,11 +210,20 @@ export async function verifyTerminalThread(isolatedModule, stage = resolve(proce
       [
         header,
         text("user", "Question"),
+        text("user", "[Image: source: /local/Private File.png]"),
+        text("user", "<environment_context>Private</environment_context>"),
+        text("user", "<terminal name=\"test\">Private</terminal>"),
+        text("user", "<user_shell_command>Private</user_shell_command>"),
+        text("user", "# AGENTS.md instructions for /private"),
+        text("user", "# Chrome tabs:\nPrivate\n## My request:\nActual request"),
         text("system", "System details"),
         line({ type: "reasoning", text: "Reasoning" }),
         line({ type: "function_call", name: "command", arguments: "command" }),
         line({ type: "function_call_output", output: "Tool output" }),
-        text("assistant", "Answer /test/agent-session-attachments/" + provider + "/image.jpg"),
+        text("assistant", [
+          { type: "thinking", thinking: "Private" },
+          { type: "text", text: "Answer /test/agent-session-attachments/" + provider + "/image.jpg" },
+        ]),
       ].join("\n") + "\n";
     await writeFile(file, content, { mode: 0o600 });
     let rows = [row],
@@ -137,13 +250,15 @@ export async function verifyTerminalThread(isolatedModule, stage = resolve(proce
         },
       },
     };
-    async function readWorkerTranscript(args) {
+    async function readWorkerTranscript(args, projectDecoder) {
       assert.equal(args.sessionId, provider);
       assert.equal(args.transcriptPath, file);
+      assert.equal(projectDecoder, real.forThreadGuest);
+      const decode = projectDecoder(real.decodeCodexTranscriptLine);
       const { fingerprint, size } = await real.readLocalTranscriptSourceIdentity(file);
       const lines = (await readFile(file, "utf8")).trimEnd().split("\n");
       const messages = lines
-        .map((s, i) => real.decodeCodexTranscriptLine(s, String(i)))
+        .map((s, i) => decode(s, String(i)))
         .filter(Boolean);
       for (const extra of [
         { role: "user", source: "scrape" },
@@ -173,9 +288,11 @@ export async function verifyTerminalThread(isolatedModule, stage = resolve(proce
       {},
       {
         "node:crypto": { createHash },
+        "./guest-decoder": real,
         "node:path": { isAbsolute },
         "#shared/agent-session/identity/orca-session-address": real,
         "#shared/execution-host/execution-host": { LOCAL_EXECUTION_HOST_ID: "local" },
+        "./guest-text": real,
         "../../../../agent-hooks/identity/agent-identity-worker-protocol": real,
         "../../../../agent-hooks/identity/agent-provider-key": real,
         "../../../../agent-hooks/identity/pane-agent-identities": real,
@@ -202,6 +319,7 @@ export async function verifyTerminalThread(isolatedModule, stage = resolve(proce
     assert.deepEqual(await thread.read(), {
       entries: [
         { role: "user", text: "Question", at },
+        { role: "user", text: "Actual request", at },
         { role: "assistant", text: "Answer [attachment]", at },
       ],
       working: true,

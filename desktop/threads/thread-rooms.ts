@@ -157,7 +157,9 @@ class ThreadRooms {
     const unavailable = !thread
       ? target.kind === 'chat'
         ? 'Open this local thread and send its first message before sharing. Linked or deleted chats cannot be shared.'
-        : 'Start a local agent in this terminal and wait for a supported transcript to appear.'
+        : target.agent === 'omp'
+          ? 'Share requires a complete local OMP transcript with a single branch.'
+          : 'Start a local agent in this terminal and wait for a supported transcript to appear.'
       : !localOrigin
         ? 'Free the sharing port and restart Build Point to create a link.'
         : undefined

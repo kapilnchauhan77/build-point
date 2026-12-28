@@ -8,9 +8,22 @@ export function prepareThreadSharing({ edit, write }) {
   const copy = (name, root) =>
     write(root + name, readFileSync(new URL(`./${  name}`, import.meta.url), "utf8"));
   copy("thread.ts", "src/shared/build-point/");
-  for (const name of ["thread-rooms.ts", "thread-store.ts", "native-thread.ts", "terminal-thread.ts"]) {
+  for (const name of [
+    "thread-rooms.ts", "thread-store.ts", "native-thread.ts", "terminal-thread.ts",
+    "guest-decoder.ts", "guest-text.ts",
+  ]) {
     copy(name, `${server  }build-point/`);
   }
+
+  // Select the guest decoder before looking up the cached first page. Owner
+  // reads keep their normal decoder even when both readers open the same file.
+  edit("src/main/runtime/orchestration/workers/transcripts/worker-transcript-read.ts", [
+    ["}): Promise<WorkerTranscriptReadResult> {\n  const transcriptAgent",
+      "}, projectDecoder?: (decode: NativeChatLineDecoder) => NativeChatLineDecoder): Promise<WorkerTranscriptReadResult> {\n  const transcriptAgent"],
+    ["  const decode =\n    transcriptAgent", "  const sourceDecoder =\n    transcriptAgent"],
+    ["  if (!decode) {", "  if (!sourceDecoder) {"],
+    ["  let filePath: string | null", "  const decode = projectDecoder ? projectDecoder(sourceDecoder) : sourceDecoder\n  let filePath: string | null"],
+  ]);
 
   // The trusted, registered desktop frame selects the target. A shared window
   // has no preload and can only present a grant for the exact thread selected.

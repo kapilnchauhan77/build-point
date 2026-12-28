@@ -2,11 +2,15 @@ import { createHash } from 'node:crypto'
 import { AGENT_SESSION_HISTORY_MAX_LIMIT } from '../../../../../shared/agent-session/agent-session-history-limits'
 import { isAgentSessionContextClear } from '../../../../../shared/agent-session/conversation-context/agent-session-context-clear'
 import type { AgentJournalCursor } from '../../../../../shared/agent-session/journal/agent-session-journal-identity'
-import { agentJournalSubmissionKey } from '../../../../../shared/agent-session/journal/agent-session-journal-item-key'
+import {
+  agentJournalSubmissionKey,
+  parseAgentJournalItemKey
+} from '../../../../../shared/agent-session/journal/agent-session-journal-item-key'
 import { isRootAgentJournalItem } from '../../../../../shared/agent-session/journal/agent-session-journal-producer'
 import type { AgentJournalRenderItem } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
 import { agentJournalCardReturnedItemIds } from '../../../../../shared/agent-session/requests/agent-session-queued-submission'
 import { journalRowReplyText } from '../../../../../shared/agent-session/view/messages/antigravity-invented-user-turn'
+import { itemBlocks } from '../../../../../shared/agent-session/view/structured-agent-session-item-blocks'
 import { isNativeLocalLocation } from '../../../../../shared/execution-host/execution-host'
 import { maskStorePaths } from '../../../../bots/groups/bot-group-store-path-mask'
 import { findLinkForSession } from '../../../../external-conversations/external-conversation-links'
@@ -14,6 +18,7 @@ import { getStructuredAgentSessionHost } from '../../../../native-chat/agent-ses
 import type { OrcaRuntimeService } from '../../../orca-runtime'
 import { mintAgentSessionOperationId } from '../../../orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
 import { sendAgentTurn } from '../../../orchestration/turn-delivery/send-agent-turn'
+import { guestText } from './guest-text'
 
 const MAX_ENTRIES = 160
 const MAX_PAGES = 4
@@ -32,6 +37,21 @@ export function newThreadOperation(): string {
   return mintAgentSessionOperationId(Date.now())
 }
 
+// Older file imports can flatten a thinking block into unmarked text or
+// retain sidechain messages. These rows have no native turn. Use the row's
+// identity, since a chat may have changed providers after the import.
+function ambiguousHistory(item: AgentJournalRenderItem): boolean {
+  if (item.body.kind !== 'message' || !item.itemId || item.turnScope?.kind === 'turn') {
+    return false
+  }
+  const key = parseAgentJournalItemKey(item.itemId)
+  return (
+    key?.provider === 'claude' ||
+    (key?.provider === 'legacy' &&
+      ['claude', 'openclaude', 'codex', 'grok', 'muse', 'pi', 'omp'].includes(key.agent))
+  )
+}
+
 function visibleEntry(item: AgentJournalRenderItem): Entry | null {
   const { body } = item
   if (
@@ -47,19 +67,24 @@ function visibleEntry(item: AgentJournalRenderItem): Entry | null {
     body.connectorClaim ||
     body.itemOwner ||
     body.automationRun
-  )
+  ) {
     return null
+  }
 
   // Only ordinary prose. A text block can also stand for a setup card, provider frame or notice.
-  const words = body.blocks
-    .flatMap((block) =>
-      block.type === 'text' && Object.keys(block).every((key) => key === 'text' || key === 'type')
-        ? [journalRowReplyText(item.itemId, body.role, block.text)]
-        : []
-    )
+  const { role } = body
+  const shown = itemBlocks(item)
+  if (!shown || shown.role !== role) {
+    return null
+  }
+  const words = shown.blocks
+    .map((block) => journalRowReplyText(item.itemId, role, guestText(role, block)))
+    .filter(Boolean)
     .join('\n')
     .trim()
-  if (!words) return null
+  if (!words) {
+    return null
+  }
   return {
     role: body.role,
     text: maskStorePaths(words, '[attachment]'),
@@ -95,8 +120,9 @@ export async function openNativeThread(runtime: OrcaRuntimeService, id: string, 
       record.rewind?.phase === 'provider-succeeded' ||
       runtime.getExternalConversationSeam()?.linkForSession(id) ||
       findLinkForSession(runtime.requireStore(), id)
-    )
+    ) {
       throw new Error('Thread unavailable')
+    }
     return record
   }
 
@@ -131,14 +157,16 @@ export async function openNativeThread(runtime: OrcaRuntimeService, id: string, 
     assertCurrent()
     const floor = await journal.reads.contextFloor()
     assertCurrent()
-    if (floor && floor.epoch !== epoch) throw new Error('Thread changed')
+    if (floor && floor.epoch !== epoch) {
+      throw new Error('Thread changed')
+    }
     const entries: Entry[] = []
     let working = false
     let limited = false
     let bytes = 0
     let cursor: AgentJournalCursor | undefined
     const finish = (more = false) => ({
-      entries: entries.reverse(),
+      entries: entries.toReversed(),
       working,
       limited: more || limited
     })
@@ -177,23 +205,37 @@ export async function openNativeThread(runtime: OrcaRuntimeService, id: string, 
         if ((floor && item.sequence <= floor.sequence) || isAgentSessionContextClear(item.body)) {
           return finish()
         }
-        if (returned.has(item.itemId)) continue
+        if (returned.has(item.itemId)) {
+          continue
+        }
+        if (ambiguousHistory(item)) {
+          limited = true
+          continue
+        }
         const entry = visibleEntry(item)
-        if (!entry) continue
+        if (!entry) {
+          continue
+        }
         const operation = operations.get(item.itemId)
-        if (entry.role === 'user' && operation) entry.operationId = operation
-        if (entries.length >= MAX_ENTRIES) return finish(true)
+        if (entry.role === 'user' && operation) {
+          entry.operationId = operation
+        }
+        if (entries.length >= MAX_ENTRIES) {
+          return finish(true)
+        }
         bytes += Buffer.byteLength(entry.text)
         if (bytes > MAX_TEXT_BYTES) {
           if (entries.length === 0) {
-            entries.push({ ...entry, text: entry.text.slice(0, MAX_TEXT_BYTES / 4) + '…' })
+            entries.push({ ...entry, text: `${entry.text.slice(0, MAX_TEXT_BYTES / 4)}…` })
           }
           return finish(true)
         }
         limited ||= item.shortened === true
         entries.push(entry)
       }
-      if (!page.hasOlder) return finish()
+      if (!page.hasOlder) {
+        return finish()
+      }
       cursor = page.window.nextCursor
     }
     return finish(true)
@@ -228,7 +270,9 @@ export async function openNativeThread(runtime: OrcaRuntimeService, id: string, 
         admitting: guard
       }
     })
-    if (result.kind === 'refused') throw new Error('Thread message refused')
+    if (result.kind === 'refused') {
+      throw new Error('Thread message refused')
+    }
   }
 
   const watch = (wake: () => void) => {
@@ -237,7 +281,9 @@ export async function openNativeThread(runtime: OrcaRuntimeService, id: string, 
     let seeded = false
     return host.observeConversationPublications(id, {
       next(hint) {
-        if (seeded || hint.kind === 'end') wake()
+        if (seeded || hint.kind === 'end') {
+          wake()
+        }
         seeded = true
       },
       error: wake

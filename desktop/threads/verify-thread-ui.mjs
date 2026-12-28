@@ -31,7 +31,8 @@ function renderer(stage) {
   const jsx = (type, props) => ({ type, props });
   const api = {
     ...shared.exports, jsx, jsxs: jsx, createContext: () => ({ Provider: "Provider" }),
-    lazyWithRetry: () => "RoomLinks", useCallback: fn => fn, useId: () => "input",
+    preloads: 0, lazyWithPreload: () => ({ name: "RoomLinks", preload: () => { api.preloads++; } }),
+    useCallback: fn => fn, useId: () => "input",
     useEffect: fn => fn(), useTranslate: () => (_, label) => label, useIntlLocale: () => "en",
     refreshRoomWhileOpen: fn => { api.refresh = fn; },
   };
@@ -85,6 +86,24 @@ export async function verifyThreadUI(stage) {
   api.resolveStructuredChatTabName = t => ({ owner: t.executionHostId });
   api.getAgentPaneExecutionHost = (...args) => args.at(-1);
   api.useAppStoreEntry = () => undefined;
+  // Warm only the component. Never resolve a thread, call the host or open a dialog on hover.
+  const idle = { place: "thread", resolve: () => assert.fail("premature target resolution") };
+  api.links = () => assert.fail("premature room access");
+  api.useContext = () => null;
+  assert.equal(api.ThreadShareButton(idle), null);
+  api.useContext = () => () => assert.fail("premature dialog");
+  const trigger = find(api.ThreadShareButton(idle), "Button");
+  assert.equal(api.preloads, 0);
+  let stopped = 0;
+  const event = { stopPropagation() { stopped++; } };
+  trigger.onFocus(event);
+  trigger.onPointerEnter(event);
+  trigger.onPointerDown(event);
+  assert.equal(api.preloads, 3);
+  assert.equal(stopped, 1);
+  trigger.onMouseDown(event);
+  trigger.onKeyDown(event);
+  assert.equal(stopped, 3);
   let opened;
   api.useContext = () => target => { opened = target; };
   function press(element, place, active = false) {

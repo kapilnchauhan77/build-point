@@ -1,6 +1,6 @@
 import { createContext, Suspense, useCallback, useContext, useState, type ReactNode } from 'react'
 import { Share2 } from 'lucide-react'
-import { lazyWithRetry } from '@/app-shell/startup/lazy-with-retry'
+import { lazyWithPreload } from '@/app-shell/startup/lazy-with-retry'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -13,8 +13,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import type { ProjectThreadTarget } from '#shared/build-point/thread'
 
-const RoomLinks = lazyWithRetry(() =>
-  import('../../bots/groups/BotGroupShareDialog').then(({ RoomLinks }) => ({ default: RoomLinks }))
+const RoomLinks = lazyWithPreload(
+  () =>
+    import('../../bots/groups/BotGroupShareDialog').then(({ RoomLinks }) => ({
+      default: RoomLinks
+    })),
+  { reloadKey: 'build-point-thread-sharing' }
 )
 
 type Subject = ProjectThreadTarget | string
@@ -121,8 +125,13 @@ export function ThreadShareButton({
           data-build-point-share={pane && focused ? '' : undefined}
           data-build-point-thread-share={place}
           data-activity-thread-control={place === 'activity' ? '' : undefined}
+          onFocus={RoomLinks.preload}
+          onPointerEnter={RoomLinks.preload}
           onMouseDown={(event) => event.stopPropagation()}
-          onPointerDown={(event) => event.stopPropagation()}
+          onPointerDown={(event) => {
+            event.stopPropagation()
+            RoomLinks.preload()
+          }}
           onKeyDown={(event) => event.stopPropagation()}
           onClick={(event) => {
             event.stopPropagation()

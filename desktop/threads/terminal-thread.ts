@@ -25,6 +25,8 @@ import {
   readWorkerTranscript,
   type WorkerTranscriptReadSuccess
 } from '../../../orchestration/workers/transcripts/worker-transcript-read'
+import { forThreadGuest, linearOmpScan } from './guest-decoder'
+import { guestText } from './guest-text'
 
 type Entry = { role: 'user' | 'assistant'; text: string; at?: number }
 type TerminalThread = {
@@ -129,11 +131,8 @@ function visible(page: WorkerTranscriptReadSuccess) {
       continue
     }
     const text = message.blocks
-      .flatMap((block) =>
-        block.type === 'text' && Object.keys(block).every((k) => k === 'type' || k === 'text')
-          ? [block.text]
-          : []
-      )
+      .map((block) => guestText(role, block))
+      .filter(Boolean)
       .join('\n')
       .trim()
     if (text) {
@@ -192,14 +191,21 @@ export async function openTerminalThread(
   const pinned = await locate()
   const { key, providerSession } = pinned
   async function snapshot() {
-    const page = await readWorkerTranscript({
-      agent: key.agent,
-      sessionId: providerSession.id,
-      transcriptPath: providerSession.transcriptPath,
-      limit: 50
-    })
+    const limit = 50
+    const branch = key.agent === 'omp' ? linearOmpScan(providerSession.id, limit) : null
+    const page = await readWorkerTranscript(
+      {
+        agent: key.agent,
+        sessionId: providerSession.id,
+        transcriptPath: providerSession.transcriptPath,
+        limit
+      },
+      branch?.project ?? forThreadGuest
+    )
     if (
       !page.ok ||
+      (branch &&
+        (!branch.complete() || page.warnings.length > 0 || isZstdTranscriptPath(page.filePath))) ||
       !isAbsolute(page.filePath) ||
       needsWslHostResolution(page.filePath) ||
       (providerSession.transcriptPath && page.filePath !== providerSession.transcriptPath)
@@ -207,7 +213,11 @@ export async function openTerminalThread(
       unavailable()
     }
     const file = await readLocalTranscriptSourceIdentity(page.filePath).catch(unavailable)
-    if (!file || file.fingerprint !== page.sourceFingerprint || file.size < page.nextOffset) {
+    if (
+      !file ||
+      file.fingerprint !== page.sourceFingerprint ||
+      (branch ? file.size !== page.nextOffset : file.size < page.nextOffset)
+    ) {
       unavailable()
     }
     // The opening record stays put on append. A compressed archive has only an EOF checkpoint.
@@ -244,7 +254,7 @@ export async function openTerminalThread(
         ])
       )
       .digest('hex')
-    return { fence, page }
+    return { fence, page: branch?.limited() ? { ...page, limited: true } : page }
   }
 
   const { fence } = await snapshot()
