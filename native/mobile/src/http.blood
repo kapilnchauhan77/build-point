@@ -16,7 +16,7 @@ priv enum Route {
 }
 
 @derive(Copy, Eq, Show)
-priv enum Problem { Bad, Forbidden, Size, Missing, Unavailable }
+priv enum Problem { Bad, Forbidden, Size, Missing, Unavailable, Archived }
 
 priv struct Head {
     route: Route
@@ -45,6 +45,7 @@ priv struct Page {
     cookie: str = ""
     clear: bool = false
     wake: bool = false
+    back_to_tasks: bool = false
 }
 
 priv fn is_post(route: Route) -> bool {
@@ -201,10 +202,11 @@ priv fn parse_form(head: Head, body: str) -> Form fails { Problem } {
 
 priv fn reject(problem: Problem) -> Page {
     let status: u16 = match problem {
-        .Bad => 400, .Forbidden => 403, .Missing => 404, .Size => 413, .Unavailable => 503,
+        .Bad => 400, .Forbidden | .Archived => 403, .Missing => 404, .Size => 413, .Unavailable => 503,
     }
     let note = match problem {
         .Forbidden => "Access changed or this form expired. Return to the thread to check your session.",
+        .Archived => "Restore this archived thread in Build Point on your desktop.",
         .Unavailable => "The workspace is temporarily unavailable. Try again shortly.",
         .Missing => "This page is unavailable.",
         .Size => "The request is too large.",
@@ -230,7 +232,10 @@ priv fn packed(page: Page) -> std.bytes.Bytes {
     out.push_str("X-Frame-Options: DENY\r\nReferrer-Policy: same-origin\r\n")
     out.push_str("Cross-Origin-Resource-Policy: same-origin\r\n")
     out.push_str("Content-Security-Policy: default-src 'none'; base-uri 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'\r\n")
-    if page.status == 303 { out.push_str("Location: $ROOT\r\n") }
+    if page.status == 303 {
+        let path = if page.back_to_tasks { "/mobile/tasks" } else { ROOT }
+        out.push_str("Location: $path\r\n")
+    }
     if page.status == 429 { out.push_str("Retry-After: 60\r\n") }
     if page.clear || opaque(page.cookie) {
         let age = if page.clear { "0" } else { "900" }

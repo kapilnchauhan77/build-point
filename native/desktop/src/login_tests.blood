@@ -1,0 +1,62 @@
+namespace studio
+
+test "saved login choices are ready before posting, approvals or pairing and stay on the open draft" {
+    let s = State { instance: "test", reload: false }
+    switch_to(mut s, 4, 10)
+    event(mut s, .Agent("claude"))
+    event(mut s, .Draft("review this"))
+    event(mut s, .Send)
+    assert s.pending.op.is_empty() && s.loading_logins && !phone_accounts(s)
+    let q = next_request(mut s, 1)
+    assert q.op == "read" && q.after == 0 && q.thread == 10
+    let result = wire.Response {
+        ok: true, project: 4, thread: 10, claude_account: "work", codex_account: "home",
+    }
+    assert receive(mut s, q, result.clone(), 2)
+    assert s.claude == "work" && s.codex == "home" && s.refresh_logins && !s.loading_logins
+    event(mut s, .Send)
+    assert s.pending.op.is_empty() && s.notice.contains("Claude")
+    s.accounts = ["claude/work", "codex/home"]
+    assert phone_accounts(s)
+    result.claude_account = "other"
+    let _ = receive(mut s, q, result, 3)
+    assert s.claude == "work"
+    event(mut s, .Agent("codex"))
+    assert recipients(s).contains("@work") && recipients(s).contains("@home")
+    event(mut s, .Send)
+    assert s.pending.op == "post" && s.pending.claude_account == "work" && s.pending.codex_account == "home"
+}
+
+test "lost selection acknowledgement triggers an authoritative read and a removed alias blocks approval" {
+    let s = State { thread: 2, project: 1, page: .Accounts, claude: "old", accounts: ["claude/new"] }
+    event(mut s, .UseAlias("claude/new"))
+    let sent = next_request(mut s, 1)
+    assert sent.op == "select_login" && s.claude == "old"
+    s.busy = sent.op.clone()
+    offline(mut s)
+    assert s.loading_logins && !phone_accounts(s)
+    let r = wire.Response { ok: true, project: 1, thread: 2, claude_account: "new",
+        lines: [wire.Line { id: 7, kind: "guest", body: "hello" }] }
+    assert receive(mut s, wire.Request { op: "read", thread: 2 }, r, 2)
+    assert s.claude == "new" && phone_accounts(s)
+    s.catalog.projects = [wire.Project { id: 1 }]
+    event(mut s, .Detail(7))
+    event(mut s, .Agent("claude"))
+    s.accounts = []
+    event(mut s, .Approve { id: 7, write: false })
+    assert s.pending.op.is_empty() && !phone_accounts(s)
+    s.accounts = ["claude/new"]
+    event(mut s, .Approve { id: 7, write: false })
+    assert s.pending.op == "approve" && s.pending.claude_account == "new"
+}
+
+test "owner totals include hidden work without double counting earlier peers" {
+    let r = wire.Response { ok: true, jobs: [wire.Job { state: "queued" }, wire.Job { state: "complete" }] }
+    assert total_active(r) == 1
+    r.active_tasks = 94
+    assert total_active(r) == 94
+    let s = State { page: .Fleet, fleet: r.clone(), live: true }
+    r.active_tasks = 93
+    assert receive(mut s, wire.Request { op: "fleet" }, move r, 10)
+    assert total_active(s.fleet) == 93
+}

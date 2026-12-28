@@ -93,6 +93,84 @@ test "Point running jobs stay visible for cancellation during a burst of new tas
             let jobs = statuses(db, id, 100)?
             assert jobs.len() == 80 && jobs[79].id == first.id && jobs[79].state == "running"
             assert jobs[79].body.is_empty() && jobs[79].lease.is_empty()
+            assert active_total(db, id, 100)? == 86
+        }
+    }
+}
+
+test "Point cancelling the newest 80 tasks reveals the oldest queued task in both owner views" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-visible-queue")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        apply(db, "BEGIN IMMEDIATE", [])?
+        for i in 0..81 {
+            let _ = post(db, wire.Request {
+                client: "task$i", body: "Queued", agent: "claude", account: "alias$i",
+            }, Principal { thread: id }, i + 1)?
+        }
+        apply(db, "COMMIT", [])?
+        let read = wire.Request { op: "read", thread: id }
+        let fleet = wire.Request { op: "fleet" }
+        for q in [read.clone(), fleet.clone()] {
+            let list = request(q, home, false)
+            assert list.ok && list.active_tasks == 81 && list.jobs.len() == 80
+            assert list.jobs[0].id == 81 && list.jobs[79].id == 2
+        }
+        apply(db, "BEGIN IMMEDIATE", [])?
+        for task in 2..82 {
+            let _ = cancel_job(db, wire.Request { job: task, thread: id }, 100)?
+        }
+        apply(db, "COMMIT", [])?
+        for q in [read.clone(), fleet.clone()] {
+            let list = request(q, home, false)
+            assert list.ok && list.active_tasks == 1 && list.jobs.len() == 80
+            assert list.jobs[0].state == "cancelled"
+            assert list.jobs[79].id == 1 && list.jobs[79].state == "queued"
+        }
+        let close = wire.Request { op: "archive", thread: id }
+        assert request(close, home, false).error == explanation(.ArchiveTasks)
+        assert request(wire.Request { op: "cancel", job: 1, thread: id }, home, false).ok
+        assert request(read, home, false).active_tasks == 0 && request(fleet, home, false).active_tasks == 0
+        assert request(close, home, false).ok
+    }
+}
+
+test "Point expired leases cannot hide queued work and archived jobs stay out of Fleet totals" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-expired-window")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let p = project(db, wire.Request { path: tmp.path() })?
+        let t = thread(db, wire.Request { project: p.project, title: "Work" }, 1)?
+        let other = thread(db, wire.Request { project: p.project, title: "Other" }, 2)?
+        for i in 0..82 {
+            let _ = post(db, wire.Request {
+                client: "work$i", body: "Item", agent: "claude", account: "alias$i",
+            }, Principal { thread: t.thread }, i + 1)?
+        }
+        // A burst of uncollected leases reaches its deadline at the snapshot.
+        apply(db, "UPDATE jobs SET state='running',deadline=100,lease=? WHERE id>1", [secret()?])?
+        let _ = post(db, wire.Request { client: "extra", body: "Other", agent: "review" },
+            Principal { thread: other.thread }, 99)?
+        assert active_total(db, 0, 99)? == 83 && active_total(db, t.thread, 99)? == 82
+        assert active_total(db, 0, 100)? == 2 && active_total(db, t.thread, 100)? == 1
+        // Even an inconsistent backup containing queued work in an archived
+        // thread must not advertise it in Fleet.
+        apply(db, "INSERT INTO archived_threads(thread,archived_at) VALUES(?,100)", ["${other.thread}"])?
+        for scope in [0u64, t.thread] {
+            assert active_total(db, scope, 100)? == 1
+            let jobs = statuses(db, scope, 100)?
+            assert jobs.len() == 80 && jobs[0].state == "expired"
+            assert jobs[79].id == 1 && jobs[79].state == "queued"
+            for job in jobs { assert job.thread == t.thread }
         }
     }
 }

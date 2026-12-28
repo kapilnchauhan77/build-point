@@ -37,7 +37,14 @@ test "queued send is immutable even if a read is outstanding and typing continue
 test "account selection belongs to a thread and a provider" {
     let s = State { thread: 2, project: 4, page: .Accounts, accounts: ["claude/dev", "codex/home"] }
     event(mut s, .UseAlias("claude/dev"))
+    let chosen = wire.Response { ok: true, thread: 2, project: 4 }
+    let first_login = next_request(mut s, 1)
+    assert first_login.op == "select_login" && first_login.agent == "claude" && first_login.account == "dev"
+    assert s.claude.is_empty() && receive(mut s, first_login, chosen.clone(), 2)
     event(mut s, .UseAlias("codex/home"))
+    let second_login = next_request(mut s, 3)
+    assert second_login.op == "select_login" && second_login.agent == "codex" && second_login.account == "home"
+    assert receive(mut s, second_login, move chosen, 4)
     event(mut s, .Account("uncommitted"))
     event(mut s, .Back)
     event(mut s, .Draft("first"))

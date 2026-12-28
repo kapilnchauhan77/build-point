@@ -26,9 +26,12 @@ Choose the Claude and Codex accounts you want on the desktop. Open **Mobile cont
 
 - **Write a message** to post a note or select agents. Review the exact text, providers and logins before starting agents. Only Codex can edit a writable project, and you must check the write permission on each confirmation.
 - Under a guest message, choose **Review & assign**. Select agents and check the full original request. Approving schedules work on that message without adding a copy. A repeated approval for the same message, agent and login cannot restart a previous task.
-- **Tasks** shows recent provider activity for this thread. Pause the live view to inspect it. Use **Review cancellation** on a queued or running task, then confirm. A running provider may take a few seconds to stop. Existing filesystem changes remain. Check the workspace and retry failed or interrupted tasks from the desktop.
+- **Tasks** counts all queued and running tasks in this thread. The list shows up to 80 tasks, giving active work priority. If more are active, the page tells you how many are visible. More appear as tasks finish or you cancel them.
+- Pause the live view to inspect a task. Choose **Review cancellation** and confirm to return to **Tasks**. A running provider may take a few seconds to stop. Existing filesystem changes remain. Check the workspace and retry failed or interrupted tasks from the desktop.
 
 Owner sessions last 15 minutes. Review screens expire after two minutes. **Sign out** on the phone or **End owner access** on the desktop invalidates pending confirmations. Existing guest invitations continue to work. Pairing does not grant access to account management, other projects, other threads, sharing controls or a shell.
+
+If the paired thread is archived, the phone offers **Sign out** or **Check again**. Restore the thread on the desktop and choose **Check again** to reopen it before the session expires. Reopen any pending review from the thread.
 
 ### Local command interface
 

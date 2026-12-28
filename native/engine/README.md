@@ -25,8 +25,8 @@ The ordinary `list` and `fleet` operations omit archived threads and Fleet omits
 
 ## Storage and compatibility
 
-Before upgrading an existing installation, stop the app and its background services, then back up its private profile. The first owner request upgrades the database to schema version 4 in a transaction. The upgrade from version 3 adds one table, `archived_threads`, holding thread IDs and archive times. Existing threads, messages, queued tasks, worker leases and session records keep their original identities.
+Before upgrading, stop the app and its background services and back up the private profile. The first owner request upgrades the database to schema version 5 in a transaction. Version 4 added `archived_threads` for thread IDs and archive times. Version 5 adds `thread_logins` to remember the owner's login choices. Each provider starts with its most recently requested login on that thread, including a return to the default. These changes preserve thread, message, task, lease, session and receipt identities.
 
-A guest request can use an earlier supported profile without migrating it. Older version 3 binaries refuse version 4 profiles. To roll back the application, restore a matching pre-upgrade backup in a separate profile. Keep the newer profile intact to retain any subsequent work. Do not manually lower the SQLite schema version.
+Guests can read and post notes on older supported profiles. Starting a new worker waits until the owner has upgraded the database by opening Build Point. A guest request cannot initiate the upgrade. Older binaries refuse version 5 profiles. To roll back, restore a matching pre-upgrade backup in a separate profile. Keep the newer profile intact to retain subsequent work. Do not manually lower the SQLite schema version.
 
 Run `blood test point --release --guard` and `blood lint point` from the native workspace. Archive tests use disposable profiles and in-memory databases.

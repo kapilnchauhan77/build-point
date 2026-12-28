@@ -91,6 +91,11 @@ priv fn composer(s: State, mut v: ui.View<Msg>) {
                 label(mut v, "mode", "Local agents", 12.0, PRIMARY)
             }
         }
+        if !guest(s) && s.targets.contains("claude") && s.targets.contains("codex") {
+            let claude = short(active_alias(s, "claude"), 17)
+            let codex = short(active_alias(s, "codex"), 17)
+            label(mut v, "logins", "Claude  $claude     ·     Codex  $codex", 12.5, MUTED)
+        }
         v.row("entry", row(8.0)) { mut v =>
             let hint = if s.targets.is_empty() { "Write a message…" } else { "Ask the selected agents…" }
             let spec = field(mut v, .Fill, 42.0)
@@ -181,7 +186,7 @@ priv fn transcript(s: State, mut v: ui.View<Msg>) {
 priv fn conversation(s: State, mut v: ui.View<Msg>) {
     transcript(s, mut v)
     if s.thread == 0 { return }
-    let active = if guest(s) { s.snapshot.active_tasks } else { active_count(s.snapshot.jobs) }
+    let active = total_active(s.snapshot)
     if guest(s) && active > 0 {
         let text = if active == 1 { "1 active task on the host" } else { "$active active tasks on the host" }
         label(mut v, "shared-activity", text, 12.5, PRIMARY)

@@ -10,7 +10,7 @@ priv extern service Mac {
     fn research() -> std.ffi.CFn<fn(u64, std.ffi.CStr, i32, std.ffi.CStr, std.ffi.CStr, std.ffi.CStr) -> i32>
     fn report(host: u64, text: std.ffi.CStr) = "bp_browser_report"
     fn review(host: u64, state: std.ffi.CStr, preview: std.ffi.CStr, count: i32) = "bp_browser_review"
-    fn open(url: std.ffi.CStr, agent: i32, allowed: u64, send: u64, research: u64) -> i32 = "bp_browser_open"
+    fn open(sources: std.ffi.CStr, agent: i32, allowed: u64, send: u64, research: u64) -> i32 = "bp_browser_open"
 }
 
 // WKWebView delegates call these synchronously with borrowed NSString UTF-8.

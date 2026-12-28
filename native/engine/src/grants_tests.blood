@@ -39,7 +39,7 @@ test "Point guest denial distinguishes invalid credentials, action permissions a
         apply(db, "PRAGMA user_version=999", [])?
         let unavailable = request(guest, home, true)
         assert !unavailable.ok && !unavailable.denied
-        apply(db, "PRAGMA user_version=4", [])?
+        apply(db, "PRAGMA user_version=5", [])?
         assert request(guest, home, true).ok
         assert request(wire.Request { op: "revoke", grant: grant.grants[0].id }, home, false).ok
         assert request(guest, home, true).denied

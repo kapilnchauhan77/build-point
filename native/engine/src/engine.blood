@@ -8,6 +8,7 @@ priv fn explanation(issue: Issue) -> str {
         .Missing => "This item is no longer available.",
         .Denied => "This link is invalid, expired or revoked.",
         .Restricted => "This link does not allow that action.",
+        .Upgrade => "Ask the host to open the updated app before running agents.",
         .Conflict => "This project or provider session is already in use.",
         .Path => "Choose an existing project directory outside the app profile.",
         .Overlap => "Choose a separate folder. A writable project cannot overlap another project.",
@@ -31,15 +32,18 @@ priv fn explanation(issue: Issue) -> str {
     }
 }
 
-priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str, has_archive: bool) -> wire.Response
+priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str, schema: Schema) -> wire.Response
     needs { Access } fails { Issue } {
     if guest {
         let who = authenticate(db, q, now)?
-        if has_archive && archived(db, who.thread)? { fail .Denied }
+        if schema != .Legacy && archived(db, who.thread)? { fail .Denied }
         // No owner dispatch, even when a caller supplies extra owner fields.
         if !q.account.is_empty() || !q.codex_account.is_empty() || !q.claude_account.is_empty() ||
             !q.session.is_empty() || !q.lease.is_empty() || q.write { fail .Restricted }
         if q.op == "read" { return snapshot(db, who, q.after, now, q.before)? }
+        // A worker runs as the owner. A visitor must not trigger a schema
+        // upgrade indirectly by waking one through an offline agent request.
+        if schema != .Current && (!q.agents.is_empty() || !q.agent.is_empty()) { fail .Upgrade }
         if q.op == "post" { return post(db, q, who, now)? }
         fail .Restricted
     }
@@ -54,11 +58,17 @@ priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str, has_ar
         "fleet" => {
             let result = catalog(db, true)?
             result.jobs = statuses(db, 0, now)?
+            result.active_tasks = active_total(db, 0, now)?
             result
         },
         "project" => project(db, q, root)?,
         "thread" => thread(db, q, now)?,
-        "read" => snapshot(db, owner, q.after, now, q.before)?,
+        "read" => {
+            let result = snapshot(db, owner, q.after, now, q.before)?
+            if q.after == 0 && q.before == 0 { read_logins(db, q.thread, mut result)? }
+            result
+        },
+        "select_login" => select_login(db, q)?,
         "post" => post(db, q, owner, now)?,
         "approve" => approve(db, q, now)?,
         "grant" => grant(db, q, now)?,
@@ -80,7 +90,7 @@ priv fn execute(q: wire.Request, home: str, guest: bool) -> wire.Response needs 
     let root = std.path.parent(path) catch { _ => fail .Storage }
     let db = connect(path)?
     defer disconnect(db)
-    let has_archive = migrate(db, guest)?
+    let schema = migrate(db, guest)?
     if change {
         if q.thread == 0 { fail .Missing }
         let file = std.path.join(root, "autopilot.json")
@@ -89,12 +99,12 @@ priv fn execute(q: wire.Request, home: str, guest: bool) -> wire.Response needs 
         let .Some(held) = move lock else { fail .Busy }
         defer held.release()
         bots_stopped(file, q.thread)?
-        return transaction(db, q, guest, root, has_archive)?
+        return transaction(db, q, guest, root, schema)?
     }
-    transaction(db, q, guest, root, has_archive)?
+    transaction(db, q, guest, root, schema)?
 }
 
-priv fn transaction(db: u64, q: wire.Request, guest: bool, root: str, has_archive: bool)
+priv fn transaction(db: u64, q: wire.Request, guest: bool, root: str, schema: Schema)
     -> wire.Response needs { Access } fails { Issue } {
     let read = q.op == "list" || q.op == "read" || q.op == "fleet" || q.op == "archived"
     let start = if read { "BEGIN" } else { "BEGIN IMMEDIATE" }
@@ -102,7 +112,7 @@ priv fn transaction(db: u64, q: wire.Request, guest: bool, root: str, has_archiv
     errdefer rollback(db)
     let now = now_ms()
     if now == 0 { fail .Storage }
-    let answer = route(db, q, guest, now, root, has_archive)?
+    let answer = route(db, q, guest, now, root, schema)?
     apply(db, "COMMIT", [])?
     answer
 }

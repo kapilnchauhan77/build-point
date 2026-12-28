@@ -26,6 +26,7 @@ priv enum Msg {
     AddContext, ToggleProvider, ToggleBots, Mobile, LoadEarlier, FetchLatest,
     Approve { id: u64, write: bool }, ReturnLocal, Archive, Restore { id: u64 },
     Quote { id: u64 }, CopyDraft, InspectLink { id: u64, index: u64 }, CheckAccess,
+    InspectSources { id: u64 },
 }
 
 priv struct State {
@@ -56,7 +57,10 @@ priv struct State {
     instance: str = ""
     counter: u64 = 0
     url: str = "https://"
+    sources: Vec<str> = []
     accounts: Vec<str> = []
+    loading_logins: bool = false
+    refresh_logins: bool = false
     providers: Vec<str> = []
     probe: bool = false
     provider_check: bool = false
@@ -118,6 +122,16 @@ priv fn missing_cli(s: State, name: str) -> bool {
 
 priv fn check_tools(mut s: State) -> bool {
     for target in s.targets {
+        if target == "claude" || target == "codex" {
+            if s.loading_logins {
+                s.notice = "Waiting for this thread’s saved logins."
+                return false
+            }
+            if !available_login(s, target) {
+                s.notice = "Select an available ${agent_label(target)} login in Accounts."
+                return false
+            }
+        }
         if missing_cli(s, target) {
             s.notice = "${agent_label(target)} CLI not found. Install it, then refresh Accounts."
             return false
@@ -174,7 +188,11 @@ priv fn show(mut s: State, page: Page) {
     if guest(s) && page != .Chat && page != .Detail && page != .Preview { return }
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
-        if s.page == .Browser { s.url = "https://" }
+        if s.page == .Browser {
+            s.url = "https://"
+            s.sources = []
+            if s.aux.queued == "agent" || s.aux.queued == "open" { s.aux.queued = "" }
+        }
         if s.aux.queued == "check-peer" { s.aux.queued = "" }
         clear_invite(mut s)
         s.link = ""
@@ -205,12 +223,13 @@ priv struct Draft {
     codex: str
     targets: Vec<str>
     client: str
+    loading_logins: bool
 }
 
 priv fn save_draft(mut s: State) {
     if guest(s) || s.thread == 0 { return }
     let item = Draft { id: s.thread, body: s.draft.clone(), claude: s.claude.clone(), codex: s.codex.clone(),
-        targets: s.targets.clone(), client: s.client.clone() }
+        targets: s.targets.clone(), client: s.client.clone(), loading_logins: s.loading_logins }
     for i in 0..s.drafts.len() {
         if s.drafts[i].id == s.thread { s.drafts[i] = move item; return }
     }
@@ -224,6 +243,7 @@ priv fn restore_draft(mut s: State) {
             s.draft = item.body.clone()
             s.claude = item.claude.clone()
             s.codex = item.codex.clone()
+            s.loading_logins = item.loading_logins
             s.targets = item.targets.clone()
             s.client = item.client.clone()
             return
@@ -243,6 +263,8 @@ priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
         s.account = ""
         s.claude = ""
         s.codex = ""
+        s.loading_logins = thread_id != 0
+        s.refresh_logins = false
         s.client = ""
         s.page_offset = 0
         s.previous = false
@@ -250,6 +272,7 @@ priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
         s.active_until = 0
         s.aux = Auxiliary {}
         restore_draft(mut s)
+        if !s.claude.is_empty() || !s.codex.is_empty() { s.refresh_logins = true }
         clear_invite(mut s)
     }
 }
@@ -277,6 +300,8 @@ priv fn leave(mut s: State) {
     s.account = ""
     s.claude = ""
     s.codex = ""
+    s.loading_logins = false
+    s.refresh_logins = false
     s.thread = 0
     s.page_offset = 0
     s.previous = false
@@ -316,14 +341,6 @@ priv fn join(mut s: State) {
 priv fn post(mut s: State) {
     if !can_post(s) || s.draft.trim().is_empty() { return }
     if !check_tools(mut s) { return }
-    if s.targets.contains("codex") && s.codex != "" && !s.accounts.contains("codex/${s.codex}") {
-        s.notice = "Select an available Codex login in Accounts."
-        return
-    }
-    if s.targets.contains("claude") && s.claude != "" && !s.accounts.contains("claude/${s.claude}") {
-        s.notice = "Select an available Claude login in Accounts."
-        return
-    }
     if s.draft.len() > 16_384 {
         s.notice = "Message exceeds the 16 KiB limit."
         return
@@ -421,6 +438,7 @@ priv fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         },
         .Quote { id } => quote_message(mut s, id),
         .InspectLink { id, index } => inspect_link(mut s, id, index),
+        .InspectSources { id } => inspect_link(mut s, id, 0, true),
         .CopyDraft => if s.page == .Preview && can_post(s) { s.copy_now = s.draft.clone() },
         .Agent { name } => if can_run(s, name) {
             if missing_cli(s, name) && !s.targets.contains(name) {
@@ -487,11 +505,16 @@ priv fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .ToggleBots => s.aux.bots = !s.aux.bots,
         .AddContext => append_context(mut s),
         .UseAlias { value } => if !guest(s) && s.page == .Accounts && !locked(s) {
+            if s.thread == 0 || s.project == 0 { s.notice = "Open a thread to select its logins."; return }
+            if s.loading_logins { s.notice = "Waiting for this thread’s saved logins."; return }
             let .Ok(parts) = try value.split_once("/") else { return }
             if !parts.after.is_empty() && !s.accounts.contains(value) { return }
-            if parts.before == "claude" { s.claude = parts.after.clone() }
-            if parts.before == "codex" { s.codex = parts.after.clone() }
-            s.client = ""
+            if parts.before != "claude" && parts.before != "codex" { return }
+            s.pending = wire.Request {
+                op: "select_login", thread: s.thread, project: s.project,
+                agent: parts.before.clone(), account: parts.after.clone(),
+            }
+            s.notice = ""
         },
         .Peer { name } => if !guest(s) && !s.aux.running {
             s.aux.peer = move name

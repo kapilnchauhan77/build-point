@@ -45,18 +45,20 @@ priv fn links_in(body: str) -> Vec<str> {
     found
 }
 
-priv fn inspect_link(mut s: State, id: u64, index: u64) {
+priv fn inspect_link(mut s: State, id: u64, index: u64, all: bool = false) {
     if guest(s) || locked(s) || s.page != .Detail || s.detail != id || s.thread == 0 ||
         s.snapshot.thread != s.thread { return }
     for line in s.snapshot.lines {
         if line.id != id { continue }
         let urls = links_in(line.body)
-        if index >= urls.len() { return }
+        if index >= urls.len() || (all && urls.len() < 2) { return }
         // The same editable address screen and WebKit confirmation as a
         // manually entered URL. Do not start the browser on selection.
         show(mut s, .Browser)
         s.url = urls[index].clone()
-        s.notice = "Check the address before opening. Use with thread lets you bring a passage back."
+        s.sources = if all { urls.clone() } else { [s.url.clone()] }
+        s.notice = if all { "Review ${urls.len()} links in one window. Open only the pages you choose." }
+            else { "Check the address before opening. Use with thread lets you bring a passage back." }
         return
     }
 }
@@ -66,6 +68,9 @@ priv fn link_options(line: wire.Line, mut v: ui.View<Msg>) {
     if links.is_empty() { return }
     rule(mut v, "link-rule")
     kicker(mut v, "link-label", "REVIEW IN BROWSER")
+    if links.len() > 1 {
+        action(mut v, "review-all", "Review ${links.len()} links", .Fixed(154.0), .InspectSources(line.id), .Primary)
+    }
     for i in 0..links.len() {
         v.row("link-$i", row()) { mut v =>
             action(mut v, "inspect", "Review link", .Fixed(105.0), .InspectLink { id: line.id, index: i }, .Active)

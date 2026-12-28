@@ -58,6 +58,12 @@ priv fn active_count(jobs: Vec<wire.Job>) -> u64 {
     count
 }
 
+// Older peers only include visible jobs. Newer ones also count active work
+// that did not fit in the status list.
+priv fn total_active(r: wire.Response) -> u64 {
+    std.num.max(r.active_tasks, active_count(r.jobs))
+}
+
 priv fn archive_changed(old: wire.Response, fresh: wire.Response) -> bool {
     if !old.ok || old.threads.len() != fresh.threads.len() { return true }
     for i in 0..old.threads.len() {
@@ -191,7 +197,27 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             switch_to(mut s, r.project, r.thread)
             s.reload = true
         },
+        "select_login" => {
+            if guest(s) || q.thread != s.thread || q.project != s.project ||
+                r.thread != q.thread || r.project != q.project { return false }
+            if q.agent == "claude" { s.claude = q.account.clone() }
+            if q.agent == "codex" { s.codex = q.account.clone() }
+            s.client = ""
+            // Changing a selection must not shift the list under the pointer.
+            // The selected row and current login both update in place.
+            s.notice = ""
+            s.next_poll = 0
+        },
         "read" => {
+            // Never switch the destination of an active draft because a
+            // second owner window changed its own selector.
+            if s.loading_logins && !guest(s) && s.thread != 0 && r.thread == s.thread &&
+                r.project == s.project && q.after == 0 && q.before == 0 {
+                s.claude = r.claude_account.clone()
+                s.codex = r.codex_account.clone()
+                s.loading_logins = false
+                s.refresh_logins = !s.claude.is_empty() || !s.codex.is_empty()
+            }
             if q.before > 0 {
                 r.revision = s.snapshot.revision
                 s.snapshot = move r
@@ -202,7 +228,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             if q.after > 0 && s.snapshot.revision == 0 { s.next_poll = 0; return true }
             // Refresh quickly during an exchange. A long-running provider
             // must not keep an otherwise idle window in this fast path.
-            let work = active_count(r.jobs) + r.active_tasks
+            let work = total_active(r)
             if !r.lines.is_empty() || !connected || s.snapshot.active_tasks != r.active_tasks ||
                 jobs_changed(s.snapshot.jobs, r.jobs) {
                 s.burst_until = now + 1_500_000_000
@@ -250,7 +276,8 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
         },
         "fleet" => {
             if s.page != .Fleet || s.aux.peer != "" { return false }
-            let changed = !connected || !s.fleet.ok || jobs_changed(s.fleet.jobs, r.jobs)
+            let changed = !connected || !s.fleet.ok || s.fleet.active_tasks != r.active_tasks ||
+                jobs_changed(s.fleet.jobs, r.jobs)
             s.fleet = move r
             s.next_poll = now + 1_500_000_000
             return changed

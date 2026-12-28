@@ -108,7 +108,7 @@ priv fn lease_snapshot(home: str, job: wire.Job) -> bool
     let path = profile(home, true)?
     let db = connect(path, true)?
     defer disconnect(db)
-    if !migrate(db, true)? { return false }
+    if migrate(db, true)? != .Current { return false }
     apply(db, "BEGIN", [])?
     errdefer rollback(db)
     let now = now_ms()

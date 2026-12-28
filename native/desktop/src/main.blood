@@ -1,6 +1,6 @@
 namespace studio
 
-priv const APP_VERSION: str = "Build Point Native 0.5.0-preview.5"
+priv const APP_VERSION: str = "Build Point Native 0.5.0-preview.6"
 
 priv fn windows(s: State, mut shell: ui.app.Shell<ui.app.Main, Msg>) {
     shell.window_with(ui.app.MAIN, "Build Point Native", ui.app.WindowSpec {
@@ -169,6 +169,10 @@ priv fn advance(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
     if s.probe && !s.ended && !guest(s) && s.aux.queued.is_empty() && !s.aux.running && !locked(s) {
         s.probe = false
         s.aux.queued = "providers"
+    }
+    if s.refresh_logins && !s.ended && !guest(s) && s.aux.queued.is_empty() && !s.aux.running && !locked(s) {
+        s.refresh_logins = false
+        s.aux.queued = "accounts"
     }
     if !guest(s) && !s.aux.queued.is_empty() { return drive_task(mut r, mut s, mut core, mut f, address) }
     turn(mut r, mut s, mut core, mut f, address)

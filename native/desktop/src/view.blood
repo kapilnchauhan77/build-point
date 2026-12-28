@@ -107,7 +107,7 @@ priv fn top(s: State, mut v: ui.View<Msg>) {
         if s.page != .Chat {
             action(mut v, "back", "Done", .Fixed(72.0), .Back)
         } else if s.thread != 0 && !guest(s) {
-            let count = active_count(s.snapshot.jobs)
+            let count = total_active(s.snapshot)
             let jobs = if count == 0 { "Tasks" } else { "Tasks · $count" }
             action(mut v, "tasks", jobs, .Fixed(91.0), .Show(.Tasks))
             action(mut v, "share", "Share", .Fixed(82.0), .Show(.Share), .Primary)

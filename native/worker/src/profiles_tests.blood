@@ -1,5 +1,42 @@
 namespace worker
 
+priv fn busy_profile(home: str, job: wire.Job, retiring: bool) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = std.path.join(home, "accounts")
+    let writer = std.sys.Fs.open(root, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move writer)
+    std.sys.Fs.lock(writer, .ExclusiveNonBlocking)?
+    let blocked = try profile_dir(home, job)
+    if retiring {
+        let path = std.path.join(root, "${job.agent}/${job.account}.retired")
+        let marker = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 0o600)?
+        std.sys.Fs.close(move marker)?
+    }
+    blocked is .Err(.Conflict)
+}
+
+test "a busy account catalog is a pre-launch conflict and a retired alias stays unavailable" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-busy-accounts")?
+        defer tmp.close_quiet()
+        let home = tmp.path()
+        for dir in ["accounts", "accounts/claude", "private"] {
+            std.sys.Fs.create_dir_mode(std.path.join(home, dir), 0o700)?
+        }
+        let target = tmp.join("private")?
+        let base = tmp.join("accounts/claude/lab")?
+        let path = std.path.OsPath.from_str("$base.path")
+        let fd = std.sys.Fs.open_mode_os(path, .ReadWriteCreateNoFollow, 0o600)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, "$target\n")?
+        let job = wire.Job { agent: "claude", account: "lab" }
+        assert busy_profile(home, job, false)?
+        assert profile_dir(home, job)? == target
+        assert busy_profile(home, job, true)?
+        assert (try profile_dir(home, job)) is .Err(.Profile)
+    }
+}
+
 test "Claude aliases select separate existing homes without account fallback" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("bp-accounts")?

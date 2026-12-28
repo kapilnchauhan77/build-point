@@ -84,6 +84,10 @@ pub struct Job {
 
 @derive(std.Json)
 pub struct Response {
+    // Only returned on a local owner's initial thread read. Choices are
+    // login aliases, never credential paths, keys or provider session IDs.
+    @std.Json(omit_empty) pub claude_account: str = ""
+    @std.Json(omit_empty) pub codex_account: str = ""
     pub denied: bool = false
     pub archived: bool = false
     pub before: u64 = 0
@@ -101,7 +105,8 @@ pub struct Response {
     pub threads: Vec<Thread> = Vec.new<Thread>()
     pub lines: Vec<Line> = Vec.new<Line>()
     pub grants: Vec<Grant> = Vec.new<Grant>()
-    // Guest reads expose only this thread's queued and live leased task count.
+    // Total in scope, including active tasks outside the status page.
+    // Guests receive only this thread's count and no job details.
     pub active_tasks: u64 = 0
     pub jobs: Vec<Job> = Vec.new<Job>()
     pub job: Job = Job {}

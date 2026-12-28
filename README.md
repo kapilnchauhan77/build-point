@@ -21,7 +21,7 @@ bash native/tools/install.sh
 1. Open a local folder, create a thread and select **Review** and **Navigator**. Send a question to run two offline project scans. Deselect the agents to send a note.
 2. Use **Share** beside any thread or in its header. Choose a viewer or contributor. Grant access to offline agents only when needed. Create the invite and copy the link privately.
 3. In another window choose **Join shared thread** and paste the link. Try a note and check the same thread on the host. In **Share**, revoke the invitation to end access.
-4. In **Accounts**, check whether the provider CLIs are installed. Register individual signed-in account folders for Claude Code and Codex CLI. Select agents and accounts before sending a request. These services may process your project data and charge your accounts.
+4. In **Accounts**, check whether the provider CLIs are installed. Register individual signed-in account folders for Claude Code and Codex CLI. The desktop remembers a separate login for each provider in each thread. Check the names before sending. These services may process your project data and charge your accounts.
 5. To carry someone’s result into another agent’s session, choose **Quote**, add an instruction and select the target agents. **Preview** shows the outgoing message. Each provider keeps its own session. Quoting lets you choose which context to pass along.
 
 Use a disposable project to try this preview. Keep backups of important work. The preview uses its own profile under `~/.local/share/build-point-native`. It leaves earlier editions and their data in place. The [previous desktop edition](https://github.com/kapilnchauhan77/build-point/tree/main) remains on `main`.
@@ -55,11 +55,11 @@ In **Join shared thread**, choose **Check access** to test SSH before joining. W
 | [Agents and tasks](native/worker/README.md) | Detached workers, persistent queues, cancellation, retry and provider session resumption. Interrupted jobs require explicit review. |
 | [Accounts](native/profiles/README.md) | Separate Claude and Codex sign-ins per agent. The app saves references to existing provider folders. |
 | Threads | Viewers can read and see the number of active tasks. Contributors can also post and run permitted offline scans. The owner reviews a guest's exact message before dispatching it to an external provider. |
-| Fleet | Inspect local tasks and check a configured SSH peer on demand. |
+| Fleet | Inspect local tasks and check a configured SSH peer. Active counts include work beyond the 80 visible rows. Running and queued tasks take priority over finished work. |
 | [Mobile](native/mobile/README.md) | Pair an owner phone with a one-use code to approve work, watch tasks and cancel jobs. Give guests separate invitations. |
 | [Event bots](native/autopilot/README.md) | Watch Git and task changes, post context, optionally queue offline scans. |
 | [Skills and plugins](native/extensions/README.md) | Preview skill text and manually run trusted local executables. |
-| [Browser](native/browser/README.md) | Review links from an agent or teammate, find text on a page, and collect up to five sources in an isolated WebKit window. Review the draft and choose agents before sending. |
+| [Browser](native/browser/README.md) | Review up to five links from an agent or teammate in one isolated WebKit window. Open pages individually, find passages and keep references. Review the draft and choose agents before sending. |
 | Project shortcuts | Open the selected local project in a terminal or file manager from **Tools**. [Archive or restore threads](native/engine/README.md) without deleting work. |
 | Computer and voice | Owner-initiated screen, typing and voice actions depend on platform tools and permissions. See the [installation guide](native/INSTALL.md). |
 

@@ -27,4 +27,36 @@ test "a message link pre-fills a review screen without opening the browser or po
     assert s.aux.queued.is_empty() && s.pending.op.is_empty() && s.draft == "review later"
     event(mut s, .Back)
     assert s.page == .Chat && s.url == "https://"
+    assert s.sources.is_empty()
+}
+
+test "thread source lists stay private, respect the edited first address and clear on departure" {
+    let s = State { page: .Detail, project: 2, thread: 4, detail: 6, draft: "review together" }
+    s.snapshot = wire.Response { project: 2, thread: 4, lines: [
+        wire.Line { id: 6, body: "https://one.org/a?q=1 https://two.org/b https://one.org/a?q=1" },
+    ] }
+    s.token = "visitor"
+    event(mut s, .InspectSources(6))
+    assert s.page == .Detail && s.sources.is_empty()
+    s.token = ""
+    event(mut s, .InspectSources(7))
+    assert s.page == .Detail && s.sources.is_empty()
+    event(mut s, .InspectSources(6))
+    assert s.page == .Browser && s.sources.len() == 2 && s.url == "https://one.org/a?q=1"
+    assert s.aux.queued.is_empty() && s.pending.op.is_empty()
+    event(mut s, .Address("https://one.org/edited"))
+    event(mut s, .LaunchBrowser)
+    assert s.aux.queued.is_empty() && configure(s, "open").name.is_empty()
+    event(mut s, .CaptureBrowser)
+    let task = configure(s, s.aux.queued)
+    assert task.name == "browser" && task.args == ["--agent", "--links-stdin"]
+    let addresses = std.json.decode<Vec<str>>(task.input)?
+    assert addresses == ["https://one.org/edited","https://two.org/b"] && s.draft == "review together"
+    event(mut s, .Open { id: 5, project: 2 })
+    assert s.sources.is_empty() && s.url == "https://" && s.aux.queued.is_empty()
+    assert configure(s, "agent").name.is_empty() && s.draft.is_empty()
+    event(mut s, .Show(.Browser))
+    event(mut s, .Address("https://local.example/"))
+    let manual = configure(s, "agent")
+    assert manual.args == ["--agent","--stdin"] && manual.input == "https://local.example/"
 }

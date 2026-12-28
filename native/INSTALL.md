@@ -1,6 +1,6 @@
 # Install Build Point Native
 
-Build on the machine that will run the app. Use Linux x86-64 with a Wayland session or an Apple silicon Mac. The native edition has its own profile at `~/.local/share/build-point-native` by default. It leaves existing desktop editions in place.
+Build on the machine that will run the app. Use Linux x86-64 with a Wayland session or an Apple silicon Mac with macOS 15 or newer. The native edition has its own profile at `~/.local/share/build-point-native` by default. It leaves existing desktop editions in place.
 
 ## Build and verify
 
@@ -23,7 +23,7 @@ Launch **Build Point Native** from the app menu or run `~/.local/bin/build-point
 
 Repeat the build and install commands to update. Installation uses the local build and verifies its checksums. The release name combines `native/VERSION` with a digest of those files. There is no background updater.
 
-**Upgrading from preview 1 or 2.** Let jobs finish and close the app and its background tools on the host. If you may want to run the older build, first make an owner-only backup of your private profile. The first owner request upgrades the local database to include [reversible thread archives](engine/README.md). Older versions refuse the upgraded database. To roll back, keep the upgraded profile intact and point `BUILD_POINT_HOME` at a separate copy of the pre-upgrade backup when starting the old version.
+**Upgrading from previews 1 through 5.** Let jobs finish and close the app and its background tools on the host. Make a private backup of your profile before switching versions. The first owner request [upgrades the database](engine/README.md) to preserve the selected login for each provider in each thread. Check **Accounts** before sending work. Previous versions refuse the upgraded database. For rollback, keep the upgraded profile intact and point `BUILD_POINT_HOME` at a separate copy of the pre-upgrade backup when starting the old version.
 
 - **Linux** installs under `~/.local/opt/build-point-native/releases/` and switches `current` atomically. Restart running windows to switch releases. Prior releases remain available there.
 - **macOS** installs a locally ad hoc signed `~/Applications/Build Point Native.app`. Quit the app and its helpers before updating. The previous bundle is saved under `~/Library/Application Support/BuildPointNative/Releases/`. To roll back, quit, move the current bundle aside and restore the saved bundle to the same Applications path.

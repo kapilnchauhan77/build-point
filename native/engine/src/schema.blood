@@ -1,16 +1,20 @@
 namespace point
 
+@derive(Copy, Eq)
+priv enum Schema { Legacy, Archive, Current }
+
 // Only internal statements are prepared. Every request value is a bound parameter.
 // An immediate transaction serializes claims, grants, post receipts and completion.
-priv fn migrate(db: u64, guest: bool) -> bool needs { Native } fails { Issue } {
+priv fn migrate(db: u64, guest: bool) -> Schema needs { Native } fails { Issue } {
     apply(db, "PRAGMA trusted_schema=OFF", [])?
     apply(db, "PRAGMA foreign_keys=ON", [])?
     let schema = scalar(db, "PRAGMA user_version", [])?
     // Guest reads and ordinary posts work on earlier schemas. Only the owner
     // can migrate a profile or grant a second account work on the same line.
-    if schema == "4" { return true }
-    if guest && (schema == "1" || schema == "2" || schema == "3") { return false }
-    if guest || (schema != "0" && schema != "1" && schema != "2" && schema != "3") { fail .Storage }
+    if schema == "5" { return .Current }
+    if guest && schema == "4" { return .Archive }
+    if guest && (schema == "1" || schema == "2" || schema == "3") { return .Legacy }
+    if guest || (schema != "0" && schema != "1" && schema != "2" && schema != "3" && schema != "4") { fail .Storage }
     apply(db, "BEGIN IMMEDIATE", [])?
     errdefer rollback(db)
     // Concurrent first launches can both observe a new, empty database.
@@ -29,20 +33,23 @@ priv fn migrate(db: u64, guest: bool) -> bool needs { Native } fails { Issue } {
             """, [])?
         apply(db, "DROP TABLE jobs_previous", [])?
         index_jobs(db)?
-    } else if locked != "3" && locked != "4" { fail .Storage }
+    } else if locked != "3" && locked != "4" && locked != "5" { fail .Storage }
     // v4 is additive. The thread, its history, task records, provider
     // sessions and receipts remain in their original tables under the same IDs.
-    if locked != "4" {
+    if locked != "4" && locked != "5" {
         apply(db, """
             CREATE TABLE archived_threads (
                 thread INTEGER PRIMARY KEY REFERENCES threads,
                 archived_at INTEGER NOT NULL CHECK(archived_at>0)
             )
             """, [])?
-        apply(db, "PRAGMA user_version=4", [])?
+    }
+    if locked != "5" {
+        install_logins(db)?
+        apply(db, "PRAGMA user_version=5", [])?
     }
     apply(db, "COMMIT", [])?
-    true
+    .Current
 }
 
 priv fn install(db: u64) needs { Native } fails { Issue } {

@@ -1,0 +1,50 @@
+namespace point
+
+// Aliases live beside the thread so backups and archives keep its identity.
+// A preference can't start a job, alter an existing job or replace a session.
+priv fn install_logins(db: u64) needs { Native } fails { Issue } {
+    apply(db, """
+        CREATE TABLE thread_logins (
+            thread INTEGER NOT NULL REFERENCES threads,
+            provider TEXT NOT NULL CHECK(provider IN ('claude','codex')),
+            account TEXT NOT NULL CHECK(length(account) BETWEEN 1 AND 48),
+            PRIMARY KEY(thread,provider)
+        )
+        """, [])?
+    // Earlier desktops held choices in memory. Recover each provider's most
+    // recent choice, including a return to the default login.
+    apply(db, """
+        INSERT INTO thread_logins(thread,provider,account)
+        SELECT thread,agent,account FROM jobs
+        WHERE id IN (SELECT max(id) FROM jobs WHERE agent IN ('claude','codex') GROUP BY thread,agent)
+        AND account<>''
+        """, [])?
+}
+
+priv fn read_logins(db: u64, id: u64, mut result: wire.Response) needs { Native } fails { Issue } {
+    let rows = query(db, "SELECT provider,account FROM thread_logins WHERE thread=?", ["$id"])?
+    for row in rows {
+        if !valid_alias(row[1]) || row[1].is_empty() { fail .Storage }
+        if row[0] == "claude" { result.claude_account = row[1].clone() }
+        else if row[0] == "codex" { result.codex_account = row[1].clone() }
+        else { fail .Storage }
+    }
+}
+
+priv fn select_login(db: u64, q: wire.Request) -> wire.Response needs { Native } fails { Issue } {
+    if !q.token.is_empty() || q.thread == 0 || q.project == 0 { fail .Invalid }
+    if (q.agent != "claude" && q.agent != "codex") || !valid_alias(q.account) { fail .Agent }
+    require_open(db, q.thread)?
+    let _ = one(db, "SELECT id FROM threads WHERE id=? AND project=?", ["${q.thread}", "${q.project}"])?
+    // Update just the selected provider. Another window may have chosen a
+    // different account for the other provider while this window was open.
+    if q.account.is_empty() {
+        apply(db, "DELETE FROM thread_logins WHERE thread=? AND provider=?", ["${q.thread}", q.agent.clone()])?
+    } else {
+        apply(db, """
+            INSERT INTO thread_logins(thread,provider,account) VALUES(?,?,?)
+            ON CONFLICT(thread,provider) DO UPDATE SET account=excluded.account
+            """, ["${q.thread}", q.agent.clone(), q.account.clone()])?
+    }
+    wire.Response { ok: true, project: q.project, thread: q.thread }
+}

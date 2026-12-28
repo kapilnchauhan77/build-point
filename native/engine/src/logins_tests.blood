@@ -1,0 +1,90 @@
+namespace point
+
+test "Point keeps explicit provider choices private and scoped to their thread after reopen" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-login")?
+        defer tmp.close_quiet()
+        let home = tmp.join("profile")?
+        let repo = tmp.join("project")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        let sibling = request(wire.Request { op: "thread", title: "Other", project: 1 }, home, false)
+        let choose = wire.Request { op: "select_login", thread: id, project: 1, agent: "claude", account: "studio-07" }
+        let read = wire.Request { op: "read", thread: id }
+        assert request(choose, home, false).ok
+        choose.agent = "codex"
+        choose.account = "blue_team"
+        assert request(choose, home, false).ok
+        let saved = request(read, home, false)
+        assert saved.ok && saved.claude_account == "studio-07" && saved.codex_account == "blue_team"
+        assert saved.lines.is_empty() && saved.jobs.is_empty()
+        let other = request(wire.Request { op: "read", thread: sibling.thread }, home, false)
+        assert other.ok && other.claude_account == "" && other.codex_account == ""
+        let link = request(wire.Request { op: "grant", name: "Peer", role: "contributor", thread: id }, home, false)
+        let shared = request(wire.Request { op: "read", token: link.token.clone() }, home, true)
+        assert shared.ok && !std.json.encode(shared).contains("studio-07") && !std.json.encode(shared).contains("blue_team")
+        assert !std.json.encode(request(wire.Request { op: "fleet" }, home, false)).contains("blue_team")
+        choose.token = link.token.clone()
+        choose.account = "different"
+        assert !request(choose, home, true).ok && !request(choose, home, false).ok
+        choose.token = ""
+        choose.project = 8
+        assert !request(choose, home, false).ok
+        choose.project = 1
+        choose.account = "wrong/value"
+        assert !request(choose, home, false).ok
+        choose.account = ""
+        assert request(choose, home, false).ok
+        assert request(wire.Request { op: "revoke", grant: link.grants[0].id }, home, false).ok
+        assert request(wire.Request { op: "archive", thread: id }, home, false).ok
+        choose.agent = "claude"
+        assert request(choose, home, false).archived
+        assert request(wire.Request { op: "restore", thread: id }, home, false).ok
+        let restored = request(read, home, false)
+        assert restored.ok && restored.claude_account == "studio-07" && restored.codex_account.is_empty()
+    }
+}
+
+test "Point owner migrates previous logins atomically and guest requests cannot wake an upgrading worker" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-accounts")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        let link = request(wire.Request { op: "grant", thread: id, name: "Guest", role: "contributor",
+            agents: ["navigator"] }, home, false)
+        let before = wire.Request { op: "post", thread: id, client: "earlier", body: "test",
+            agents: ["claude","codex"], claude_account: "first", codex_account: "prior" }
+        assert request(before, home, false).ok
+        before.client = "later"
+        before.claude_account = "latest"
+        before.codex_account = ""
+        assert request(before, home, false).ok
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        apply(db, "DROP TABLE thread_logins", [])?
+        apply(db, "PRAGMA user_version=4", [])?
+        let q = wire.Request { op: "post", client: "guest", body: "Hello", token: link.token.clone() }
+        assert request(q, home, true).ok
+        q.client = "scan"
+        q.agents = ["navigator"]
+        assert request(q, home, true).error == explanation(.Upgrade)
+        assert scalar(db, "PRAGMA user_version", [])? == "4"
+        let read = wire.Request { op: "read", thread: id }
+        apply(db, "CREATE VIEW thread_logins AS SELECT id FROM threads", [])?
+        assert !request(read, home, false).ok
+        assert scalar(db, "PRAGMA user_version", [])? == "4"
+        apply(db, "DROP VIEW thread_logins", [])?
+        let after = request(read, home, false)
+        assert after.ok && after.lines.len() == 3 && after.jobs.len() == 4
+        assert after.claude_account == "latest" && after.codex_account == ""
+        assert scalar(db, "PRAGMA user_version", [])? == "5"
+        assert request(q, home, true).ok
+        assert request(before, home, false).revision == after.lines[1].id
+        let updated = request(read, home, false)
+        assert updated.ok && updated.lines.len() == 4 && updated.jobs.len() == 5
+        assert query(db, "PRAGMA foreign_key_check", [])?.is_empty()
+    }
+}

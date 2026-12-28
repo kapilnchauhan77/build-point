@@ -12,9 +12,11 @@ priv fn read_text(ptr: u64, limit: u64) -> str needs { Gtk } {
 
 priv fn status(win: u64, text: std.ffi.CStr) needs { Gtk } {
     Gtk.label_text(Gtk.get(win, c"notice"), text)
+    if Gtk.get(win, c"source_count") > 1 { Gtk.tooltip(Gtk.get(win, c"notice"), text) }
 }
 
 priv fn show_title(win: u64, view: u64) needs { Gtk } {
+    if Gtk.get(win, c"opened") == 0 { status(win, c"Check address"); return }
     let title = read_text(Gtk.title(view), TITLE_LIMIT)
     let metadata = if Gtk.get(win, c"send") == 0 { "Private   $title" }
         else { outbound(read_text(Gtk.uri(view), ADDRESS_LIMIT), title) }
@@ -34,6 +36,7 @@ priv fn ready(win: u64, allowed: bool) needs { Gtk } {
         Gtk.enable(Gtk.get(win, c"paste"), enabled)
         Gtk.enable(Gtk.get(win, c"keep"), enabled)
         Gtk.enable(Gtk.get(win, c"send_text"), enabled)
+        if Gtk.get(win, c"source_count") > 1 { Gtk.enable(Gtk.get(win, c"selection"), enabled) }
     }
     Gtk.put(win, c"ready", if allowed { 1 } else { 0 })
 }
@@ -119,6 +122,8 @@ pub fn click(source: u64, win: u64) needs { Gtk, std.os.Libc } {
         if source == Gtk.get(win, c"back") { Gtk.previous(view) }
         else if source == Gtk.get(win, c"next") { Gtk.next(view) }
         else if source == Gtk.get(win, c"reload") { Gtk.reload(view) }
+        else if source == Gtk.get(win, c"source_prev") { step_source(win, true) }
+        else if source == Gtk.get(win, c"source_next") { step_source(win, false) }
         else if source == Gtk.get(win, c"find") { open_find(win) }
         else if source == Gtk.get(win, c"query") || source == Gtk.get(win, c"find_next") { find_on_page(win, false) }
         else if source == Gtk.get(win, c"find_prev") { find_on_page(win, true) }
@@ -138,15 +143,18 @@ pub fn click(source: u64, win: u64) needs { Gtk, std.os.Libc } {
 pub fn key_press(_keys: u64, key: u32, _code: u32, mods: u32, win: u64) -> i32 needs { Gtk } {
     if std.os.target() is .Linux {
         let view = Gtk.get(win, c"view")
-        if (mods & 4) != 0 && (key == 102 || key == 70) { open_find(win) }
+        if (mods & 4) != 0 && (key == 0xff55 || key == 0xff56) && Gtk.get(win, c"source_count") > 1 {
+            step_source(win, key == 0xff55)
+        }
+        else if (mods & 4) != 0 && (key == 102 || key == 70) { open_find(win) }
         else if key == 0xff1b && Gtk.get(win, c"finding") != 0 { dismiss_find(win, true) }
         else if (mods & 4) != 0 && key == 108 {
             let field = Gtk.get(win, c"address")
             let _ = Gtk.focus(field)
             Gtk.select_all(field, 0, -1)
         } else if (mods & 4) != 0 && key == 119 { Gtk.quit(Gtk.get(win, c"events")) }
-        else if (mods & 8) != 0 && key == 0xff51 { Gtk.previous(view) }
-        else if (mods & 8) != 0 && key == 0xff53 { Gtk.next(view) }
+        else if (mods & 8) != 0 && key == 0xff51 && Gtk.get(win, c"opened") != 0 { Gtk.previous(view) }
+        else if (mods & 8) != 0 && key == 0xff53 && Gtk.get(win, c"opened") != 0 { Gtk.next(view) }
         else if (mods & 4) != 0 && key == 114 || key == 0xffc2 {
             if Gtk.get(win, c"opened") != 0 { Gtk.reload(view) }
         }
@@ -173,7 +181,7 @@ pub fn decide(_view: u64, decision: u64, kind: i32, win: u64) -> i32 needs { Gtk
         if Gtk.get(win, c"opened") != 0 && request != 0 &&
             address(read_text(Gtk.request_uri(request), ADDRESS_LIMIT)).is_some() { return 0 }
         Gtk.ignore(decision)
-        status(win, c"Blocked an unsupported address, download or pop-up.")
+        if Gtk.get(win, c"opened") != 0 { status(win, c"Blocked an unsupported address, download or pop-up.") }
     }
     1
 }
@@ -181,6 +189,7 @@ pub fn decide(_view: u64, decision: u64, kind: i32, win: u64) -> i32 needs { Gtk
 @c_fn("bp_browser_load")
 pub fn load_changed(view: u64, event: i32, win: u64) needs { Gtk } {
     if std.os.target() is .Linux {
+        if Gtk.get(win, c"opened") == 0 { return }
         show_address(win, view)
         if event == 0 {
             ready(win, false)
@@ -200,6 +209,7 @@ pub fn load_changed(view: u64, event: i32, win: u64) needs { Gtk } {
 @c_fn("bp_browser_notify")
 pub fn uri_changed(view: u64, _spec: u64, win: u64) needs { Gtk } {
     if std.os.target() is .Linux {
+        if Gtk.get(win, c"opened") == 0 { return }
         // A same-document navigation can change the URL without starting a load.
         dismiss_find(win, false)
         let field = Gtk.get(win, c"selection")
@@ -218,6 +228,7 @@ pub fn title_changed(view: u64, _spec: u64, win: u64) needs { Gtk } {
 @c_fn("bp_browser_stopped")
 pub fn stopped(_view: u64, _reason: i32, win: u64) needs { Gtk } {
     if std.os.target() is .Linux {
+        if Gtk.get(win, c"opened") == 0 { return }
         Gtk.put(win, c"committed", 0)
         ready(win, false)
         status(win, c"The page stopped. Reload to try again.")
@@ -227,6 +238,7 @@ pub fn stopped(_view: u64, _reason: i32, win: u64) needs { Gtk } {
 @c_fn("bp_browser_failed")
 pub fn failed(_view: u64, _event: i32, _uri: u64, _error: u64, win: u64) -> i32 needs { Gtk } {
     if std.os.target() is .Linux {
+        if Gtk.get(win, c"opened") == 0 { return 1 }
         Gtk.put(win, c"committed", 0)
         ready(win, false)
         status(win, c"Could not load this page. Check the address and try again.")

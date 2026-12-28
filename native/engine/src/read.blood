@@ -1,38 +1,64 @@
 namespace point
 
+// Share the deadline test between totals, selection and the displayed state.
+// Only this fixed SQL fragment is interpolated. ?1 is the snapshot time.
+priv const LIVE_LEASE: str = "(typeof(deadline)='integer' AND deadline>?1 AND length(lease)=64)"
+
+priv fn active_total(db: u64, thread_id: u64, now: u64) -> u64 needs { Native } fails { Issue } {
+    let count = if thread_id == 0 {
+        scalar(db, """
+            SELECT count(*) FROM jobs WHERE state IN ('queued','running')
+            AND (state='queued' OR $LIVE_LEASE)
+            AND thread NOT IN (SELECT thread FROM archived_threads)
+            """, ["$now"])?
+    } else {
+        scalar(db, """
+            SELECT count(*) FROM jobs INDEXED BY by_project_jobs
+            WHERE thread=?2 AND project=(SELECT project FROM threads WHERE id=?2)
+            AND state IN ('queued','running') AND (state='queued' OR $LIVE_LEASE)
+            """, ["$now", "$thread_id"])?
+    }
+    number(count)?
+}
+
 // The owner sees job status. Prompts, provider session ids and worker leases
 // travel only on a successful worker claim.
 priv fn statuses(db: u64, thread_id: u64, now: u64) -> Vec<wire.Job> needs { Native } fails { Issue } {
     // A zero thread is reserved for the owner fleet. Omit free-form error
-    // details there, as they can include local paths. Keep running tasks
-    // cancellable even behind a burst of newer queued or completed jobs.
+    // details there, as they can include local paths. Reserve slots for live
+    // work, running first. Fill only the remaining slots with recent history
+    // before sorting the visible rows in their ordinary display order.
     let rows = if thread_id == 0 {
         query(db, """
-        WITH recent AS (
-            SELECT id,state,updated FROM jobs WHERE thread NOT IN (SELECT thread FROM archived_threads)
-            ORDER BY updated DESC,id DESC LIMIT 80
-        ), active AS (
-            SELECT id,state,updated FROM jobs WHERE state='running'
-            AND thread NOT IN (SELECT thread FROM archived_threads) ORDER BY updated DESC,id DESC LIMIT 80
-        ), candidates AS (SELECT * FROM recent UNION SELECT * FROM active)
+        WITH active AS (
+            SELECT id FROM jobs WHERE state IN ('queued','running') AND (state='queued' OR $LIVE_LEASE)
+            AND thread NOT IN (SELECT thread FROM archived_threads)
+            ORDER BY state='running' DESC,updated DESC,id DESC LIMIT 80
+        ), recent AS (
+            SELECT id FROM jobs WHERE thread NOT IN (SELECT thread FROM archived_threads)
+            AND id NOT IN (SELECT id FROM active)
+            ORDER BY updated DESC,id DESC LIMIT 80 - (SELECT count(*) FROM active)
+        )
         SELECT id,line,agent,account,started,updated,writable,'',project,thread,
-               CASE WHEN state='running' AND deadline<=? THEN 'expired' ELSE state END
-        FROM jobs WHERE id IN (
-            SELECT id FROM candidates ORDER BY state='running' DESC,updated DESC,id DESC LIMIT 80
-        ) ORDER BY updated DESC,id DESC
+               CASE WHEN state='running' AND NOT $LIVE_LEASE THEN 'expired' ELSE state END
+        FROM jobs WHERE id IN (SELECT id FROM active UNION ALL SELECT id FROM recent)
+        ORDER BY updated DESC,id DESC
         """, ["$now"])?
     } else {
         query(db, """
-        WITH recent AS (
-            SELECT id,state FROM jobs WHERE thread=?2 ORDER BY id DESC LIMIT 80
-        ), active AS (
-            SELECT id,state FROM jobs WHERE thread=?2 AND state='running' ORDER BY id DESC LIMIT 80
-        ), candidates AS (SELECT * FROM recent UNION SELECT * FROM active)
+        WITH active AS (
+            SELECT id FROM jobs INDEXED BY by_project_jobs
+            WHERE thread=?2 AND project=(SELECT project FROM threads WHERE id=?2)
+            AND state IN ('queued','running') AND (state='queued' OR $LIVE_LEASE)
+            ORDER BY state='running' DESC,id DESC LIMIT 80
+        ), recent AS (
+            SELECT id FROM jobs WHERE thread=?2 AND id NOT IN (SELECT id FROM active)
+            ORDER BY id DESC LIMIT 80 - (SELECT count(*) FROM active)
+        )
         SELECT id,line,agent,account,started,updated,writable,error,project,thread,
-               CASE WHEN state='running' AND deadline<=?1 THEN 'expired' ELSE state END
-        FROM jobs WHERE id IN (
-            SELECT id FROM candidates ORDER BY state='running' DESC,id DESC LIMIT 80
-        ) ORDER BY id DESC
+               CASE WHEN state='running' AND NOT $LIVE_LEASE THEN 'expired' ELSE state END
+        FROM jobs WHERE id IN (SELECT id FROM active UNION ALL SELECT id FROM recent)
+        ORDER BY id DESC
         """, ["$now", "$thread_id"])?
     }
     let jobs: Vec<wire.Job> = []
@@ -81,6 +107,7 @@ priv fn snapshot(db: u64, who: Principal, after: u64, now: u64, before: u64 = 0)
         response.project = number(info[0])?
         response.grants = active_grants(db, id, now)?
         response.jobs = statuses(db, id, now)?
+        response.active_tasks = active_total(db, id, now)?
         response.threads.push(wire.Thread {
             id, project: response.project, title: response.title.clone(), updated: number(info[2])?,
         })

@@ -36,6 +36,10 @@ static NSString *fieldText(NSTextField *field) {
 @property(nonatomic) BOOL searched;
 @property(nonatomic, strong) NSButton *back, *forward, *reload, *sendURL, *sendText;
 @property(nonatomic, strong) NSButton *pasteSelection, *keep, *clear, *finish;
+@property(nonatomic, copy) NSArray<NSString *> *sources;
+@property(nonatomic) NSUInteger sourceIndex;
+@property(nonatomic, strong) NSButton *previousSource, *nextSource;
+@property(nonatomic, strong) NSTextField *sourcePosition, *sourcePrompt;
 @property(nonatomic, strong) NSPopUpButton *remove;
 @property(nonatomic, strong) NSScrollView *review;
 @property(nonatomic, strong) NSLayoutConstraint *reviewHeight;
@@ -77,9 +81,55 @@ static NSString *fieldText(NSTextField *field) {
     [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
     [page addItemWithTitle:@"Open Location" action:@selector(location:) keyEquivalent:@"l"].target = self;
     [page addItemWithTitle:@"Find on Page" action:@selector(showFind:) keyEquivalent:@"f"].target = self;
+    if (self.sources.count > 1) {
+        NSMenuItem *previous = [page addItemWithTitle:@"Previous Source" action:@selector(reviewPrevious:)
+            keyEquivalent:[NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey]];
+        NSMenuItem *next = [page addItemWithTitle:@"Next Source" action:@selector(reviewNext:)
+            keyEquivalent:[NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey]];
+        previous.target = next.target = self;
+        previous.keyEquivalentModifierMask = next.keyEquivalentModifierMask =
+            NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    }
     [page addItemWithTitle:@"Reload" action:@selector(refresh:) keyEquivalent:@"r"].target = self;
     [page addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
     NSApp.mainMenu = root;
+}
+
+- (void)updateSourcePosition {
+    self.sourcePosition.stringValue = [NSString stringWithFormat:@"%lu of %lu",
+        (unsigned long)(self.sourceIndex + 1), (unsigned long)self.sources.count];
+    self.previousSource.enabled = self.sourceIndex > 0;
+    self.nextSource.enabled = self.sourceIndex + 1 < self.sources.count;
+}
+
+- (void)reviewSource:(NSUInteger)index {
+    if (!self.agent || self.sent || index >= self.sources.count || index == self.sourceIndex) return;
+    if (fieldText(self.selection).length) {
+        self.notice.stringValue = @"Keep or clear text";
+        self.selection.enabled = YES;
+        [self.window makeFirstResponder:self.selection];
+        return;
+    }
+    // Never give the next URL to WebKit until the owner invokes Open.
+    self.opened = NO;
+    [self update:NO];
+    [self.web stopLoading];
+    self.web.hidden = YES;
+    self.sourcePrompt.hidden = NO;
+    self.sourceIndex = index;
+    [self updateSourcePosition];
+    self.address.currentEditor.string = self.sources[index];
+    self.address.stringValue = self.sources[index];
+    self.notice.stringValue = @"Check address";
+    [self.address selectText:self];
+}
+
+- (void)reviewPrevious:(id)sender {
+    if (self.previousSource.enabled) [self reviewSource:self.sourceIndex - 1];
+}
+
+- (void)reviewNext:(id)sender {
+    if (self.nextSource.enabled) [self reviewSource:self.sourceIndex + 1];
 }
 
 - (NSView *)makeFindRow {
@@ -213,7 +263,16 @@ static NSString *fieldText(NSTextField *field) {
         self.pasteSelection = [self button:@"Paste selection" action:@selector(pasteSelection:)];
         self.pasteSelection.toolTip = @"Copy text on the page, then paste it into the field below for review.";
         [self.notice setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
-        [rows addObject:[NSStackView stackViewWithViews:@[self.notice, self.pasteSelection]]];
+        if (self.sources.count > 1) {
+            self.previousSource = [self button:@"Previous source" action:@selector(reviewPrevious:)];
+            self.nextSource = [self button:@"Next source" action:@selector(reviewNext:)];
+            self.previousSource.toolTip = @"Review the previous address (⌘⌥←)";
+            self.nextSource.toolTip = @"Review the next address (⌘⌥→)";
+            self.sourcePosition = [NSTextField labelWithString:@""];
+            [self updateSourcePosition];
+            [rows addObject:[NSStackView stackViewWithViews:@[self.previousSource, self.sourcePosition,
+                self.nextSource, self.notice, self.pasteSelection]]];
+        } else [rows addObject:[NSStackView stackViewWithViews:@[self.notice, self.pasteSelection]]];
         self.saved = @"";
         self.review = [NSTextView scrollableTextView];
         NSTextView *list = (NSTextView *)self.review.documentView;
@@ -255,6 +314,16 @@ static NSString *fieldText(NSTextField *field) {
         last = row.bottomAnchor;
     }
     [last constraintEqualToAnchor:content.bottomAnchor constant:-8].active = YES;
+    if (self.sources.count > 1) {
+        self.web.hidden = YES;
+        self.sourcePrompt = [NSTextField labelWithString:@"Review the address above. Choose Open to load this source."];
+        self.sourcePrompt.translatesAutoresizingMaskIntoConstraints = NO;
+        [content addSubview:self.sourcePrompt];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.sourcePrompt.centerXAnchor constraintEqualToAnchor:self.web.centerXAnchor],
+            [self.sourcePrompt.centerYAnchor constraintEqualToAnchor:self.web.centerYAnchor]
+        ]];
+    }
     [self.web addObserver:self forKeyPath:@"URL" options:0 context:NULL];
     [self.web addObserver:self forKeyPath:@"title" options:0 context:NULL];
     [self update:NO];
@@ -271,16 +340,18 @@ static NSString *fieldText(NSTextField *field) {
     if (!ready) [self dismissFind:nil];
     if (@available(macOS 11.0, *)) self.findButton.enabled = ready;
     else self.findButton.enabled = NO;
-    self.back.enabled = self.web.canGoBack;
-    self.forward.enabled = self.web.canGoForward;
+    self.back.enabled = self.opened && self.web.canGoBack;
+    self.forward.enabled = self.opened && self.web.canGoForward;
     self.reload.enabled = self.opened;
     self.sendURL.enabled = ready;
     self.sendText.enabled = ready;
     self.pasteSelection.enabled = ready;
     self.keep.enabled = ready;
+    if (self.sources.count > 1) self.selection.enabled = ready;
 }
 
 - (void)showTitle {
+    if (!self.opened) { self.notice.stringValue = @"Check address"; return; }
     NSString *title = self.web.title ?: @"";
     if (self.agent) {
         self.research((__bridge void *)self, utf8(self.saved), -3, utf8(self.web.URL.absoluteString), utf8(title), "");
@@ -293,6 +364,7 @@ static NSString *fieldText(NSTextField *field) {
 }
 
 - (void)observeValueForKeyPath:(NSString *)key ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if (!self.opened) return;
     if ([key isEqualToString:@"URL"]) {
         [self dismissFind:nil];
         [self clearSelectionField];
@@ -303,8 +375,8 @@ static NSString *fieldText(NSTextField *field) {
 }
 
 - (void)location:(id)sender { [self.address selectText:sender]; }
-- (void)previous:(id)sender { [self.web goBack]; }
-- (void)next:(id)sender { [self.web goForward]; }
+- (void)previous:(id)sender { if (self.opened) [self.web goBack]; }
+- (void)next:(id)sender { if (self.opened) [self.web goForward]; }
 - (void)refresh:(id)sender { if (self.opened) [self.web reload]; }
 
 - (void)open:(id)sender {
@@ -315,6 +387,8 @@ static NSString *fieldText(NSTextField *field) {
         return;
     }
     self.opened = YES;
+    self.sourcePrompt.hidden = YES;
+    self.web.hidden = NO;
     [self update:NO];
     [self.web loadRequest:[NSURLRequest requestWithURL:url]];
     [self.window makeFirstResponder:self.web];
@@ -413,24 +487,26 @@ static NSString *fieldText(NSTextField *field) {
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)action
     decisionHandler:(void (^)(WKNavigationActionPolicy))reply {
     BOOL ok = self.opened && action.targetFrame && self.allowed(utf8(action.request.URL.absoluteString));
-    if (!ok) self.notice.stringValue = @"Blocked an unsupported address or pop-up.";
+    if (!ok && self.opened) self.notice.stringValue = @"Blocked an unsupported address or pop-up.";
     reply(ok ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
 - (void)webView:(WKWebView *)web decidePolicyForNavigationResponse:(WKNavigationResponse *)response
     decisionHandler:(void (^)(WKNavigationResponsePolicy))reply {
-    BOOL ok = response.canShowMIMEType && self.allowed(utf8(response.response.URL.absoluteString));
-    if (!ok) self.notice.stringValue = @"Blocked a download or unsupported address.";
+    BOOL ok = self.opened && response.canShowMIMEType && self.allowed(utf8(response.response.URL.absoluteString));
+    if (!ok && self.opened) self.notice.stringValue = @"Blocked a download or unsupported address.";
     reply(ok ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
 }
 
 - (void)webView:(WKWebView *)web didStartProvisionalNavigation:(WKNavigation *)navigation {
+    if (!self.opened) return;
     [self clearSelectionField];
     self.notice.stringValue = @"Loading…";
     [self update:NO];
 }
 
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
+    if (!self.opened) return;
     NSString *url = web.URL.absoluteString;
     if (!self.allowed(utf8(url))) { [self update:NO]; return; }
     self.address.stringValue = url;
@@ -439,7 +515,7 @@ static NSString *fieldText(NSTextField *field) {
 }
 
 - (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    if (error.code == NSURLErrorCancelled) return;
+    if (!self.opened || error.code == NSURLErrorCancelled) return;
     self.notice.stringValue = @"Could not load this page. Check the address and try again.";
     [self update:NO];
 }
@@ -449,6 +525,7 @@ static NSString *fieldText(NSTextField *field) {
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)web {
+    if (!self.opened) return;
     self.notice.stringValue = @"The page stopped. Reload to try again.";
     [self update:NO];
 }
@@ -488,7 +565,7 @@ void bp_browser_review(void *owner, const char *saved, const char *preview, int3
     [host displaySaved:[NSString stringWithUTF8String:saved] preview:[NSString stringWithUTF8String:preview] count:count];
 }
 
-int32_t bp_browser_open(const char *url, int32_t agent, BPAllowed allowed, BPSend send, BPResearch research) {
+int32_t bp_browser_open(const char *sources, int32_t agent, BPAllowed allowed, BPSend send, BPResearch research) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -497,7 +574,11 @@ int32_t bp_browser_open(const char *url, int32_t agent, BPAllowed allowed, BPSen
         host.allowed = allowed;
         host.capture = send;
         host.research = research;
-        [host present:[NSString stringWithUTF8String:url]];
+        // Blood has already validated and normalized this in-memory list.
+        host.sources = [[NSString stringWithUTF8String:sources] componentsSeparatedByString:@"\n"];
+        if (!host.sources.count || host.sources.count > 5 || (!host.agent && host.sources.count > 1)) return 1;
+        for (NSString *url in host.sources) if (!allowed(utf8(url))) return 1;
+        [host present:host.sources.firstObject];
         [NSApp run];
         return host.agent && !host.sent ? 3 : 0;
     }

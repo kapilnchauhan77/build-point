@@ -1,0 +1,60 @@
+namespace browser
+
+priv fn source_position(win: u64, index: u64) needs { Gtk } {
+    let count = Gtk.get(win, c"source_count")
+    Gtk.put(win, c"source_index", index)
+    Gtk.enable(Gtk.get(win, c"source_prev"), if index == 0 { 0 } else { 1 })
+    Gtk.enable(Gtk.get(win, c"source_next"), if index + 1 < count { 1 } else { 0 })
+    provide { std.mem.Arena } {
+        let .Ok(position) = try std.ffi.CStr.from_str("${index + 1} of $count") else { return }
+        Gtk.label_text(Gtk.get(win, c"source_position"), position)
+    }
+}
+
+priv fn source_controls(win: u64, bar: u64) needs { Gtk } {
+    let previous = button(win, bar, c"source_prev", c"Previous source")
+    Gtk.tooltip(previous, c"Review the previous address (Ctrl+Page Up)")
+    let position = Gtk.label(c"")
+    Gtk.put(win, c"source_position", position)
+    Gtk.add(bar, position)
+    let next = button(win, bar, c"source_next", c"Next source")
+    Gtk.tooltip(next, c"Review the next address (Ctrl+Page Down)")
+    source_position(win, 0)
+}
+
+// Staging a source never calls the network loader. Ignore late events from
+// the previous page until the owner approves an address with Open or Enter.
+priv fn step_source(win: u64, backwards: bool) needs { Gtk } {
+    let count = Gtk.get(win, c"source_count")
+    let current = Gtk.get(win, c"source_index")
+    if count < 2 || (backwards && current == 0) || (!backwards && current + 1 >= count) { return }
+    let index = if backwards { current - 1 } else { current + 1 }
+    let selection = Gtk.get(win, c"selection")
+    if Gtk.bounded_len(Gtk.value(selection), 1) != 0 {
+        status(win, c"Keep or clear text")
+        Gtk.enable(selection, 1)
+        let _ = Gtk.focus_entry(selection)
+        return
+    }
+    let pages = read_text(Gtk.get(win, c"sources"), SOURCE_INPUT_LIMIT).split("\n")
+    if pages.len() != count { return }
+    let view = Gtk.get(win, c"view")
+    let entry = Gtk.get(win, c"address")
+    provide { std.mem.Arena } {
+        let .Ok(address) = try std.ffi.CStr.from_str(pages[index]) else { return }
+        Gtk.put(win, c"opened", 0)
+        Gtk.put(win, c"committed", 0)
+        ready(win, false)
+        Gtk.stop(view)
+        Gtk.visible(view, 0)
+        Gtk.visible(Gtk.get(win, c"consent"), 1)
+        Gtk.enable(Gtk.get(win, c"back"), 0)
+        Gtk.enable(Gtk.get(win, c"next"), 0)
+        Gtk.enable(Gtk.get(win, c"reload"), 0)
+        Gtk.set(entry, address)
+        Gtk.position(entry, 0)
+        let _ = Gtk.focus_entry(entry)
+    }
+    source_position(win, index)
+    status(win, c"Check address")
+}

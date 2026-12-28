@@ -23,6 +23,7 @@ export BUILD_POINT_HOME="$scratch/profile"
 "${runner[@]}" --frozen test --engine native --release --guard
 "$out/build-point-worker-smoke" --slow
 "$out/build-point-extensions-smoke"
+python3 -IB engine/tests/installed.py "$out"
 python3 -IB mobile/tests/smoke.py "$out"
 DESTDIR="$scratch/install" bash "$tools/install.sh"
 "$scratch/install$HOME/.local/bin/build-point-native" --version

@@ -98,7 +98,8 @@ test "Mobile refuses a superseded or stale cancellation and pins the paired data
         let discard = Head { route: .Discard, cookie: cookie.clone() }
         let confirm = Head { route: .Confirm, cookie: cookie.clone() }
         let form = Form { csrf: state.sessions[0].csrf.clone(), action: state.sessions[0].pending.id.clone() }
-        assert respond(mut state, discard, form, 103)?.status == 303
+        let dropped = respond(mut state, discard, form, 103)?
+        assert dropped.status == 303 && packed(dropped).to_str()?.contains("Location: /mobile/tasks\r\n")
         form.confirmed = true
         assert (try respond(mut state, confirm, form, 104)).is_err()
         input.csrf = state.sessions[0].csrf.clone()
@@ -116,5 +117,124 @@ test "Mobile refuses a superseded or stale cancellation and pins the paired data
         assert (try owner_read(state.home, scope, 0)).is_err()
         unpair(mut state)
         assert state.sessions.is_empty()
+    }
+}
+
+test "Mobile speaker labels match the role reading the same transcript" {
+    let view = wire.Response { thread: 1, role: "owner", lines: [
+        wire.Line { kind: "user", author: "You" },
+        wire.Line { kind: "guest", author: "Pat & Kim" },
+        wire.Line { kind: "assistant", author: "claude" },
+        wire.Line { kind: "assistant", author: "codex" },
+        wire.Line { kind: "assistant", author: "review" },
+        wire.Line { kind: "assistant", author: "navigator" },
+        wire.Line { kind: "assistant", author: "Legacy <name>" },
+    ] }
+    let owner = feed(view, "", "", 100, .Feed, Owner { thread: 1 })
+    view.role = "viewer"
+    let guest = feed(view, "", "", 100, .Paused)
+    assert owner.contains("<bdi>You</bdi>") && !owner.contains("<bdi>Host</bdi>")
+    assert guest.contains("<bdi>Host</bdi>") && !guest.contains("<bdi>You</bdi>")
+    for name in ["Pat &amp; Kim", "Claude", "Codex", "Review", "Navigator", "Legacy &lt;name&gt;"] {
+        assert owner.contains("<bdi>$name</bdi>") && guest.contains("<bdi>$name</bdi>")
+    }
+}
+
+test "Mobile owner cancellation reveals the next queued task while a guest sees the total only" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-phone-queue")?
+        defer tmp.close_quiet()
+        let state = State { home: tmp.join("profile")? }
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let grant = grant_for(state.home, repo, "viewer")
+        let code = issue(mut state, Control { op: "pair", thread: grant.thread }, 100)
+        let cookie = sign_in_for(mut state, wire.Response { token: code.token.clone() }, 101)?
+        let scope = state.sessions[0].owner.clone()
+        let oldest = 0u64
+        for n in 0..81 {
+            let q = wire.Request {
+                op: "post", thread: grant.thread, body: "Mock", client: "mock-$n", agent: "review",
+            }
+            assert point.request(q, state.home, false).ok
+            if n == 0 { oldest = owner_read(state.home, scope, 0)?.jobs[0].id }
+        }
+        let view = owner_read(state.home, scope, 0)?
+        assert view.active_tasks == 81 && view.jobs.len() == 80
+        let head = Head { route: .Feed, cookie }
+        assert respond(mut state, head, Form {}, 102)?.body.contains("81 active tasks · 80 shown")
+        let guest = feed(read_guest(state.home, grant.token), "", "", 102, .Feed)
+        assert guest.contains("81 active tasks") && !guest.contains("shown") && !guest.contains("/mobile/tasks")
+        head.route = .TaskPaused
+        let list = respond(mut state, head, Form {}, 103)?
+        assert list.body.contains("Showing 80 of 81 active tasks") && !list.body.contains("http-equiv")
+        assert !list.body.contains("Task #$oldest ·")
+        head.route = .Cancel
+        let ask = Form { csrf: state.sessions[0].csrf.clone(), job: view.jobs[0].id }
+        let _ = respond(mut state, head, ask, 104)?
+        head.route = .Confirm
+        let approve = Form {
+            csrf: state.sessions[0].csrf.clone(), action: state.sessions[0].pending.id.clone(), confirmed: true,
+        }
+        let redirect = respond(mut state, head, approve, 105)?
+        assert redirect.status == 303 && !redirect.wake
+        assert packed(redirect).to_str()?.contains("Location: /mobile/tasks\r\n")
+        head.route = .Tasks
+        let current = respond(mut state, head, Form {}, 106)?
+        assert current.body.contains("Task cancelled.") && current.body.contains("80 active tasks")
+        assert !current.body.contains("Showing ") && current.body.contains("Task #$oldest ·")
+        assert !respond(mut state, head, Form {}, 107)?.body.contains("Task cancelled.")
+        assert read_guest(state.home, grant.token).active_tasks == 80
+    }
+}
+
+test "Mobile archived owner view clears pending work and permits rechecking the same pairing" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-phone-archive")?
+        defer tmp.close_quiet()
+        let state = State { home: tmp.join("profile")? }
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let grant = grant_for(state.home, repo, "viewer")
+        let code = issue(mut state, Control { op: "pair", thread: grant.thread }, 100)
+        let cookie = sign_in_for(mut state, wire.Response { token: code.token.clone() }, 101)?
+        let head = Head { route: .Send, cookie }
+        let send = Form {
+            csrf: state.sessions[0].csrf.clone(), client: random_id()?, body: "Pending", agents: ["review"],
+        }
+        let _ = respond(mut state, head, send, 102)?
+        let stale = Form {
+            csrf: state.sessions[0].csrf.clone(), action: state.sessions[0].pending.id.clone(), confirmed: true,
+        }
+        assert opaque(stale.action)
+        let revoke = wire.Request { op: "revoke", grant: grant.grants[0].id }
+        assert point.request(revoke, state.home, false).ok
+        let q = wire.Request { op: "archive", thread: grant.thread, project: state.sessions[0].owner.project }
+        assert point.request(q, state.home, false).ok
+        head.route = .Tasks
+        let paused = respond(mut state, head, Form {}, 103)?
+        assert paused.status == 200 && paused.body.contains("Thread archived")
+        assert paused.body.contains("Check again") && paused.body.contains("Sign out")
+        assert !paused.body.contains("http-equiv") && !paused.body.contains("&lt;img")
+        assert state.sessions[0].pending.id.is_empty() && state.sessions[0].owner.thread == grant.thread
+        q.op = "restore"
+        assert point.request(q, state.home, false).ok
+        head.route = .Confirm
+        assert (try respond(mut state, head, stale, 104)).is_err()
+        head.route = .Feed
+        let current = respond(mut state, head, Form {}, 105)?
+        assert current.body.contains("&lt;img") && !current.body.contains("Pending")
+        assert owner_read(state.home, state.sessions[0].owner, 0)?.jobs.is_empty()
+        // An owner can also submit a form opened just before the desktop archived the thread.
+        q.op = "archive"
+        assert point.request(q, state.home, false).ok
+        head.route = .Send
+        send.csrf = state.sessions[0].csrf.clone()
+        let redirect = respond(mut state, head, send, 106)?
+        assert redirect.status == 303 && !redirect.wake && !redirect.back_to_tasks
+        assert state.sessions[0].csrf != send.csrf && state.sessions[0].pending.id.is_empty()
+        head.route = .Leave
+        let leave = Form { csrf: state.sessions[0].csrf.clone() }
+        assert respond(mut state, head, leave, 107)?.clear && state.sessions.is_empty()
     }
 }

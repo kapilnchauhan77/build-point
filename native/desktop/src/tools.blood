@@ -85,9 +85,13 @@ priv fn phone_ready(s: State) -> bool {
     s.page == .Mobile && s.server && s.server_live && !guest(s)
 }
 
+priv fn available_login(s: State, agent: str) -> bool {
+    let name = if agent == "claude" { s.claude.clone() } else { s.codex.clone() }
+    name.is_empty() || s.accounts.contains("$agent/$name")
+}
+
 priv fn phone_accounts(s: State) -> bool {
-    (s.claude.is_empty() || s.accounts.contains("claude/${s.claude}")) &&
-        (s.codex.is_empty() || s.accounts.contains("codex/${s.codex}"))
+    !s.loading_logins && available_login(s, "claude") && available_login(s, "codex")
 }
 
 // A pairing code never enters the transcript, a page field or the invite list.
@@ -142,6 +146,7 @@ priv fn tool(mut s: State, op: str) {
         }
     }
     if op == "open" || op == "agent" {
+        if s.page != .Browser || (op == "open" && s.sources.len() > 1) { return }
         let url = s.url.trim()
         if url.len() > 4096 || url.contains("\n") || url.contains("\r") || url.contains("\0") {
             s.notice = "Use a single web address."
@@ -279,9 +284,20 @@ priv fn configure(s: State, op: str) -> Task {
             task.budget = 130
         },
         "agent" | "open" => {
+            if guest(s) || s.page != .Browser || (op == "agent" && s.thread == 0) { return task }
+            if op == "open" && s.sources.len() > 1 { return task }
             task.name = "browser"
-            task.args = if op == "agent" { ["--agent", "--stdin"] } else { ["--stdin"] }
-            task.input = s.url.trim()
+            if op == "agent" && s.sources.len() > 1 {
+                // Keep all addresses off argv and preserve any manual edit
+                // to the first source. The browser validates the full list.
+                let links = s.sources.clone()
+                links[0] = s.url.trim()
+                task.args = ["--agent", "--links-stdin"]
+                task.input = std.json.encode(links)
+            } else {
+                task.args = if op == "agent" { ["--agent", "--stdin"] } else { ["--stdin"] }
+                task.input = s.url.trim()
+            }
             task.budget = 3600
         },
         "check-peer" => {
@@ -386,6 +402,7 @@ priv fn consume(mut s: State, task: Task, raw: str) needs { std.sys.Process, std
         },
         "accounts" | "attach" | "unlink" => {
             s.accounts = move reply.accounts
+            s.refresh_logins = false
             if task.op == "attach" { s.path = ""; s.notice = "Account reference saved." }
             if task.op == "unlink" {
                 // Retain the alias in saved drafts so a removed account cannot

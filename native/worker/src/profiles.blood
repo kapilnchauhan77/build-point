@@ -55,7 +55,13 @@ priv fn profile_dir(home: str, job: wire.Job) -> str needs { std.sys.Fs } fails 
     // both under the profile manager's lock, including after a crash.
     let lock = std.sys.Fs.open(profiles, .ReadNonBlockNoFollow) catch { _ => fail .Profile }
     defer std.sys.Fs.close_quiet(move lock)
-    std.sys.Fs.lock(lock, .SharedNonBlocking) catch { _ => fail .Profile }
+    // The profile manager may be linking or retiring an unrelated alias.
+    // Only contention is retryable, before spawn. The next attempt opens
+    // the catalog afresh and rechecks the selected mapping and tombstone.
+    std.sys.Fs.lock(lock, .SharedNonBlocking) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => fail .Conflict,
+        _ => fail .Profile,
+    }
     let provider = private_dir(std.path.join(profiles, job.agent))?
     let dedicated = std.path.join(provider, job.account)
     require_absent("$dedicated.retired")?

@@ -10,6 +10,10 @@ Wait for any work using an account to finish before removing it. Removal deletes
 
 ## Local interface
 
+In the desktop **Accounts** panel, select a login for an open thread or choose **Use default**. The host saves each provider choice independently. The next window that opens this thread restores those choices. Already open drafts, paired phones, running jobs and retries keep their own selections. Pair a phone again to change its accounts. The desktop blocks new work on a retired selection until you choose an available login. The worker also checks the selected reference before launch.
+
+The local owner can send `{"op":"select_login","thread":7,"project":2,"agent":"claude","account":"team"}` to `build-point-core`. Use a blank account for the default login. A full owner thread read exposes the selected aliases in `claude_account` and `codex_account`, omitting defaults. These preferences apply to the desktop selector. Direct agent requests must still name their intended account explicitly. Guest reads never contain these fields.
+
 Run the helper as the same user as the desktop app. The default profile is `~/.local/share/build-point-native`, with an absolute override in `BUILD_POINT_HOME`. Send a single JSON object followed by a newline on standard input. The process reads no command-line arguments. It responds with one JSON object containing `ok`, `error` and a sorted `accounts` list of `provider/name` strings. Account paths stay out of the response.
 
 List all accounts, or include the optional `provider` field to list just one provider.

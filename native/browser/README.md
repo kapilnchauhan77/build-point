@@ -17,6 +17,16 @@ The browser accepts up to five references, 4,096 bytes of text per reference and
 
 **Open browser** starts a separate browsing session without the draft controls.
 
+## Review several links
+
+On a message with multiple links, choose **View links** or **Read full message**, then **Review 3 links** (the count matches the message). Inspect the first address and press Enter or choose **Use with thread**. For an individual link from a message, Enter also keeps the browser connected to the thread. The browser waits for you to confirm each page.
+
+For a list of two to five sources, **Previous source** and **Next source** put the selected address in the address bar. Check or edit it, then choose **Open** or press Enter to load that page. You can skip a link without opening it. On Linux, Ctrl+Page Up and Ctrl+Page Down switch sources. On macOS, use Command+Option+Left and Command+Option+Right.
+
+Choose **Keep page** to save the current reference before switching. If a passage is still in the text field, keep it or clear the field first. The pages you open share this window’s temporary session. **Add to draft** returns only your kept references, in the order you kept them.
+
+The desktop passes the source list to `build-point-browser --agent --links-stdin` over standard input. The input is a single JSON array of two to five absolute HTTP or HTTPS URL strings, with an optional final newline. The limit is 64 KiB overall and 4,096 bytes per URL. Invalid entries reject the entire list before a window opens.
+
 ## Find on this page
 
 After a page loads, choose **Find** or press Ctrl+F on Linux or Command+F on macOS. Type a phrase and press Enter. **Next** and **Previous** move between matches and wrap at the ends of the page. Matching ignores capitalization.

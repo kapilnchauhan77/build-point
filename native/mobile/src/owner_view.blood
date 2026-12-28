@@ -3,7 +3,7 @@ namespace mobile
 priv fn display_agent(agent: str) -> str {
     match agent {
         "codex" => "Codex", "claude" => "Claude",
-        "review" => "Review", "navigator" => "Navigator", _ => "Agent",
+        "review" => "Review", "navigator" => "Navigator", "" => "Agent", _ => html(agent),
     }
 }
 
@@ -14,16 +14,35 @@ priv fn agent_details(agent: str, account: str, write: bool) -> str {
     "$user · $mode"
 }
 
-priv fn task_summary(view: wire.Response) -> str {
-    let active: u64 = 0
-    let failed: u64 = 0
+@derive(Copy)
+priv struct TaskCounts {
+    active: u64 = 0
+    shown: u64 = 0
+    failed: u64 = 0
+}
+
+priv fn task_counts(view: wire.Response) -> TaskCounts {
+    let count = TaskCounts {}
     for job in view.jobs {
-        if job.state == "running" || job.state == "queued" { active += 1 }
-        if job.state == "failed" || job.state == "expired" { failed += 1 }
+        if job.state == "running" || job.state == "queued" { count.shown += 1 }
+        if job.state == "failed" || job.state == "expired" { count.failed += 1 }
     }
-    let summary = if active > 0 || failed > 0 {
-        "$active active · $failed need attention"
-    } else { "View recent activity" }
+    // Use the whole-thread total, with visible rows as a floor for older snapshots.
+    count.active = std.num.max(view.active_tasks, count.shown)
+    count
+}
+
+priv fn task_summary(view: wire.Response) -> str {
+    let count = task_counts(view)
+    let summary = if count.active == 0 { "" } else { activity_label(count.active) }
+    if count.shown < count.active {
+        summary.push(" · ${count.shown} shown")
+    } else if count.failed > 0 {
+        if !summary.is_empty() { summary.push(" · ") }
+        if count.failed == 1 { summary.push("1 needs attention") }
+        else { summary.push("${count.failed} need attention") }
+    }
+    if summary.is_empty() { summary = "View recent activity" }
     """
     <a class="tasks" href="/mobile/tasks"><strong>Tasks</strong>
     <span>$summary</span><b aria-hidden="true">→</b></a>
@@ -35,15 +54,24 @@ priv fn assignment(agent: str, claude: str, codex: str, write: bool) -> str {
     else { agent_details(agent, claude, false) }
 }
 
-priv fn tasks(view: wire.Response, csrf: str, now: u64, live: bool) -> str {
+priv fn tasks(view: wire.Response, csrf: str, now: u64, live: bool, notice: str) -> str {
+    let count = task_counts(view)
+    let title = if count.active > 0 { activity_label(count.active) } else { "Recent tasks" }
     let toggle = if live {
         r#"<a class="live" href="/mobile/tasks/paused">Live · Pause</a>"#
     } else { r#"<a class="quiet" href="/mobile/tasks">Resume live</a>"# }
     let content = """
-        ${bar(csrf)}${heading(view)}
-        <nav><h2>Recent tasks</h2>$toggle</nav>
+        ${bar(csrf)}${heading(view)}${flash(notice)}
+        <nav><h2>$title</h2>$toggle</nav>
         """
-    if view.jobs.is_empty() { content.push(r#"<p class="empty">No agent tasks yet.</p>"#) }
+    if count.shown < count.active {
+        content.push("""
+            <p class="overflow" role="status">Showing ${count.shown} of ${count.active} active tasks.
+            More appear as tasks finish or you cancel them.</p>
+            """)
+    } else if view.jobs.is_empty() {
+        content.push(r#"<p class="empty">No agent tasks yet.</p>"#)
+    }
     for job in view.jobs {
         let active = job.state == "queued" || job.state == "running"
         let problem = job.state == "expired" || job.state == "failed"
@@ -69,6 +97,15 @@ priv fn tasks(view: wire.Response, csrf: str, now: u64, live: bool) -> str {
     }
     content.push(r#"<footer><a class="button" href="/mobile/">Back to thread <span aria-hidden="true">↖</span></a></footer>"#)
     frame(content, live)
+}
+
+priv fn archived_page(csrf: str) -> str {
+    frame("""
+        ${bar(csrf)}<section class="login"><small>Paired owner</small>
+        <h1>Thread archived</h1>
+        <p>Restore this thread in Build Point on your desktop, then check again.</p>
+        <a class="quiet" href="/mobile/">Check again →</a></section>
+        """)
 }
 
 priv fn owner_choices(scope: Owner, selected: Vec<str>) -> str {

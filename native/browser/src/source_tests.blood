@@ -1,0 +1,53 @@
+namespace browser
+
+test "A source review takes two to five URLs on one private input line" {
+    let list: Vec<str> = ["https://EXAMPLE.org/guide?lang=en#top", "http://127.0.0.1:8080/lesson"]
+    let raw = std.json.encode(list)
+    for end in ["", "\n", "\r\n"] {
+        let .Some(pages) = review_sources("$raw$end") else { assert false; return }
+        assert pages.len() == 2 && pages[0] == "https://example.org/guide?lang=en#top"
+        assert pages[1] == list[1]
+    }
+    list.push("https://example.org/3")
+    list.push("https://example.org/4")
+    list.push("https://example.org/5")
+    let .Some(all) = review_sources(std.json.encode(list)) else { assert false; return }
+    assert all.len() == 5 && all[4] == list[4]
+    list.push("https://example.org/6")
+    assert review_sources(std.json.encode(list)).is_none()
+    provide { std.sys.Host } {
+        assert sources("--links-stdin", false).is_none()
+    }
+}
+
+test "One invalid URL rejects the entire review before opening any page" {
+    let first = "https://example.org/"
+    for value in ["", "--stdin", "file:///tmp/example", "javascript:alert(1)",
+                  "https://u:p@example.org/", "https://@example.org/", "http://broken:99999/",
+                  "https://example.org/\0", "https://example.org/\r", "https://example.org/\nhttps://another.org/"] {
+        assert review_sources(std.json.encode<Vec<str>>([first.clone(), value.clone()])).is_none()
+    }
+    let huge = "x"
+    for _ in 0..12 { huge.push(huge.clone()) }
+    assert review_sources(std.json.encode<Vec<str>>([first.clone(), "$first$huge"])).is_none()
+    for _ in 0..4 { huge.push(huge.clone()) }
+    assert review_sources("[$huge]").is_none()
+    for payload in ["", "[]", "{}", "null", "[\"https://example.org/\"]",
+                    "[\"https://example.org/\",null]", "[\"https://example.org/\",{}]",
+                    "[\"https://example.org/\",\n\"https://example.org/\"]",
+                    "[\"https://example.org/\",\"https://example.org/\"]\n[]"] {
+        assert review_sources(payload).is_none()
+    }
+}
+
+test "Only explicitly kept sources enter the draft, in order of capture" {
+    let raw = std.json.encode<Vec<str>>(["https://example.org/a?key=abc", "https://ignored.example.org/b", "https://example.org/c#omit"])
+    let .Some(pages) = review_sources(raw) else { assert false; return }
+    let third = change("", 0, pages[2], "Third", "One line")?
+    let first = change(std.json.encode(third), 0, pages[0], "First", "")?
+    let line = packet(first)?
+    let reply = std.json.decode<Capture>(line)?
+    assert reply.url == "https://example.org/c" && reply.title == "Third"
+    assert reply.selection == "One line\n\nBrowser reference\nFirst\nhttps://example.org/a"
+    assert !line.contains("ignored") && !line.contains("abc") && !line.contains("omit")
+}

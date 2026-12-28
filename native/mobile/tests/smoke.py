@@ -46,7 +46,7 @@ class Browser:
         self.server = server
         self.cookie = ""
 
-    def send(self, path=ROOT, fields=None, status=200, origin=ORIGIN):
+    def send(self, path=ROOT, fields=None, status=200, origin=ORIGIN, redirect=ROOT):
         check(self.server.poll() is None, "mobile server stopped")
         conn = http.client.HTTPConnection(HOST, PORT, timeout=8)
         try:
@@ -61,7 +61,7 @@ class Browser:
             check(response.status == status, f"{path} returned {response.status} instead of {status}")
             check(response.getheader("Cache-Control") == "no-store", "cacheable response")
             if status == 303:
-                check(response.getheader("Location") == ROOT, "unexpected redirect")
+                check(response.getheader("Location") == redirect, "unexpected redirect")
             if response.getheader("Set-Cookie"):
                 item = SimpleCookie(response.getheader("Set-Cookie"))["bp_mobile"]
                 check(item["httponly"] and item["samesite"] == "Strict", "cookie policy")
@@ -138,6 +138,7 @@ def run(binaries, temp):
         first = read.join(f"\t buildpoint://{alias}/{token}\r\n")
         check(alias not in first and "active task" not in first, "unexpected guest activity or alias")
         check("View only" in first and "Host &lt;message&gt; &amp; reply" in first, "viewer feed")
+        check("<bdi>Host</bdi>" in first, "guest host label")
         check(str(repo) not in first and "Private project" not in first and "Private title" not in first, "project metadata in guest feed")
         read.send(ROOT + "compose", status=403)
         csrf = Forms(first).forms[ROOT + "leave"]["csrf"]
@@ -166,7 +167,9 @@ def run(binaries, temp):
               "unexpected or repeated messages")
         check({line["author"] for line in lines[-2:]} == {"review", "navigator"}, "offline agent replies")
         check(all(not job["write"] for job in result["jobs"]), "unexpected write access")
-        check("Found " in read.send(), "viewer did not see agent replies")
+        replies = read.send()
+        check("Found " in replies and "<bdi>Review</bdi>" in replies and "<bdi>Navigator</bdi>" in replies,
+              "viewer did not see labeled agent replies")
 
         stale = write.draft("after revocation")
         owner("revoke", grant=writer["grants"][0]["id"])
@@ -305,6 +308,7 @@ def paired(binaries, temp):
         for value in ("Claude", "Codex", "blue", "queued", "/mobile/tasks", "/mobile/cancel", "Sibling private"):
             check(value not in activity, "guest activity leaked job details")
         tasks = owner.send(ROOT + "tasks")
+        check("2 active tasks" in tasks and "2 active tasks" in owner.send(), "owner queued count")
         check("queued" in tasks and "blue" in tasks and "red" in tasks and "http-equiv" in tasks,
               "task monitoring")
         check("http-equiv" not in owner.send(ROOT + "tasks/paused"), "paused tasks refresh")
@@ -320,26 +324,30 @@ def paired(binaries, temp):
         check(active["agent"] == "codex" and active["body"] == message and active["account"] == "red"
               and active["write"], "Codex write confirmation or bound login was lost")
         tasks = owner.send(ROOT + "tasks")
-        check("running" in tasks and "complete" in tasks, "active jobs are missing")
+        check("running" in tasks and "complete" in tasks and "1 active task<" in tasks, "active jobs are missing")
         activity = visitor.send(ROOT + "paused")
         check("1 active task<" in activity and "http-equiv" not in activity, "paused guest activity count")
+        check("<bdi>Claude</bdi>" in activity, "guest assistant label")
         for value in (session, active["lease"], token, str(project), "Sibling private"):
             check(value not in tasks and value not in activity, "task metadata leaked")
         cancel = Forms(tasks).forms[ROOT + "cancel"]
         confirm = Forms(owner.send(ROOT + "cancel", cancel)).forms[ROOT + "confirm"]
         check(core("read", thread=thread)["jobs"][0]["state"] == "running", "cancelled before confirmation")
-        owner.send(ROOT + "confirm", dict(confirm, confirm=1), 303)
+        owner.send(ROOT + "confirm", dict(confirm, confirm=1), 303, redirect=ROOT + "tasks")
         core("heartbeat", ok=False, job=active["id"], lease=active["lease"])
-        check("cancelled" in owner.send(ROOT + "tasks"), "cancellation was not recorded")
+        tasks = owner.send(ROOT + "tasks")
+        check("Task cancelled." in tasks and "active task" not in tasks, "cancellation was not recorded")
+        check("Task cancelled." not in owner.send(ROOT + "tasks"), "stale cancellation notice")
         check("active task" not in visitor.send(), "guest activity persisted after cancellation")
         posted = Forms(owner.send(ROOT + "compose")).forms[ROOT + "send"]
         outgoing = owner.send(ROOT + "send", dict(posted, body="Owner task", claude=1))
         consent = Forms(outgoing).forms[ROOT + "confirm"]
         owner.send(ROOT + "confirm", dict(consent, confirm=1), 303)
+        check("<bdi>You</bdi>" in owner.send() and "<bdi>Host</bdi>" in visitor.send(), "owner speaker labels")
         tasks = owner.send(ROOT + "tasks")
         queued = Forms(tasks).forms[ROOT + "cancel"]
         confirm = Forms(owner.send(ROOT + "cancel", queued)).forms[ROOT + "confirm"]
-        owner.send(ROOT + "confirm", dict(confirm, confirm=1), 303)
+        owner.send(ROOT + "confirm", dict(confirm, confirm=1), 303, redirect=ROOT + "tasks")
         check(core("read", thread=thread)["jobs"][0]["state"] == "cancelled", "queued cancel failed")
         pending = dict(plan(), confirm=1, write=1)
         prior = owner.cookie
@@ -352,6 +360,15 @@ def paired(binaries, temp):
         owner.send(ROOT + "confirm", pending, 403)
         check("Invitation link" in owner.send() and "Synthetic read" in visitor.send(), "selective unpair")
         check(len(core("read", thread=thread)["jobs"]) == 3, "stale action changed a job")
+        owner.join(control(*args))
+        core("revoke", grant=guest["grants"][0]["id"])
+        core("archive", thread=thread, project=p)
+        paused = owner.send(ROOT + "tasks")
+        check(all(label in paused for label in ("Thread archived", "Check again", "Sign out")),
+              "missing archive recovery controls")
+        check("Synthetic read" not in paused and "http-equiv" not in paused, "archived page still active")
+        core("restore", thread=thread, project=p)
+        check("Synthetic read" in owner.send() and "Invitation link" in visitor.send(), "archive recovery")
     finally:
         server.terminate()
         output, errors = server.communicate(timeout=5)

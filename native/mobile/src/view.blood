@@ -79,9 +79,13 @@ priv fn age(at: u64, now: u64) -> str {
     "${minutes / 1440}d ago"
 }
 
-priv fn entry(line: wire.Line, now: u64) -> str {
+priv fn entry(line: wire.Line, now: u64, owner: bool) -> str {
     let role = match line.kind { "user" => "host", "assistant" => "agent", _ => "guest" }
-    let author = if line.kind == "user" { "Host" } else { html(line.author) }
+    let author = match line.kind {
+        "user" => if owner { "You" } else { "Host" },
+        "assistant" => display_agent(line.author),
+        _ => html(line.author),
+    }
     let kind = match line.kind { "assistant" => "Agent", "guest" => "Guest", _ => "" }
     """
     <article class="$role"><div class="by"><strong><bdi>$author</bdi></strong>
@@ -90,10 +94,13 @@ priv fn entry(line: wire.Line, now: u64) -> str {
     """
 }
 
+priv fn activity_label(count: u64) -> str {
+    if count == 1 { "1 active task" } else { "$count active tasks" }
+}
+
 priv fn guest_activity(count: u64) -> str {
     if count == 0 { return "" }
-    let label = if count == 1 { "1 active task" } else { "$count active tasks" }
-    "<p class=\"activity\" role=\"status\">$label</p>"
+    "<p class=\"activity\" role=\"status\">${activity_label(count)}</p>"
 }
 
 priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route, scope: Owner = Owner {}) -> str {
@@ -115,7 +122,7 @@ priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route
     let n = view.lines.len()
     while n > 0 {
         n -= 1
-        content.push(entry(view.lines[n], now))
+        content.push(entry(view.lines[n], now, scope.thread != 0))
         if scope.thread != 0 && view.lines[n].kind == "guest" {
             content.push("""
                 <form method="post" action="/mobile/review" class="assign">

@@ -102,6 +102,7 @@ priv extern service Gtk {
     fn can_previous(view: u64) -> i32 = "webkit_web_view_can_go_back"
     fn can_next(view: u64) -> i32 = "webkit_web_view_can_go_forward"
     fn reload(view: u64) = "webkit_web_view_reload"
+    fn stop(view: u64) = "webkit_web_view_stop_loading"
     fn loading(view: u64) -> i32 = "webkit_web_view_is_loading"
     fn finder(view: u64) -> u64 = "webkit_web_view_get_find_controller"
     fn find(controller: u64, text: std.ffi.CStr, options: u32, limit: u32) = "webkit_find_controller_search"

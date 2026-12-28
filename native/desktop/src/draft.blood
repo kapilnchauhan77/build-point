@@ -30,7 +30,7 @@ priv fn recipients(s: State) -> str {
     for agent in s.targets {
         let name = agent_label(agent)
         if agent == "claude" || agent == "codex" {
-            let account = short(active_alias(s, agent), 16)
+            let account = active_alias(s, agent)
             names.push("$name ($account)")
         } else { names.push(name.clone()) }
     }
@@ -52,7 +52,8 @@ priv fn draft_preview(s: State, mut v: ui.View<Msg>) {
         v.row("targets", row(5.0)) { mut v => agent_choices(s, mut v) }
     }
     let names = recipients(s)
-    for row in wrap(names, 64, 4) { label(mut v, "to-$row", row, 14.0, PRIMARY) }
+    let target_lines = wrap(names, 52, 7)
+    for i in 0..target_lines.len() { label(mut v, "to-$i", target_lines[i], 14.0, PRIMARY) }
     if approval_mode(s) == .Some(true) { help(mut v, "write", "Codex can edit this project.") }
     let cols = std.num.max(34u64, ((v.width() - 365.0) / 8.7).to_u64())
     let lines = wrap(s.draft, cols, 1300)

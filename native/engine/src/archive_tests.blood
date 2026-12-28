@@ -15,6 +15,7 @@ test "Point v3 guests never migrate storage and an interrupted upgrade preserves
         defer disconnect(db)
         // v3 has the same jobs, messages and receipts, without the side table.
         apply(db, "DROP TABLE archived_threads", [])?
+        apply(db, "DROP TABLE thread_logins", [])?
         apply(db, "PRAGMA user_version=3", [])?
         let post = wire.Request { op: "post", client: "guest", body: "Here", token: link.token.clone() }
         let sent = request(post, home, true)
@@ -27,7 +28,7 @@ test "Point v3 guests never migrate storage and an interrupted upgrade preserves
         assert scalar(db, "PRAGMA user_version", [])? == "3"
         apply(db, "DROP VIEW archived_threads", [])?
         assert request(list, home, false).ok
-        assert scalar(db, "PRAGMA user_version", [])? == "4"
+        assert scalar(db, "PRAGMA user_version", [])? == "5"
         assert request(post, home, true).revision == sent.revision
         assert completed(home, worker)
         let after = request(wire.Request { op: "read", thread: id }, home, false)

@@ -58,9 +58,11 @@ priv fn consent(win: u64, column: u64) needs { Gtk } {
     let panel = Gtk.box(1, 12)
     Gtk.tall(panel, 1)
     Gtk.valign(panel, 3)
-    let icon = Gtk.image(c"web-browser-symbolic")
-    Gtk.pixel_size(icon, 42)
-    Gtk.add(panel, icon)
+    if Gtk.get(win, c"source_count") < 2 {
+        let icon = Gtk.image(c"web-browser-symbolic")
+        Gtk.pixel_size(icon, 42)
+        Gtk.add(panel, icon)
+    }
     let heading = Gtk.label(c"Open this page for your thread?")
     Gtk.style(heading, c"title-2")
     Gtk.add(panel, heading)
@@ -98,7 +100,8 @@ priv fn widgets(win: u64, view: u64, start: std.ffi.CStr, agent: bool) needs { G
     }
     Gtk.add(column, view)
     let footer = row(column)
-    Gtk.add(footer, Gtk.label(if agent { c"Thread browser" } else { c"Build Point" }))
+    if Gtk.get(win, c"source_count") > 1 { source_controls(win, footer) }
+    else { Gtk.add(footer, Gtk.label(if agent { c"Thread browser" } else { c"Build Point" })) }
     let notice = Gtk.label(if agent { c"Close this window to cancel." } else { c"Private session" })
     Gtk.style(notice, c"dim-label")
     Gtk.wide(notice, 1)
@@ -132,7 +135,7 @@ priv fn signals(win: u64, view: u64) -> bool needs { Gtk } {
         Gtk.connect(Gtk.for_view(view), c"download-started", Gtk.download().raw(), win, 0) != 0
 }
 
-priv fn linux(start: std.ffi.CStr, agent: bool) -> u8 needs { Gtk } {
+priv fn linux(start: std.ffi.CStr, agent: bool, list: std.ffi.CStr, count: u64) -> u8 needs { Gtk } {
     if Gtk.init() == 0 { return 2 }
     let view = private_view()
     if view == 0 { return 2 }
@@ -141,6 +144,11 @@ priv fn linux(start: std.ffi.CStr, agent: bool) -> u8 needs { Gtk } {
     let win = Gtk.window()
     defer Gtk.destroy(win)
     defer Gtk.free(Gtk.get(win, c"saved"))
+    if agent && count > 1 {
+        // The enclosing arena remains alive for the entire window loop.
+        Gtk.put(win, c"sources", list.as_ptr())
+        Gtk.put(win, c"source_count", count)
+    }
     Gtk.put(win, c"events", events)
     widgets(win, view, start, agent)
     if !signals(win, view) { return 2 }
