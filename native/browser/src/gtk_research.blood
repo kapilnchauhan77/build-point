@@ -112,7 +112,7 @@ priv fn edit_research(win: u64, action: i32, finding: str = "") needs { Gtk } {
     }
     let old = Gtk.get(win, c"saved")
     let raw = read_text(old, STATE_LIMIT)
-    let saved = change(raw, action, uri, title, text, reviewed_path(win)) catch {
+    let saved = change(raw, action, uri, title, text, PathConsent { address: reviewed_path(win) }) catch {
         issue => {
             provide { std.mem.Arena } {
                 let .Ok(message) = try std.ffi.CStr.from_str(issue_text(issue)) else { return }

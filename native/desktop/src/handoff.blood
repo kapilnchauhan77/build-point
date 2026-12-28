@@ -61,6 +61,13 @@ priv fn handoff_login(mut s: State, name: str) {
     else if name == "codex" { s.handoff.codex = cycle_login(s, name, s.handoff.codex) }
 }
 
+priv fn handoff_available(s: State, name: str) -> bool {
+    if missing_cli(s, name) { return false }
+    if name == "codex" { return s.handoff.codex.is_empty() || s.accounts.contains("codex/${s.handoff.codex}") }
+    if name == "claude" { return s.handoff.claude.is_empty() || s.accounts.contains("claude/${s.handoff.claude}") }
+    true
+}
+
 priv fn create_thread(mut s: State) {
     if s.page != .Thread || guest(s) || locked(s) || s.ended || s.project == 0 { return }
     if s.title.trim().is_empty() { s.notice = "Give the thread a name."; return }
@@ -74,9 +81,7 @@ priv fn create_thread(mut s: State) {
         if q.agents.contains("claude") { q.claude_account = s.handoff.claude.clone() }
         if q.agents.contains("codex") { q.codex_account = s.handoff.codex.clone() }
         for name in q.agents {
-            let account = if name == "codex" { q.codex_account.clone() }
-                else if name == "claude" { q.claude_account.clone() } else { "" }
-            if missing_cli(s, name) || (!account.is_empty() && !s.accounts.contains("$name/$account")) {
+            if !handoff_available(s, name) {
                 s.notice = "Pick an available ${agent_label(name)} login or deselect it."
                 return
             }

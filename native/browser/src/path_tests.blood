@@ -18,7 +18,7 @@ test "Only the exact private page can contribute a reviewed path" {
     for edited in ["http://127.0.0.1:18883/access.html", "http://localhost:18883/access.html",
                    "http://127.0.0.1:18883/access.html?check=blueberry#changed", "http://127.0.0.1:18883/other"] {
         assert capture(edited, "", "", false, shown).is_none()
-        assert (try change("", 0, edited, "", "", shown)) is .Err(.Invalid)
+        assert (try change("", 0, edited, "", "", PathConsent { address: shown.clone() })) is .Err(.Invalid)
     }
 }
 
@@ -29,7 +29,7 @@ test "A local path choice cannot expose private or reflected values" {
         let raw = "http://127.0.0.1:18883$path"
         assert path_offer(raw) == .Some("")
         assert capture(raw, "Preview", "", false, raw).is_none()
-        assert (try change("", 0, raw, "Preview", "", raw)) is .Err(.Invalid)
+        assert (try change("", 0, raw, "Preview", "", PathConsent { address: raw.clone() })) is .Err(.Invalid)
     }
     for bad in ["http://name:pass@localhost/test", "https://@private.lan/check", "file:///doc"] {
         assert path_offer(bad).is_none()
@@ -59,7 +59,7 @@ test "Local titles cannot repeat the current address, port or query value" {
 test "Only kept references preserve the reviewed path" {
     let first = "http://localhost:5555/first.html?q=example"
     let next = "http://localhost:5555/second.html"
-    let kept = change("", 0, first, "One", "Quote", first)?
+    let kept = change("", 0, first, "One", "Quote", PathConsent { address: first.clone() })?
     let both = change(std.json.encode(kept), 0, next, "Two", "Second")?
     let returned = packet(both)?
     assert returned.contains("/first.html") && !returned.contains("second.html")

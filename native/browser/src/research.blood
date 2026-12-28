@@ -66,9 +66,13 @@ priv fn packet(saved: Research) -> str fails { ClipIssue } {
     line
 }
 
+// Only an explicit opt-in for this exact address can include a local path.
+priv struct PathConsent { address: str = "" }
+
 // 0 keeps a page, positive values remove the corresponding one-based entry,
 // and -1 clears the list. Only a separate final action writes to stdout.
-priv fn change(raw: str, action: i32, url: str, title: str, text: str, reviewed: str = "") -> Research fails { ClipIssue } {
+priv fn change(raw: str, action: i32, url: str, title: str, text: str,
+               reviewed: PathConsent = PathConsent {}) -> Research fails { ClipIssue } {
     if action == -1 { return Research {} }
     let saved = restore(raw)?
     if action > 0 {
@@ -81,7 +85,7 @@ priv fn change(raw: str, action: i32, url: str, title: str, text: str, reviewed:
     }
     if action != 0 { fail .Invalid }
     if saved.items.len() == REFERENCE_COUNT { fail .Full }
-    let .Some(item) = reference(url, title, text, !text.is_empty(), reviewed) else { fail .Invalid }
+    let .Some(item) = reference(url, title, text, !text.is_empty(), reviewed.address) else { fail .Invalid }
     for kept in saved.items {
         if kept.url == item.url && kept.title == item.title && kept.selection == item.selection { fail .Duplicate }
     }

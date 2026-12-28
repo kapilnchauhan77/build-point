@@ -58,8 +58,8 @@ pub fn mac_research(host: u64, state: std.ffi.CStr, action: i32, raw: std.ffi.CS
         if action == -3 {
             if path_offer(uri) is .Some(path) {
                 provide { std.mem.Arena } {
-                    let .Ok(text) = try std.ffi.CStr.from_str(path) else { return 0 }
-                    Mac.path(host, raw, text)
+                    let .Ok(label) = try std.ffi.CStr.from_str(path) else { return 0 }
+                    Mac.path(host, raw, label)
                 }
             } else { Mac.path(host, c"", c"") }
             mac_report(host, outbound(uri, title, approved))
@@ -76,7 +76,7 @@ pub fn mac_research(host: u64, state: std.ffi.CStr, action: i32, raw: std.ffi.CS
             if note.is_empty() { return 0 }
             keep = 0
         }
-        let saved = change(old, keep, uri, title, note, approved) catch {
+        let saved = change(old, keep, uri, title, note, PathConsent { address: approved }) catch {
             issue => {
                 mac_report(host, issue_text(issue))
                 return 0
