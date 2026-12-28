@@ -209,6 +209,7 @@ priv fn browser_context(mut s: State, reply: ToolReply) {
 }
 
 priv struct Task {
+    revision: u64 = 0
     op: str
     name: str
     args: Vec<str> = []
@@ -221,6 +222,14 @@ priv struct Task {
 priv fn configure(s: State, op: str) -> Task {
     let task = Task { op: op.clone(), name: "", input: "", page: s.page, thread: s.thread }
     match op {
+        "browse" => {
+            task.revision = s.file_stamp
+            if current_browse(s, task) && !s.files.queued.op.is_empty() &&
+                (s.files.queued.op != "save" || valid_save(s, s.files.queued)) {
+                task.name = "project"
+                task.input = std.json.encode(s.files.queued)
+            }
+        },
         "pair" | "unpair" => {
             if phone_ready(s) {
                 if op == "unpair" {
@@ -335,6 +344,7 @@ priv fn configure(s: State, op: str) -> Task {
 
 priv fn consume(mut s: State, task: Task, raw: str) needs { std.sys.Process, std.sys.Clock } {
     if task.page != s.page || task.thread != s.thread || guest(s) { return }
+    if task.op == "browse" { browse_reply(mut s, task, raw); return }
     if task.op == "check-peer" {
         let peer = short(s.aux.peer, 20)
         s.notice = if raw.trim() == APP_VERSION { "Connected to $peer. The guest service and versions match." }

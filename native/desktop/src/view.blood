@@ -8,6 +8,7 @@ priv fn heading(s: State) -> str {
         .Events => "Event bots", .Extensions => "Skills & plugins", .Computer => "Computer & voice",
         .Mobile => "Mobile control", .Archive => "Thread archive", .Preview => "Review draft",
         .Reader => s.reader.title.clone(),
+        .Files => "Files & changes",
         .Chat => if s.thread != 0 { thread_name(s, s.thread) }
             else if s.project != 0 { project_name(s, s.project) } else { "Workspace" },
     }
@@ -47,6 +48,11 @@ priv fn header_actions(s: State, mut v: ui.View<Msg>) {
         command_button(mut v, "leave", "log-out", "Leave", .Leave, .Quiet, .Hug, 32.0)
     } else if s.thread != 0 {
         icon_button(mut v, "lookup", "search", "Find in thread", .FindThread, if s.lookup.open { .Active } else { .Quiet })
+        if v.width() >= 1060.0 {
+            command_button(mut v, "files", "files", "Files", .Show(.Files), .Quiet, .Hug, 33.0)
+        } else {
+            icon_button(mut v, "files", "files", "Files and changes", .Show(.Files), .Quiet)
+        }
         let count = total_active(s.snapshot)
         let jobs = if count == 0 { "Tasks" } else { "Tasks · $count" }
         command_button(mut v, "tasks", "list-checks", jobs, .Show(.Tasks),
@@ -56,6 +62,7 @@ priv fn header_actions(s: State, mut v: ui.View<Msg>) {
         command_button(mut v, "share", if n == 0 { "share-2" } else { "users" }, share, .Show(.Share),
             if n == 0 { .Plain } else { .Active }, .Hug, 33.0, n == 0)
     } else if s.project != 0 {
+        command_button(mut v, "files", "files", "Files", .Show(.Files), .Quiet, .Hug, 33.0)
         command_button(mut v, "new", "square-pen", "New thread", .NewThread(s.project))
     }
 }
@@ -66,6 +73,9 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) {
     else if s.thread != 0 || guest(s) { body -= 270.0 }
     else if s.project != 0 { body -= 147.0 }
     if hidden { body -= 43.0 }
+    if !guest(s) && s.page == .Chat && s.project != 0 {
+        body -= if v.width() >= 1060.0 || s.thread == 0 { 88.0 } else { 40.0 }
+    }
     v.row("header", ui.Box { h: .Fixed(57.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(19.0, 0.0) }) { mut v =>
         if hidden { icon_button(mut v, "expand", "panel-left-open", "Show sidebar", .Sidebar, .Quiet, 32.0, 17.0) }
         if s.page != .Chat {
@@ -118,6 +128,7 @@ priv fn workspace(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) n
                     help(mut v, "connect", "Waiting for the host to verify access…")
                 } else if chat { conversation(s, mut v, width) }
                 else if s.page == .Reader { reader_view(s, mut v, width) }
+                else if s.page == .Files { explorer_view(s, mut v, width) }
                 else {
                     v.scroll("panel-${heading(s)}", ui.Box { h: .Fill, gap: 15.0 }) { mut v =>
                         panel(s, mut v)
@@ -149,7 +160,11 @@ priv fn draw(_win: ui.app.Main, s: State, mut v: ui.View<Msg>) needs { ui.Window
             }
             workspace(s, mut v, available, rail == 0.0)
         }
-        if s.nav.search && !guest(s) { palette(s, mut v) }
+        if s.resume_after.is_some() { confirm_edits(s, mut v) }
+        else if s.nav.search && !guest(s) { palette(s, mut v) }
     }
-    if !s.nav.search { shortcuts(s, mut v) }
+    if s.resume_after.is_some() {
+        v.key(.Escape, ui.Mods {}, .KeepEditing)
+        v.key(.Char('s'), primary_mod(), .SaveFile(s.serial))
+    } else if !s.nav.search { shortcuts(s, mut v) }
 }

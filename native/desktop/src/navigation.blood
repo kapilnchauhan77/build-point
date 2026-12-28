@@ -21,6 +21,7 @@ priv fn search_id() -> ui.Id {
 }
 
 priv fn focus_entry(s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.page == .Files { cmds.focus(file_search_id()); return }
     let name = match s.page {
         .Project => "path", .Thread => "topic", .Join => "invite-link", _ => "",
     }
@@ -120,6 +121,8 @@ priv fn commands(s: State) -> Vec<Choice> {
     actions.push(Choice { text: "Mobile control", icon: "smartphone", page: .Mobile, tags: "pair phone remote" })
     actions.push(Choice { text: "Computer & voice", icon: "mic", page: .Computer, tags: "device microphone audio" })
     if s.project != 0 {
+        actions.push(Choice { text: "Files & changes", icon: "files", page: .Files, hint: shortcut("J"),
+            tags: "source code editor attach git diff review browse" })
         actions.push(Choice { text: "Thread archive", icon: "archive", page: .Archive, tags: "restore" })
     }
     for item in actions {
@@ -155,6 +158,7 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
         return
     }
     if s.page == .Reader {
+        if !s.reader.buffer.read_only { v.key(.Char('s'), mods, .SaveFile(s.serial)) }
         if s.reader.buffer.finding { v.key(.Escape, ui.Mods {}, .Code { serial: s.serial, edit: .Escape }) }
         else { v.key(.Escape, ui.Mods {}, .Back) }
         v.key(.Char('f'), mods, .Code { serial: s.serial, edit: .Find })
@@ -176,6 +180,13 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
         if s.expanded_draft { v.key(.Escape, ui.Mods {}, .ExpandDraft) }
     }
     if guest(s) { return }
+    if s.project != 0 { v.key(.Char('j'), mods, .Show(.Files)) }
+    if s.page == .Files {
+        v.key(.Down, ui.Mods {}, .Browse(.Move(true)))
+        v.key(.Up, ui.Mods {}, .Browse(.Move(false)))
+        v.key(.Enter, ui.Mods {}, .Browse(.Activate))
+        v.key(.Char('f'), mods, .Browse(.Focus))
+    }
     v.key(.Char('k'), mods, .Palette)
     v.key(.Char('n'), mods, .NewThread(s.project))
     v.key(.Char('o'), mods, .Show(.Project))

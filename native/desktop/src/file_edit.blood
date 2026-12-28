@@ -1,0 +1,141 @@
+namespace studio
+
+priv fn file_authorized(s: State) -> bool {
+    let r = s.reader
+    if !file_scope(s) || r.diff || !r.writable || r.version.len() != 64 || r.shared || r.message != 0 ||
+        r.project != s.project || s.thread != r.thread || r.path.is_empty() || !r.buffer.supported { return false }
+    for p in s.catalog.projects { if p.id == r.project { return p.write } }
+    false
+}
+
+priv fn file_dirty(s: State) -> bool {
+    s.page == .Reader && s.reader.project != 0 && !s.reader.buffer.read_only &&
+        s.reader.buffer.doc.text() != s.reader.saved
+}
+
+priv fn saving_file(s: State) -> bool {
+    s.page == .Reader && s.files.queued.op == "save"
+}
+
+priv fn navigates_away(msg: Msg) -> bool {
+    if msg is .Browse { action } { return action is .Compare | .ViewFile }
+    msg is .RequestExit | .Back | .Show | .NewThread | .Cycle | .Open | .Project | .Share |
+        .Detail | .Join | .Leave | .QuoteCode | .Archive | .InspectLink | .InspectSources
+}
+
+priv fn begin_edit(mut s: State, serial: u64, mut cmds: ui.Cmds<Msg>) {
+    if s.page != .Reader || !reader_allowed(s, serial) || !file_authorized(s) ||
+        !s.reader.buffer.read_only || !s.files.queued.op.is_empty() { return }
+    s.reader.saved = s.reader.buffer.doc.to_str()
+    s.reader.buffer.read_only = false
+    s.reader.buffer.notice = ""
+    s.notice = ""
+    cmds.focus(code_id(reader_parent(s)))
+}
+
+priv fn save_file(mut s: State, serial: u64) {
+    if !file_dirty(s) || !reader_allowed(s, serial) || !file_authorized(s) ||
+        !s.files.queued.op.is_empty() || !s.aux.queued.is_empty() {
+        s.resume_after = .None
+        return
+    }
+    if !s.reader.buffer.mark.is_empty() {
+        s.resume_after = .None
+        s.notice = "Finish the current text composition before saving."
+        return
+    }
+    if s.reader.buffer.doc.len() > 524_288 {
+        s.resume_after = .None
+        s.notice = "This file is over 512 KiB. Shorten it or copy your changes."
+        return
+    }
+    request_file(mut s, wire.ProjectRequest { op: "save", project: s.project, path: s.reader.path.clone(),
+        version: s.reader.version.clone(), text: .Some(s.reader.buffer.doc.to_str()) })
+}
+
+priv fn valid_save(s: State, q: wire.ProjectRequest) -> bool {
+    if s.page != .Reader || !file_authorized(s) || !file_dirty(s) || q.op != "save" ||
+       q.project != s.project || s.reader.version != q.version || s.reader.path != q.path { return false }
+    let .Some(body) = q.text else { return false }
+    s.reader.buffer.doc.text() == body
+}
+
+priv fn saved_file(mut s: State, q: wire.ProjectRequest, data: wire.ProjectResponse) {
+    if !data.ok || !data.writable || data.version.len() != 64 || !valid_save(s, q) {
+        s.resume_after = .None
+        s.notice = "Save couldn’t be confirmed. Copy your edits before reloading."
+        return
+    }
+    s.reader.saved = s.reader.buffer.doc.to_str()
+    s.reader.version = data.version.clone()
+    s.reader.just_saved = true
+    s.files.refresh = true
+    s.notice = ""
+}
+
+priv fn keep_editing(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.page != .Reader || saving_file(s) { return }
+    s.resume_after = .None
+    cmds.focus(code_id(reader_parent(s)))
+}
+
+priv fn resume_after_save(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.page != .Reader || saving_file(s) || file_dirty(s) { return }
+    let next = std.mem.take(mut s.resume_after)
+    if next is .Some(msg) { cmds.send(move msg) }
+}
+
+priv fn discard_edits(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.page != .Reader || saving_file(s) || !file_dirty(s) || !s.resume_after.is_some() { return }
+    s.serial += 1
+    let buffer = code_open(s.reader.saved.clone(), s.reader.path, s.serial)
+    buffer.read_only = true
+    s.reader.buffer = move buffer
+    s.reader.just_saved = false
+    s.notice = ""
+    // A selection from discarded changes no longer identifies saved lines.
+    if s.resume_after is .Some(.QuoteCode { .. }) {
+        s.resume_after = .None
+        s.notice = "Changes discarded. Select the saved lines to add to your draft."
+        return
+    }
+    resume_after_save(mut s, mut cmds)
+}
+
+priv fn file_edit_controls(s: State, mut v: ui.View<Msg>) {
+    let r = s.reader
+    if !file_authorized(s) { return }
+    if r.buffer.read_only {
+        command_button(mut v, "edit", "pencil", "Edit", .BeginEdit(s.serial), .Plain, .Hug, 32.0, true)
+    } else if saving_file(s) {
+        label(mut v, "saving", "Saving…", 13.0, MUTED)
+    } else if file_dirty(s) {
+        label(mut v, "unsaved", "Unsaved", 12.5, WARNING)
+        command_button(mut v, "save", "check", "Save", .SaveFile(s.serial), .Primary, .Hug, 32.0)
+    } else {
+        if r.just_saved { badge(mut v, "saved", "Saved") }
+        else { label(mut v, "status", "Editing", 13.0, MUTED) }
+        command_button(mut v, "done", "check", "Done", .Browse(.ViewFile), .Plain, .Hug, 32.0, true)
+    }
+}
+
+priv fn confirm_edits(s: State, mut v: ui.View<Msg>) {
+    let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x060709, 0.70)), overlay: true })
+    let dialog = v.style(ui.Style { bg: .Some(rgb(PANEL)), border: .Some(rgb(EDGE)), border_w: 1.0,
+        radius: 14.0, shadow_blur: 26.0, shadow_dy: 5.0, shadow_alpha: 0.30 })
+    v.col("dimmer", ui.Box { h: .Fill, style: shade, align: .Center, justify: .Center }) { mut v =>
+        v.col("confirm", ui.Box { w: .Fixed(476.0), style: dialog, gap: 16.0, pad: ui.Insets.xy(22.0, 22.0) }) { mut v =>
+            title(mut v, "title", if saving_file(s) { "Saving changes…" } else { "Save your changes?" }, 20.0)
+            let name = fitted(mut v, s.reader.path, 428.0, 14.0, ui.FACE_MONO)
+            label(mut v, "path", name, 14.0, MUTED, ui.FACE_MONO)
+            if !saving_file(s) {
+                v.row("actions", ui.Box { h: .Fixed(36.0), align: .Center, gap: 8.0 }) { mut v =>
+                    action(mut v, "discard", "Discard", .Fixed(86.0), .DiscardFile, .Danger, 35.0)
+                    gap(mut v, "space")
+                    action(mut v, "cancel", "Keep editing", .Fixed(117.0), .KeepEditing, .Plain, 35.0)
+                    action(mut v, "save", "Save", .Fixed(88.0), .SaveFile(s.serial), .Primary, 35.0)
+                }
+            }
+        }
+    }
+}

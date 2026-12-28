@@ -25,7 +25,7 @@ priv fn next_request(mut s: State, now: u64) -> wire.Request {
         }
         return wire.Request { op: "fleet" }
     }
-    if s.thread == 0 && !guest(s) { return wire.Request {} }
+    if s.deferred_archive || (s.thread == 0 && !guest(s)) { return wire.Request {} }
     wire.Request { op: "read", thread: s.thread, token: s.token.clone(), after: s.snapshot.revision,
         resume_draft: !guest(s) && s.loading_logins && s.snapshot.revision == 0 }
 }

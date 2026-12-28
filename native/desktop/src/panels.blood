@@ -300,6 +300,6 @@ priv fn panel(s: State, mut v: ui.View<Msg>) {
         .Preview => draft_preview(s, mut v),
         .Events => event_view(s, mut v),
         .Computer => device_view(s, mut v),
-        .Chat | .Reader => {},
+        .Chat | .Reader | .Files => {},
     }
 }

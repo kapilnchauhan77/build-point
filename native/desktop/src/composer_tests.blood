@@ -145,3 +145,23 @@ test "composer native field routes IME candidates without submitting them or los
         assert s.draft == "follow-up" && s.pending.body == "first\n你好" && w.focused() == field
     }
 }
+
+test "long draft wrapping preserves per-grapheme measurements, tabs and the final empty row" {
+    let sample = "a á \tline 👩🏾‍💻 X\tY 123456789 repeated words and punctuation.\n"
+    let draft = sample.repeat(140)
+    let v = ui.View.empty<Msg>(700.0, 420.0)
+    for width in [100.0f32, 251.5f32, 462.0f32] {
+        let one = compose_layout(mut v, sample, sample.len(), Composer {}, width, 6)
+        let many = compose_layout(mut v, draft, draft.len(), Composer {}, width, 6)
+        let count = one.lines.len() - 1
+        assert many.lines.len() == count * 140 + 1
+        assert many.lines[many.lines.len() - 1].start == draft.len()
+        for repeat in 0..140 {
+            for i in 0..count {
+                let row = many.lines[repeat * count + i]
+                assert row.start == repeat * sample.len() + one.lines[i].start
+                assert row.end == repeat * sample.len() + one.lines[i].end
+            }
+        }
+    }
+}

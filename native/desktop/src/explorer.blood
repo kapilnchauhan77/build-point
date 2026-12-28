@@ -1,0 +1,177 @@
+namespace studio
+
+// Project files exist only on the owner's machine. The selection is always
+// a row in the last accepted listing, never a path supplied by an agent.
+priv struct Explorer {
+    project: u64 = 0
+    changes: bool = false
+    data: wire.ProjectResponse = wire.ProjectResponse {}
+    query: str = ""
+    filter: str = ""
+    start: u64 = 1
+    cursor: u64 = 0
+    queued: wire.ProjectRequest = wire.ProjectRequest {}
+    waiting: bool = false
+    refresh: bool = false
+}
+
+priv enum FileAction {
+    Switch { changes: bool }
+    Filter { word: str }
+    Lookup { stamp: u64 }
+    Page { start: u64 }
+    Row { slot: u64, stamp: u64 }
+    Move { down: bool }
+    Activate, Refresh, Focus
+    Compare { mode: str, start: u64 }
+    ViewFile
+}
+
+priv fn file_scope(s: State) -> bool {
+    if guest(s) || s.ended || s.project == 0 || s.files.project != s.project { return false }
+    if s.page == .Files { return true }
+    s.page == .Reader && s.reader.project == s.project && !s.reader.path.is_empty()
+}
+
+priv fn file_search_id() -> ui.Id { chat_id().child("filter").child("query") }
+
+priv fn stop_browse(mut s: State) {
+    if s.aux.queued == "browse" { s.aux.queued = "" }
+    s.file_stamp += 1
+    s.files.queued = wire.ProjectRequest {}
+    s.files.waiting = false
+}
+
+priv fn request_file(mut s: State, move q: wire.ProjectRequest) {
+    if !file_scope(s) || q.project != s.project { return }
+    stop_browse(mut s)
+    if !s.aux.queued.is_empty() { s.notice = "Finish the current tool first."; return }
+    s.files.queued = move q
+    s.notice = ""
+    s.aux.queued = "browse"
+}
+
+priv fn load_files(mut s: State, at: u64) {
+    if s.page != .Files || !file_scope(s) { return }
+    let op = if s.files.changes { "status" } else { "tree" }
+    request_file(mut s, wire.ProjectRequest { op, project: s.project, query: s.files.filter.trim(),
+        start: std.num.max(1u64, at), limit: 128 })
+}
+
+priv fn start_files(mut s: State, changes: bool) {
+    if guest(s) || s.ended || s.project == 0 || s.page != .Files { return }
+    s.files = Explorer { project: s.project, changes }
+    load_files(mut s, 1)
+}
+
+priv fn file_indices(files: Explorer) -> Vec<u64> {
+    let result: Vec<u64> = []
+    let query = std.text.lower(files.filter.trim())
+    for i in 0..files.data.files.len() {
+        let file = files.data.files[i]
+        if query.is_empty() || std.text.lower(file.path).contains(query) ||
+            std.text.lower(file.previous).contains(query) { result.push(i) }
+    }
+    result
+}
+
+priv fn open_file_row(mut s: State, slot: u64, stamp: u64) {
+    if !file_scope(s) || s.page != .Files || s.file_stamp != stamp { return }
+    let matches = file_indices(s.files)
+    if slot >= matches.len() { return }
+    s.files.cursor = slot
+    let file = s.files.data.files[matches[slot]]
+    let q = wire.ProjectRequest { op: "open", project: s.project, path: file.path.clone() }
+    if s.files.changes { q.op = "diff"; q.start = 1; q.limit = 500 }
+    request_file(mut s, move q)
+}
+
+priv fn file_action(mut s: State, move action: FileAction, mut cmds: ui.Cmds<Msg>) {
+    if !file_scope(s) { return }
+    if action is .Focus {
+        if s.page == .Files { cmds.focus(file_search_id()) }
+        else { cmds.focus(code_id(reader_parent(s))) }
+        return
+    }
+    if action is .Compare { mode, start } {
+        if s.page != .Reader || (mode != "combined" && mode != "staged" && mode != "unstaged") { return }
+        request_file(mut s, wire.ProjectRequest { op: "diff", project: s.project, path: s.reader.path.clone(),
+            mode: mode.clone(), start: std.num.max(1u64, start), limit: 500 })
+        return
+    }
+    if action is .ViewFile {
+        if s.page != .Reader { return }
+        request_file(mut s, wire.ProjectRequest { op: "open", project: s.project, path: s.reader.path.clone() })
+        return
+    }
+    if s.page != .Files { return }
+    match move action {
+        .Switch { changes } => {
+            start_files(mut s, changes)
+            cmds.focus(file_search_id())
+        },
+        .Page { start } => load_files(mut s, start),
+        .Filter { word } => {
+            if word.len() > 256 || word.contains("\0") || word.contains("\n") || word.contains("\r") {
+                s.notice = "Use a single path or part of a file name."
+                return
+            }
+            stop_browse(mut s)
+            s.notice = ""
+            s.files.cursor = 0
+            s.files.filter = move word
+            // Filtering a complete result is immediate. A paginated or
+            // previously narrowed result needs another local lookup.
+            if !s.files.data.ok || !s.files.query.is_empty() || s.files.start != 1 || s.files.data.next > 0 {
+                s.files.waiting = true
+                cmds.after(std.time.Duration { ns: 105_000_000 }, .Browse(.Lookup(s.file_stamp)))
+            }
+        },
+        .Lookup { stamp } => if stamp == s.file_stamp && s.files.waiting { load_files(mut s, 1) },
+        .Refresh => load_files(mut s, 1),
+        .Row { slot, stamp } => open_file_row(mut s, slot, stamp),
+        .Activate => open_file_row(mut s, s.files.cursor, s.file_stamp),
+        .Move { down } => {
+            let n = file_indices(s.files).len()
+            if n == 0 { return }
+            let i = s.files.cursor
+            s.files.cursor = if down { (i + 1) % n } else if i > 0 { i - 1 } else { n - 1 }
+        },
+        _ => {},
+    }
+}
+
+priv fn current_browse(s: State, task: Task) -> bool {
+    file_scope(s) && task.op == "browse" && task.revision == s.file_stamp &&
+        task.page == s.page && task.thread == s.thread && s.files.queued.project == s.project
+}
+
+priv fn browse_failed(mut s: State, task: Task) {
+    if !current_browse(s, task) { return }
+    let writing = saving_file(s)
+    s.resume_after = .None
+    stop_browse(mut s)
+    s.notice = if writing { "Save couldn’t be confirmed. Copy your edits before reloading." }
+        else { "Couldn’t read the project. Refresh to try again." }
+}
+
+priv fn browse_reply(mut s: State, task: Task, raw: str) {
+    if !current_browse(s, task) { return }
+    let .Ok(data) = try std.json.decode<wire.ProjectResponse>(raw) else {
+        browse_failed(mut s, task)
+        return
+    }
+    let q = s.files.queued.clone()
+    stop_browse(mut s)
+    if !data.ok { s.resume_after = .None; s.notice = data.error.clone(); return }
+    if q.op == "save" { saved_file(mut s, q, data); return }
+    if s.page == .Files && (q.op == "tree" || q.op == "status") {
+        s.files.data = move data
+        s.files.refresh = false
+        s.files.start = q.start
+        s.files.query = q.query.clone()
+        s.files.cursor = 0
+    } else if q.op == "open" || q.op == "diff" {
+        read_project(mut s, q, move data)
+    }
+}

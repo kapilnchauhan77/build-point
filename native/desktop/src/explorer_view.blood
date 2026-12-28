@@ -1,0 +1,149 @@
+namespace studio
+
+priv fn change_name(file: wire.ProjectFile) -> str {
+    match file.status {
+        "added" => "Added", "untracked" => "Untracked", "deleted" => "Deleted",
+        "modified" => "Modified", "renamed" => "Renamed", _ => "Changed",
+    }
+}
+
+priv fn file_row_view(s: State, mut v: ui.View<Msg>, file: wire.ProjectFile, i: u64, width: f32) {
+    let key = "file-$i"
+    let chosen = i == s.files.cursor
+    let changed = s.files.changes
+    let tone: Tone = if chosen { .Active } else { .Quiet }
+    let style = button_style(mut v, tone)
+    let glyph_name = if changed { "file-diff" } else { "file-code" }
+    let muted = if chosen { PRIMARY } else { MUTED }
+    let last = std.bytes.rfind_byte(file.path, 47u8)
+    let pos = if last is .Some(at) { at + 1 } else { 0u64 }
+    let name = file.path[pos..file.path.len()].clone()
+    let folder = if !file.previous.is_empty() { "From ${file.previous}" }
+        else if pos != 0 { file.path[0..pos-1].clone() } else { "" }
+    let room = width - if changed { 304.0 } else { 102.0 }
+    v.row(key, ui.Box { h: .Fixed(45.0), pad: ui.Insets.xy(12.0, 0.0), style,
+        gap: 10.0, align: .Center }) { mut v =>
+        icon(mut v, "file", glyph_name, 17.0, muted)
+        let cap = if folder.is_empty() { room } else { room * 0.68 }
+        let display = fitted(mut v, name, cap, 14.0, ui.FACE_MEDIUM)
+        label(mut v, "name", display, 14.0, if chosen { PRIMARY } else { TEXT }, ui.FACE_MEDIUM)
+        if !folder.is_empty() {
+            let amount = room - v.measure_text(display, ui.Font.sized(14.0, ui.FACE_MEDIUM)) - 10.0
+            let text = fitted(mut v, folder, amount, 13.0)
+            label(mut v, "dir", text, 13.0, if chosen { MUTED } else { SUBTLE })
+        }
+        gap(mut v, "space")
+        if changed {
+            let ink = if file.status == "deleted" { DANGER } else if file.status == "modified" { WARNING }
+                else if file.status == "renamed" { BLUE } else { PRIMARY }
+            if file.staged {
+                icon(mut v, "stage", if file.unstaged { "circle-dot" } else { "circle-check" }, 14.0, BLUE)
+            }
+            label(mut v, "change", change_name(file), 12.0, ink, ui.FACE_MEDIUM)
+            if file.binary || file.skipped {
+                label(mut v, "binary", if file.binary { "Binary" } else { "—" }, 12.0, MUTED)
+            } else {
+                label(mut v, "added", "+${file.added}", 12.5, PRIMARY, ui.FACE_MONO)
+                label(mut v, "removed", "−${file.removed}", 12.5, DANGER, ui.FACE_MONO)
+            }
+        }
+        if chosen { icon(mut v, "enter", "corner-down-left", 15.0, PRIMARY) }
+        else { icon(mut v, "arrow", "chevron-right", 15.0, SUBTLE) }
+    }
+    click(mut v, file.path, .Browse(.Row { slot: i, stamp: s.file_stamp }), chosen)
+}
+
+priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
+    if !file_scope(s) { return }
+    let files = s.files
+    let data = files.data
+    let changed = files.changes
+    let loading = !files.queued.op.is_empty() || files.waiting
+    let matches = file_indices(files)
+    let n = matches.len()
+    let total = if files.filter.trim() == files.query { data.total } else { n }
+    let added = data.added
+    let removed = data.removed
+    if changed && files.filter.trim() != files.query {
+        added = 0
+        removed = 0
+        for i in matches {
+            added += data.files[i].added
+            removed += data.files[i].removed
+        }
+    }
+    v.row("tabs", ui.Box { h: .Fixed(35.0), gap: 7.0, align: .Center }) { mut v =>
+        command_button(mut v, "files", "files", "Files", .Browse(.Switch(false)),
+            if changed { .Quiet } else { .Active }, .Hug, 34.0)
+        command_button(mut v, "changes", "git-branch", "Changes", .Browse(.Switch(true)),
+            if changed { .Active } else { .Quiet }, .Hug, 34.0)
+        gap(mut v, "space")
+        if changed && data.git {
+            let branch = fitted(mut v, data.branch, width - 492.0, 13.0, ui.FACE_MEDIUM)
+            if !branch.is_empty() { label(mut v, "branch", branch, 13.0, MUTED, ui.FACE_MEDIUM) }
+            label(mut v, "added", "+$added", 13.0, PRIMARY, ui.FACE_MONO)
+            label(mut v, "removed", "−$removed", 13.0, DANGER, ui.FACE_MONO)
+        } else if !changed {
+            icon(mut v, "private", "lock", 14.0, SUBTLE)
+            label(mut v, "scope", "Only you can browse files", 12.5, SUBTLE)
+        }
+        icon_button(mut v, "refresh", "refresh-cw", "Refresh project files", .Browse(.Refresh), .Quiet)
+    }
+    v.row("filter", ui.Box { h: .Fixed(42.0), align: .Center, gap: 7.0 }) { mut v =>
+        let spec = field(mut v, .Fill, 40.0)
+        v.field("query", if changed { "Filter changed files…" } else { "Find a file by name or path…" },
+            files.filter, spec, |move word| .Browse(.Filter(move word)))
+        v.on_key(.Enter, ui.Mods {}, .Browse(.Activate))
+        if !files.filter.is_empty() { icon_button(mut v, "clear", "x", "Clear filter", .Browse(.Filter("")), .Quiet) }
+    }
+    if !data.note.is_empty() { help(mut v, "note", data.note) }
+    let paged = data.next > 0 || files.start > 1
+    v.row("summary", ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0 }) { mut v =>
+        let count = if total == 1 { "1 file" } else { "$total files" }
+        let status = if loading { "Reading project…" }
+            else if paged && n > 0 { "${files.start}–${files.start + n - 1} of $count" }
+            else { count.clone() }
+        label(mut v, "count", status, 12.5, MUTED, ui.FACE_MEDIUM)
+        if paged && !loading {
+            if files.start > 1 {
+                let prev = files.start - std.num.min(files.start - 1, 128u64)
+                icon_button(mut v, "prev", "chevron-left", "Previous files", .Browse(.Page(prev)), .Plain, 27.0)
+            }
+            if data.next > 0 {
+                icon_button(mut v, "next", "chevron-right", "Next files", .Browse(.Page(data.next)), .Plain, 27.0)
+            }
+        }
+        gap(mut v, "space")
+        if n != 0 && !loading {
+            label(mut v, "keys", if changed { "↑ ↓ to select    Enter to review" }
+                else { "↑ ↓ to select    Enter to open" }, 12.5, SUBTLE)
+        }
+    }
+    if n == 0 {
+        v.col("empty", ui.Box { h: .Fill, gap: 11.0, align: .Center, justify: .Center }) { mut v =>
+            if !loading {
+                let filtered = !files.filter.is_empty()
+                let none = if !data.ok { "No files to show" } else if filtered { "No matches" }
+                    else if changed && data.git && !data.partial { "No changes" }
+                    else if changed { "No changes available" } else { "No visible files" }
+                icon(mut v, "icon", if filtered { "search" } else { "folder-open" }, 26.0, MUTED)
+                title(mut v, "heading", none, 17.0)
+                if filtered {
+                    command_button(mut v, "clear", "x", "Clear filter", .Browse(.Filter("")), .Quiet)
+                } else if !changed {
+                    help(mut v, "why", "Hidden, ignored and private files are excluded.")
+                }
+            }
+        }
+        return
+    }
+    let height = std.num.max(45.0, v.height() - 247.0 - (if s.notice.is_empty() { 0.0 } else { 47.0 })
+        - (if data.note.is_empty() { 0.0 } else { 40.0 }))
+    let rows = std.num.max(1u64, (height / 47.0).to_u64())
+    let first = (files.cursor / rows) * rows
+    // Limit live UI nodes to the visible keyboard page and the following
+    // entries. A new keyboard page starts with its selected row in view.
+    v.scroll("matches-${s.file_stamp}-$first", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+        for i in first..n { file_row_view(s, mut v, data.files[matches[i]], i, width) }
+    }
+}

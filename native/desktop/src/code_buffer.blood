@@ -33,6 +33,7 @@ priv struct CodeStep {
 }
 
 priv struct CodeBuffer {
+    patch: Vec<Margin> = []
     serial: u64 = 0
     supported: bool = false
     read_only: bool = false

@@ -158,8 +158,12 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame) 
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 12.0, y, f.width - f.gutter, CODE_LINE),
                 fill: rgb(PANEL) })
         }
-        let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect.new(0.0, y, f.gutter - 23.0, CODE_LINE),
-            font: line_font, color: rgb(if i == f.active { PRIMARY } else { SUBTLE }) })
+        if i < b.patch.len() {
+            patch_margin(mut v, f, b.patch[i], y, line_font)
+        } else {
+            let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect.new(0.0, y, f.gutter - 23.0, CODE_LINE),
+                font: line_font, color: rgb(if i == f.active { PRIMARY } else { SUBTLE }) })
+        }
         let part = code_slice(b, row, f)
         if !marked || i != f.active {
             code_highlight(mut v, b, f, row, part, y, font)
@@ -231,7 +235,7 @@ priv fn code_footer(b: CodeBuffer, mut v: ui.View<Msg>, f: CodeFrame) {
         label(mut v, "position", "Ln ${f.active + 1}   Col ${f.column + 1}", 12.0, MUTED, ui.FACE_MONO)
         if !b.notice.is_empty() || b.read_only {
             let status = if b.notice.is_empty() { "Read only" } else { b.notice.clone() }
-            label(mut v, "warning", status, 12.0, WARNING)
+            label(mut v, "warning", status, 12.0, if b.notice.is_empty() { MUTED } else { WARNING })
         } else if !b.range.empty() && f.width >= 420.0 {
             let bytes = b.range.end() - b.range.start()
             label(mut v, "selection", "$bytes bytes selected", 12.0, BLUE)

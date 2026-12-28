@@ -1,0 +1,145 @@
+namespace studio
+
+@derive(Copy, Eq)
+priv enum MarginKind { Context, Add, Remove, Hunk, Note }
+
+@derive(Copy)
+priv struct Margin { old: u64, new: u64, kind: MarginKind }
+
+priv fn patch_margin(mut v: ui.View<Msg>, f: CodeFrame, m: Margin, y: f32, font: ui.Font) {
+    let ink = match m.kind {
+        .Add => PRIMARY, .Remove => DANGER, .Hunk => BLUE, _ => SUBTLE,
+    }
+    let bg = match m.kind {
+        .Add => 0x172f27u32, .Remove => 0x371e24u32, .Hunk => 0x19283du32, _ => 0u32,
+    }
+    if bg != 0 {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, f.width - CODE_EDGE, CODE_LINE),
+            fill: rgb(bg) })
+    }
+    if m.old != 0 {
+        let _ = v.paint_text("${m.old}", ui.PaintText { at: ui.Rect.new(0.0, y, 41.0, CODE_LINE),
+            font, color: rgb(ink) })
+    }
+    if m.new != 0 {
+        let _ = v.paint_text("${m.new}", ui.PaintText { at: ui.Rect.new(46.0, y, 41.0, CODE_LINE),
+            font, color: rgb(ink) })
+    }
+}
+
+priv fn code_location(r: Reader, first: u64, last: u64) -> str {
+    if !r.diff {
+        return if first == last { "line $first" } else { "lines $first–$last" }
+    }
+    let a = 0u64
+    let z = 0u64
+    let b = 0u64
+    let y = 0u64
+    for i in first-1..std.num.min(last, r.buffer.patch.len()) {
+        let m = r.buffer.patch[i]
+        if m.old != 0 { if a == 0 { a = m.old }; z = m.old }
+        if m.new != 0 { if b == 0 { b = m.new }; y = m.new }
+    }
+    let where = ""
+    if a != 0 { where = if a == z { "old $a" } else { "old $a–$z" } }
+    if b != 0 {
+        if !where.is_empty() { where.push(" → ") }
+        if b == y { where.push("new $b") } else { where.push("new $b–$y") }
+    }
+    if where.is_empty() { "diff" } else { move where }
+}
+
+priv fn extension(path: str) -> str {
+    let dot = std.bytes.rfind_byte(path, 46u8) ?? path.len()
+    if dot + 1 >= path.len() { return "" }
+    let ext = path[dot+1..path.len()]
+    if ext.len() > 30 || ext.contains("/") { return "" }
+    fence_hint(ext)
+}
+
+priv fn read_project(mut s: State, q: wire.ProjectRequest, move data: wire.ProjectResponse) {
+    if !file_scope(s) || q.project != s.project || q.path.is_empty() || !data.ok { return }
+    if q.op != "open" && q.op != "diff" { return }
+    let diff = q.op == "diff"
+    let text = ""
+    let patch: Vec<Margin> = []
+    let title = q.path.clone()
+    let source = q.path.clone()
+    if diff {
+        let comparison = match q.mode {
+            "unstaged" => "Unstaged", "staged" => "Staged", _ => "Combined",
+        }
+        source = "$comparison diff for ${q.path}"
+        title = "${q.path}  ·  Changes"
+        if data.lines.is_empty() {
+            s.notice = if data.note.is_empty() { "No lines to display in this comparison." } else { data.note.clone() }
+            return
+        }
+        for row in data.lines {
+            let kind: MarginKind = match row.kind {
+                "add" => .Add, "remove" => .Remove, "context" => .Context, "hunk" => .Hunk, _ => .Note,
+            }
+            if !patch.is_empty() { text.push("\n") }
+            let sign = match kind { .Add => "+", .Remove => "-", .Context => " ", _ => "" }
+            text.push(sign)
+            text.push(row.text)
+            patch.push(Margin { old: row.old, new: row.new, kind })
+        }
+    } else { text = move data.text }
+    let syntax_path = if diff { "change.diff" } else { q.path.clone() }
+    s.serial += 1
+    let buffer = code_open(move text, syntax_path, s.serial)
+    buffer.patch = move patch
+    buffer.read_only = true
+    let deleted = !data.files.is_empty() && data.files[0].status == "deleted"
+    s.reader = Reader { buffer: move buffer, thread: s.thread, project: s.project, title, source, diff,
+        mode: q.mode.clone(), path: q.path.clone(), back: .Files, start: q.start, next: data.next, deleted,
+        language: if diff { "diff" } else { extension(q.path) }, added: data.added, removed: data.removed,
+        version: data.version.clone(), writable: !diff && data.writable && !data.version.is_empty() }
+    show(mut s, .Reader)
+    if !data.note.is_empty() { s.notice = data.note.clone() }
+}
+
+priv fn comparison(mut v: ui.View<Msg>, r: Reader, key: str, text: str, width: f32) {
+    action(mut v, key, text, .Fixed(width), .Browse(.Compare { mode: key.clone(), start: 1 }),
+        if r.mode == key { .Active } else { .Quiet }, 31.0)
+}
+
+priv fn project_toolbar(s: State, mut v: ui.View<Msg>, width: f32) {
+    let r = s.reader
+    v.row("file-actions", ui.Box { h: .Fixed(34.0), align: .Center, gap: 5.0 }) { mut v =>
+        if r.diff {
+            comparison(mut v, r, "combined", "All", 45.0)
+            comparison(mut v, r, "staged", "Staged", 70.0)
+            comparison(mut v, r, "unstaged", "Unstaged", 88.0)
+            if width > 700.0 || (r.start <= 1 && r.next == 0) {
+                label(mut v, "added", "+${r.added}", 12.5, PRIMARY, ui.FACE_MONO)
+                label(mut v, "removed", "−${r.removed}", 12.5, DANGER, ui.FACE_MONO)
+            }
+            gap(mut v, "space")
+            if r.start > 1 {
+                let prev = r.start - std.num.min(500u64, r.start - 1)
+                icon_button(mut v, "prev", "chevron-left", "Previous 500 lines",
+                    .Browse(.Compare { mode: r.mode.clone(), start: prev }), .Plain)
+            }
+            if r.next != 0 {
+                command_button(mut v, "next", "chevron-right", "More lines",
+                    .Browse(.Compare { mode: r.mode.clone(), start: r.next }), .Plain, .Hug, 31.0)
+            }
+            if !r.deleted {
+                command_button(mut v, "file", "file-code", "Open file", .Browse(.ViewFile), .Plain, .Hug, 31.0, true)
+            }
+        } else {
+            icon(mut v, "file", "file-code", 16.0, PRIMARY)
+            label(mut v, "format", if r.language.is_empty() { "Plain text" } else { r.language.clone() },
+                13.5, MUTED, ui.FACE_MEDIUM)
+            gap(mut v, "space")
+            if s.files.changes {
+                command_button(mut v, "compare", "file-diff", "Review diff",
+                    .Browse(.Compare { mode: "combined", start: 1 }), .Quiet, .Hug, 31.0)
+            }
+            icon_button(mut v, "reload", "refresh-cw", "Reload file", .Browse(.ViewFile), .Quiet)
+            file_edit_controls(s, mut v)
+        }
+    }
+}

@@ -85,11 +85,22 @@ priv fn compose_replace(mut s: State, span: ui.FieldSelection, value: str) {
 }
 
 priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    if saving_file(s) {
+        if msg is .RequestExit { s.resume_after = .Some(.RequestExit) }
+        return
+    }
+    if s.resume_after.is_some() && !(msg is .KeepEditing | .DiscardFile | .SaveFile | .ResumeAfterSave) { return }
+    if file_dirty(s) && navigates_away(msg) {
+        close_palette(mut s)
+        s.resume_after = .Some(move msg)
+        return
+    }
     if msg is .Code { serial, edit } {
         if s.page == .Reader && reader_allowed(s, serial) {
             let parent = reader_parent(s)
             let host = s.host
             code_dispatch(mut s.reader.buffer, host, edit.clone(), mut cmds, parent)
+            if file_dirty(s) { s.reader.just_saved = false }
         }
         return
     }
@@ -165,6 +176,9 @@ priv fn compose_layout(mut v: ui.View<Msg>, text: str, caret: u64, editor: Compo
                        width: f32, max_lines: u64) -> ComposeLayout {
     let font = ui.Font.sized(COMPOSE_SIZE, ui.FACE_REGULAR)
     let layout = ComposeLayout { width }
+    // Host advances are stable within one layout pass. Reuse single-byte
+    // grapheme widths in long drafts without caching across fonts or windows.
+    let widths = if text.len() >= 128 { Vec.filled<f32>(128, -1.0) } else { [] }
     let start = 0u64
     let i = 0u64
     let word = 0u64
@@ -178,8 +192,13 @@ priv fn compose_layout(mut v: ui.View<Msg>, text: str, caret: u64, editor: Compo
             continue
         }
         let end = text.next_grapheme(i)
-        let w = if text.byte(i) == '\t' { v.measure_text("    ", font) }
-            else { v.measure_text(text[i..end], font) }
+        let index = if end == i + 1 { text.byte(i).to_u64() } else { 128u64 }
+        let w = if index < widths.len() && widths[index] >= 0.0 { widths[index] } else {
+            let advance = if text.byte(i) == '\t' { v.measure_text("    ", font) }
+                else { v.measure_text(text[i..end], font) }
+            if index < widths.len() { widths[index] = advance }
+            advance
+        }
         if i > start && x + w > width - 5.0 {
             i = if word > start { word } else { i }
             layout.lines.push(ComposeLine { start, end: i })

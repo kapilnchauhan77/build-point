@@ -1,0 +1,111 @@
+namespace studio
+
+priv fn sample_project(write: bool) -> State {
+    let s = State { project: 8, thread: 4, live: true }
+    s.catalog = wire.Response { ok: true, projects: [wire.Project { id: 8, path: "/project", write }] }
+    show(mut s, .Files)
+    s
+}
+
+priv fn sample_file(write: bool) -> State {
+    let s = sample_project(write)
+    let q = wire.ProjectRequest { op: "open", project: 8, path: "src/large.ts" }
+    let data = wire.ProjectResponse { ok: true, text: "hello\n", writable: true, version: "a".repeat(64) }
+    read_project(mut s, q, move data)
+    s
+}
+
+test "only an active local project can produce coherent file requests and consume fresh replies" {
+    let s = sample_project(false)
+    let task = configure(s, "browse")
+    assert task.name == "project" && s.files.queued.op == "tree" && s.files.queued.project == 8
+    let data = wire.ProjectResponse { ok: true, total: 2, files: [
+        wire.ProjectFile { path: "a.ts" }, wire.ProjectFile { path: "src/Index.ts" },
+    ] }
+    event(mut s, .Browse(.Switch(true)))
+    browse_reply(mut s, task, std.json.encode(data))
+    assert !s.files.data.ok && s.files.queued.op == "status"
+    event(mut s, .Browse(.Switch(false)))
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(data))
+    let old = s.file_stamp
+    event(mut s, .Browse(.Filter("index")))
+    assert s.files.data.ok && file_indices(s.files) == [1u64]
+    event(mut s, .Browse(.Row { slot: 0, stamp: old }))
+    assert s.files.queued.op.is_empty()
+    event(mut s, .Browse(.Activate))
+    let q = s.files.queued
+    assert q.op == "open" && q.path == "src/Index.ts" && q.start == 0 && q.limit == 0
+    let latest = configure(s, "browse")
+    switch_to(mut s, 8, 7)
+    browse_reply(mut s, latest, std.json.encode(wire.ProjectResponse { ok: true, text: "old" }))
+    assert s.page == .Chat && s.reader.buffer.doc.text().is_empty() && !s.files.data.ok
+    s.token = "guest"
+    event(mut s, .Show(.Files))
+    assert s.page == .Chat && configure(s, "browse").name.is_empty() && !file_scope(s)
+}
+
+test "editing requires both registry permissions and a valid version from this exact open" {
+    let s = sample_file(false)
+    assert s.page == .Reader && s.reader.buffer.read_only
+    event(mut s, .BeginEdit(s.serial))
+    assert s.reader.buffer.read_only
+    s.catalog.projects[0].write = true
+    event(mut s, .BeginEdit(s.serial + 1))
+    assert s.reader.buffer.read_only && !file_dirty(s)
+    event(mut s, .BeginEdit(s.serial))
+    assert !s.reader.buffer.read_only && !file_dirty(s)
+    code_replace(mut s.reader.buffer, ui.FieldSelection { anchor: 0, caret: 6 }, "")
+    assert file_dirty(s)
+    event(mut s, .SaveFile(s.serial))
+    let task = configure(s, "browse")
+    let .Ok(q) = try std.json.decode<wire.ProjectRequest>(task.input) else { assert false; return }
+    assert task.name == "project" && q.op == "save" && q.path == "src/large.ts"
+    assert q.text == .Some("") && q.version == "a".repeat(64)
+    assert valid_save(s, q)
+    s.catalog.projects[0].write = false
+    assert !valid_save(s, q) && configure(s, "browse").name.is_empty()
+    s.catalog.projects[0].write = true
+    s.reader.version = "b".repeat(64)
+    assert !valid_save(s, q)
+    s.reader.version = q.version.clone()
+    browse_reply(mut s, task, std.json.encode(wire.ProjectResponse { ok: true, writable: true, version: "c".repeat(64) }))
+    assert !file_dirty(s) && s.reader.version == "c".repeat(64) && s.reader.just_saved
+    event(mut s, .Back)
+    assert s.page == .Files && s.files.queued.op == "tree"
+}
+
+test "a refused save preserves the edit and cancels the pending navigation" {
+    let s = sample_file(true)
+    event(mut s, .BeginEdit(s.serial))
+    code_replace(mut s.reader.buffer, ui.FieldSelection {}, "//")
+    s.resume_after = .Some(.RequestExit)
+    event(mut s, .SaveFile(s.serial))
+    let task = configure(s, "browse")
+    assert saving_file(s)
+    browse_reply(mut s, task, std.json.encode(wire.ProjectResponse { error: "conflict" }))
+    assert file_dirty(s) && s.notice == "conflict" && !saving_file(s)
+    assert s.reader.buffer.doc.text() == "//hello\n" && !s.resume_after.is_some()
+    close_archived(mut s)
+    assert s.deferred_archive && s.page == .Reader && file_dirty(s) && !can_post(s)
+    s.resume_after = .Some(.Back)
+    event(mut s, .DiscardFile)
+    assert !file_dirty(s) && !s.resume_after.is_some() && s.reader.buffer.doc.text() == "hello\n"
+    event(mut s, .Back)
+    assert s.page == .Files && s.thread == 0 && !s.deferred_archive
+}
+
+test "unified diff selections retain both signs and original line numbers without posting" {
+    let s = sample_project(true)
+    let q = wire.ProjectRequest { op: "diff", project: 8, path: "src/test.ts", mode: "unstaged" }
+    let data = wire.ProjectResponse { ok: true, lines: [
+        wire.ProjectLine { kind: "remove", old: 27, text: "before" },
+        wire.ProjectLine { kind: "add", new: 31, text: "after" },
+        wire.ProjectLine { kind: "add", new: 32, text: "done()" },
+    ] }
+    read_project(mut s, q, move data)
+    assert s.reader.diff && !file_authorized(s)
+    s.reader.buffer.range = ui.FieldSelection { caret: s.reader.buffer.doc.len() }
+    quote_code(mut s, s.serial)
+    assert s.draft == "Unstaged diff for src/test.ts, old 27 → new 31–32\n```diff\n-before\n+after\n+done()\n```\n"
+    assert s.page == .Chat && s.pending.op.is_empty()
+}

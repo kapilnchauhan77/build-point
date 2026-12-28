@@ -4,6 +4,19 @@ namespace studio
 // message or a file request. Every explicit transfer goes through the draft.
 priv struct Reader {
     buffer: CodeBuffer = CodeBuffer {}
+    project: u64 = 0
+    path: str = ""
+    diff: bool = false
+    mode: str = ""
+    start: u64 = 0
+    next: u64 = 0
+    added: u64 = 0
+    removed: u64 = 0
+    deleted: bool = false
+    version: str = ""
+    writable: bool = false
+    saved: str = ""
+    just_saved: bool = false
     thread: u64 = 0
     message: u64 = 0
     shared: bool = false
@@ -19,6 +32,10 @@ priv fn reader_allowed(s: State, serial: u64) -> bool {
     let r = s.reader
     if s.ended || serial == 0 || r.buffer.serial != serial || s.serial != serial { return false }
     if s.thread != r.thread || guest(s) != r.shared || (guest(s) && !s.live) { return false }
+    if r.project != 0 {
+        return r.message == 0 && !guest(s) && r.project == s.project && s.files.project == r.project &&
+            !r.path.is_empty() && (r.buffer.read_only || file_authorized(s))
+    }
     r.message != 0 && r.buffer.read_only && s.thread != 0 && s.snapshot.thread == s.thread
 }
 
@@ -67,7 +84,7 @@ priv fn quote_code(mut s: State, serial: u64) {
         s.notice = "Select the lines to include in your draft."
         return
     }
-    let where = if pick.first == pick.last { "line ${pick.first}" } else { "lines ${pick.first}–${pick.last}" }
+    let where = code_location(s.reader, pick.first, pick.last)
     let source = s.reader.source.clone()
     let lang = if s.reader.language == "Code" { "" } else { s.reader.language.clone() }
     let body = pick.text
@@ -93,12 +110,16 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
     let b = s.reader.buffer
     let height = v.height() - 143.0 - if s.notice.is_empty() { 0.0 } else { 47.0 }
     let selected = !b.range.empty()
+    if s.reader.project != 0 {
+        project_toolbar(s, mut v, width)
+        height -= 45.0
+    }
     v.row("actions", ui.Box { h: .Fixed(34.0), align: .Center, gap: 8.0 }) { mut v =>
         icon(mut v, "source", "code-xml", 16.0, PRIMARY)
         if selected {
             let first = code_index(b.rows, b.range.start()) + 1
             let last = code_index(b.rows, b.range.end() - 1) + 1
-            let count = if first == last { "Line $first" } else { "Lines $first–$last" }
+            let count = code_location(s.reader, first, last)
             label(mut v, "selection", count, 13.0, PRIMARY, ui.FACE_MEDIUM)
         } else {
             let count = if b.rows.len() == 1 { "1 line" } else { "${b.rows.len()} lines" }

@@ -2,9 +2,12 @@ namespace studio
 
 @derive(Copy, Eq)
 priv enum Page { Chat, Project, Thread, Share, Join, Tasks, Fleet, Tools, Accounts, Browser, Detail,
-    Events, Extensions, Computer, Mobile, Archive, Preview, Reader }
+    Events, Extensions, Computer, Mobile, Archive, Preview, Reader, Files }
 
 priv enum Msg {
+    RequestExit, KeepEditing, DiscardFile, ResumeAfterSave
+    BeginEdit { serial: u64 }, SaveFile { serial: u64 }
+    Browse { action: FileAction }
     Code { serial: u64, edit: CodeEdit },
     ReadSource { id: u64, start: u64, end: u64 }, QuoteCode { serial: u64 }, CopySource { serial: u64 },
     FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
@@ -40,6 +43,10 @@ priv enum Msg {
 }
 
 priv struct State {
+    resume_after: Option<Msg> = .None
+    deferred_archive: bool = false
+    files: Explorer = Explorer {}
+    file_stamp: u64 = 0
     reader: Reader = Reader {}
     serial: u64 = 0
     local_notes: Vec<DeskDraft> = []
@@ -132,7 +139,7 @@ priv fn thread_name(s: State, id: u64) -> str {
 }
 
 priv fn can_post(s: State) -> bool {
-    s.thread != 0 && (!guest(s) || (s.live && s.snapshot.role == "contributor"))
+    !s.deferred_archive && s.thread != 0 && (!guest(s) || (s.live && s.snapshot.role == "contributor"))
 }
 
 priv fn can_run(s: State, name: str) -> bool {
@@ -211,9 +218,15 @@ priv fn clear_invite(mut s: State) {
 priv fn show(mut s: State, page: Page) {
     if guest(s) && page != .Chat && page != .Detail && page != .Preview && page != .Reader { return }
     if page == .Reader && !reader_allowed(s, s.serial) { return }
+    if page == .Files && (guest(s) || s.ended || s.project == 0) { return }
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
-        if s.page == .Reader { s.reader = Reader {} }
+        if s.page == .Reader && s.deferred_archive { select_thread(mut s, s.project, 0) }
+        if s.page == .Reader || s.page == .Files {
+            stop_browse(mut s)
+            if page != .Reader && page != .Files { s.files = Explorer {} }
+        }
+        if s.page == .Reader { s.reader = Reader {}; s.resume_after = .None }
         close_lookup(mut s)
         s.editor.marked = ""
         s.editor.dragging = false
@@ -232,6 +245,8 @@ priv fn show(mut s: State, page: Page) {
         s.writable = false
         s.notice = ""
         s.page = page
+        if page == .Files && s.files.project != s.project { start_files(mut s, false) }
+        else if page == .Files && s.files.refresh { load_files(mut s, s.files.start) }
         s.fleet = wire.Response {}
         s.archived = wire.Response {}
         s.aux.peer = ""
@@ -286,6 +301,7 @@ priv fn restore_draft(mut s: State) {
 
 priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
+        s.deferred_archive = false
         if s.project != project { s.probe = true; s.provider_check = false }
         recover_delivery(mut s)
         save_draft(mut s)
@@ -325,6 +341,10 @@ priv fn switch_to(mut s: State, project: u64, thread_id: u64) {
 // Another owner may archive a thread while this window is composing a
 // message, naming a new project, or waiting for a background read.
 priv fn close_archived(mut s: State) {
+    if s.page == .Reader && s.reader.project != 0 {
+        s.deferred_archive = true
+        return
+    }
     if s.pending.thread == s.thread { s.pending = wire.Request {} }
     select_thread(mut s, s.project, 0)
     if s.page != .Project && s.page != .Thread && s.page != .Join && s.page != .Archive {
@@ -456,12 +476,20 @@ priv fn job_control(mut s: State, id: u64, op: str) {
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .RequestExit && !file_dirty(s) && !saving_file(s) { cmds.quit(); return }
     if s.ended {
         if msg is .ReturnLocal { s.ended = false; s.reload = true; s.notice = ""; s.next_poll = 0 }
         return
     }
     match move msg {
         .Code { .. } => {},
+        .RequestExit => {},
+        .BeginEdit { serial } => begin_edit(mut s, serial, mut cmds),
+        .SaveFile { serial } => save_file(mut s, serial),
+        .KeepEditing => keep_editing(mut s, mut cmds),
+        .DiscardFile => discard_edits(mut s, mut cmds),
+        .ResumeAfterSave => resume_after_save(mut s, mut cmds),
+        .Browse { action } => file_action(mut s, move action, mut cmds),
         .ReadSource { id, start, end } => {
             read_message(mut s, id, start, end)
             if s.page == .Reader { cmds.focus(code_id(reader_parent(s))) }
@@ -553,6 +581,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Back => if !locked(s) {
             let dest: Page = if s.page == .Reader { s.reader.back } else { .Chat }
             show(mut s, dest)
+            if dest == .Files { cmds.focus(file_search_id()) }
         },
         .Leave => if guest(s) { leave(mut s) },
         .Refresh => { s.next_poll = 0; s.reload = !guest(s) },
