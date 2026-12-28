@@ -1,25 +1,25 @@
 # Install Build Point
 
-Build Point 0.2 runs alongside Orca and Kapil Code. Look for a **purple B with a gold dot**. The Linux launcher is `build-point`. On macOS, open **Build Point** in your home Applications folder.
+Build Point 0.3 runs alongside Orca and Kapil Code. Look for a **purple B with a gold dot**. The Linux launcher is `build-point`. On macOS, open **Build Point** in your home Applications folder.
 
 The installer builds on x86-64 Linux. It can also install the same desktop payload on an Apple Silicon Mac over SSH. This is a local build for machines you control. The Mac signs its own copy with an ad hoc signature. A local signature does not provide Apple Developer ID verification or notarization. No system security settings need to change.
 
 ## Try a shared session
 
-1. Open Build Point on Linux and use a disposable project. In **Bots**, create two local bots with an available provider and put them in a group chat.
+1. Open Build Point on the computer hosting the project. For a first test, host on the Mac and use a disposable project. In **Bots**, create two local bots with an available provider and put them in a group chat.
 2. Click **Share** beside the group or thread title, or use **Rooms → Share Active Room**. Enter a unique guest name and keep the suggested address. Choose **Viewer** for read-only access or **Contributor** to send work to the host’s agents. Click **Create link** and copy it before you close the dialog. The link is only shown once. Create a separate link per person.
-3. Send the complete link privately to that person. On the Mac, copy it, then choose **Rooms → Join Shared Room from Clipboard** or press **⌘⇧⌥J**. For a same-computer test, use the same menu or open the link in a browser on the host.
+3. Send the complete link privately to that person. On the other computer, copy it, then choose **Rooms → Join Shared Room from Clipboard**. The shortcut is **Ctrl+Alt+Shift+J** on Linux or **⌘⇧⌥J** on the Mac. For a same-computer test, use the same menu or open the link in a browser on the host.
 4. With a contributor link, send a note, address both agents and check that the conversation agrees on both screens. Quit and reopen the host, then send another request. Check whether the previous context is available. End the test in **Share** by revoking the link.
 
 **Treat an invitation as a credential.** A contributor can ask the host’s agents to use the host’s tools, files and accounts. A separate profile does not restrict an agent’s filesystem permissions. Use trusted participants. Revoking a link cannot retract copies a participant already made. Do not put links or room data in issues, logs or screenshots.
 
-The guest app uses an in-memory browser session per window with the Electron sandbox enabled, no preload bridge, and a restricted origin. The SSH peer is chosen at installation. An invitation cannot select a host. Keep the host application running for live collaboration. Previously stored conversations and provider sessions can resume after restart, subject to the provider’s support. If a task stops mid-turn, review the last tool actions on the host before using **Unfinished work → Resume [name]’s queue** or **Continue with [name]**. These controls appear on the host for eligible interrupted work.
+The guest app uses an in-memory browser session per window with the Electron sandbox enabled, no preload bridge, and a restricted origin. The SSH peer is chosen at installation. An invitation cannot select a host or a command. Each paired guest runs the installed Build Point room client over a normal SSH login. The client accepts one invitation and sends only reads and posts to a private socket on the host. The app serves the guest interface from its own installation. SSH port forwarding is disabled for this connection. Keep the host application running for live collaboration. Previously stored conversations and provider sessions can resume after restart, subject to the provider’s support. If a task stops mid-turn, review the last tool actions on the host before using **Unfinished work → Resume [name]’s queue** or **Continue with [name]**. These controls appear on the host for eligible interrupted work.
 
 ## Build and install
 
 On Linux, use Git, Node.js 24.16 or later in the Node 24 line, npm, Python 3.9+, Bash, curl, tar, unzip, taskset, GNU coreutils, Clang, LLD with `wasm-ld`, ripgrep, ImageMagick 7, `rsvg-convert`, `desktop-file-validate` and a desktop that can run sandboxed Electron. Use a user account. Allow several gigabytes for the source trees, dependency stores, build and previous release. The installer uses the pinned pnpm and Blood toolchains.
 
-For a pair, first confirm that ordinary, non-interactive SSH works in both directions using trusted aliases. The host of a room must allow the guest’s normal SSH local forwarding. Keep host key checking enabled. The Mac needs Python 3 at `/usr/bin/python3` and the usual macOS signing tools.
+For a pair, confirm that Linux can log in to the Mac using a trusted SSH alias, key authentication and a non-interactive shell. This direction supports installing updates and joining a Mac-hosted room from Linux. Hosting on Linux requires the reverse SSH login as well. Keep host key checking enabled. Use two accounts you control. A guest invitation does not give someone SSH access, and a full SSH account has independent permissions beyond the room. The Mac needs Python 3 at `/usr/bin/python3` and the usual macOS signing tools.
 
 From a clean, reviewed checkout on Linux run either the Linux command or the pair command.
 
@@ -61,6 +61,6 @@ After a successful upgrade, use `build-point-update --rollback` to swap back to 
 | Previous application | `~/.local/opt/build-point/previous` | `~/Library/Application Support/Build Point Installer/Previous.noindex/Build Point.app` |
 | Dedicated loopback port | 6772 | 6773 |
 
-The packaged app uses the Blood room decoder by default with TypeScript fallback. Reuse is off. To diagnose a decoding issue, quit the app and launch once on Linux with `BUILD_POINT_BLOOD=0 build-point`. The desktop binds its room service to loopback. If another app uses the dedicated port, local work can continue but sharing is unavailable. Free the port and restart Build Point. For a rejected SSH forward, host the session on the other computer if its policy allows that direction. Never expose the room directly to a public interface to fix a tunnel problem.
+The packaged app uses the Blood room decoder by default with TypeScript fallback. Reuse is off. To diagnose a decoding issue, quit the app and launch once on Linux with `BUILD_POINT_BLOOD=0 build-point`. The desktop binds its room service to loopback. If another app uses the dedicated port, local work can continue but sharing is unavailable. Free the port and restart Build Point. If Join fails, check that the guest computer can log in to the host with the configured SSH alias. After a Wi-Fi change, a saved IP address may be stale. If only the Linux-to-Mac login works, host the room on the Mac. Reopen Build Point on the host and run `build-point-update --verify` on Linux. Keep the room bound to loopback.
 
 To remove Build Point, quit both copies and move the application and previous-application directories above to the trash. On Linux also remove the managed files `~/.local/bin/build-point`, `~/.local/bin/build-point-cli`, `~/.local/bin/build-point-update` and `~/.local/share/applications/build-point.desktop`. Keep the data directories for a later reinstall.

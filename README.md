@@ -13,7 +13,7 @@ The port targets the [message decoder](https://github.com/kapilnchauhan77/orca/b
 
 ## Share one room
 
-Open **Bots** on the host, create a group with two agents and click **Share**. Make a separate link for each guest. Choose **Contributor** only for people you trust to direct the host’s agents. On the paired Mac, copy the private link and choose **Rooms → Join Shared Room from Clipboard**. The [installation guide](docs/install.md) covers the Linux launcher, SSH setup, local Mac signing, upgrades, verification and rollback.
+Open **Bots** on the host, create a group with two agents and click **Share**. Make a separate link for each guest. Choose **Contributor** only for people you trust to direct the host’s agents. On the paired computer, copy the private link and choose **Rooms → Join Shared Room from Clipboard**. The [installation guide](docs/install.md) covers the Linux launcher, SSH setup, local Mac signing, upgrades, verification and rollback.
 
 ## Try the decoder
 

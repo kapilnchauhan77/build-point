@@ -179,7 +179,7 @@ try {
 
 // Evaluate the staged source with a synthetic Electron boundary. Never read the
 // host clipboard, contact an SSH host, create a window or touch a real profile.
-function isolatedModule(file, platform, env, mocks, log = console) {
+function isolatedModule(file, platform, env, mocks, log = console, uid = 1000) {
   const source = readFileSync(join(stage, "src/main", file), "utf8");
   const { code } = esbuild.transformSync(source, { loader: "ts", format: "cjs", target: "node22" });
   const run = compileFunction(code, ["module", "exports", "require", "process", "console"]);
@@ -187,7 +187,7 @@ function isolatedModule(file, platform, env, mocks, log = console) {
   run(mod, mod.exports, (name) => {
     assert(Object.hasOwn(mocks, name), "Unmocked dependency " + name);
     return mocks[name];
-  }, { platform, env, getuid: () => 1000 }, log);
+  }, { platform, env, getuid: () => uid }, log);
   return mod.exports;
 }
 
@@ -273,15 +273,21 @@ async function verifyRooms(platform, isolated) {
   let clipboard = link(remotePort);
   const spawn = (file, args, options) => {
     assert.equal(file, "/usr/bin/ssh");
-    assert.equal(args[args.indexOf("-L") + 1], "127.0.0.1:" + remotePort + ":127.0.0.1:" + remotePort);
-    assert(args.includes("StrictHostKeyChecking=yes") && args.includes("ExitOnForwardFailure=yes"));
+    assert(args.includes("StrictHostKeyChecking=yes") && args.includes("ClearAllForwardings=yes"));
+    assert.equal(args.at(-2), "trusted-peer");
+    assert(args.at(-1).includes(platform === "linux" ? "Build Point.app" : ".local/opt/build-point"));
+    assert.equal(args.at(-1).endsWith(" --isolated"), isolated);
+    assert(!args.some(arg => ["-L", "-R", "-D", "-W"].includes(arg)));
     assert.equal(options.env.SSH_ASKPASS_REQUIRE, "never");
     assert(!JSON.stringify(args).includes("A".repeat(43)));
     const child = Object.assign(new EventEmitter(), {
       exitCode: null, killed: false, kill() { this.killed = true; },
-      stdin: Object.assign(new EventEmitter(), { end() {} }),
+      frames: [],
+      stdin: Object.assign(new EventEmitter(), {
+        write(text) { child.frames.push(JSON.parse(text)); }, end() {},
+      }),
       stdout: Object.assign(new EventEmitter(), { setEncoding() {} }),
-      stderr: new EventEmitter(),
+      stderr: Object.assign(new EventEmitter(), { resume() {} }),
     });
     children.push(child);
     return child;
@@ -296,6 +302,7 @@ async function verifyRooms(platform, isolated) {
         setPermissionCheckHandler(check) { assert.equal(check(), false); },
         setPermissionRequestHandler(send) { send(null, "camera", (value) => assert.equal(value, false)); },
         webRequest: { onBeforeRequest(handle) { this.handle = handle; } },
+        protocol: { unhandle(scheme) { assert.equal(scheme, "http"); this.released = true; } },
         async clearStorageData() { this.cleared = true; },
         async closeAllConnections() { this.disconnected = true; },
       });
@@ -322,7 +329,13 @@ async function verifyRooms(platform, isolated) {
   const { joinSharedRoom } = isolatedModule("menu/share-room.ts", platform, env, {
     "../startup/main-process-state": { mainProcessState: { core: { runtimeRpc } } },
     electron: { app: lifecycle, BrowserWindow, session, clipboard: { readText: async () => clipboard } },
-    "node:child_process": { spawn },
+    "./room-connection": isolatedModule("menu/room-connection.ts", platform, env, {
+      "node:child_process": { spawn },
+    }),
+    "./room-partition": { configureRoomPartition(guest, address, visit) {
+      assert.equal(address.href, clipboard);
+      guest.visit = visit;
+    } },
     "node:crypto": require("node:crypto"),
     "../window/activation/foreground-activation-policy": { isBackgroundLaunch: () => true },
   }, { warn: (...args) => logs.push(args) });
@@ -352,11 +365,17 @@ async function verifyRooms(platform, isolated) {
   clipboard = link(remotePort);
   const joins = Promise.all([joinSharedRoom(), joinSharedRoom()]);
   await new Promise(setImmediate);
-  assert.equal(children.length, 1);
-  assert.equal(rooms.length, 1, "No navigation before the SSH forward is ready");
-  const [first] = children;
-  first.stdout.emit("data", "build-point-");
-  first.stdout.emit("data", "ready\n");
+  assert.equal(children.length, 2);
+  assert.equal(rooms.length, 1, "No navigation before the paired client is ready");
+  const [first, second] = children;
+  for (const child of children) {
+    assert.deepEqual(child.frames, [], "Never send an invitation before the helper is ready");
+    child.stdout.emit("data", '{"rea');
+    child.stdout.emit("data", 'dy":1}\n');
+    assert.deepEqual(child.frames, [
+      { room: new URL(clipboard).searchParams.get("room"), secret: "A".repeat(43) },
+    ]);
+  }
   await joins;
   assert.equal(rooms.length, 3);
   assert.equal(partitions.length, 3);
@@ -373,26 +392,53 @@ async function verifyRooms(platform, isolated) {
   assert(!allowed(origin + "/api/unrelated", "POST", "xhr"));
   assert(!allowed(origin + "/other", "GET", "mainFrame"));
   assert(!allowed("https://example.org/", "GET", "image"));
+  const { visit } = rooms[1].session;
+  const controller = new AbortController();
+  const watch = visit('{"kind":"read","waitForChange":true}', controller.signal);
+  const write = visit('{"kind":"post"}', new AbortController().signal);
+  await new Promise(setImmediate);
+  assert.deepEqual(first.frames[1], { id: 1, visit: { kind: "read", waitForChange: true } });
+  assert.equal(first.frames[2].visit.kind, "post");
+  first.stdout.emit("data", '{"id":2,"status":429,"retryMs":80}\n');
+  const busy = await write;
+  assert.equal(busy.status, 429);
+  assert.equal(busy.headers.get("X-Orca-Retry-Ms"), "80");
+  controller.abort();
+  assert.equal((await watch).status, 503);
+  assert.deepEqual(first.frames[3], { cancel: 1 });
+  const read = visit('{"kind":"read"}', new AbortController().signal);
+  await new Promise(setImmediate);
+  const viewer = { id: first.frames[0].room };
+  first.stdout.emit("data", '{"id":1,"status":503}\n' +
+    JSON.stringify({ id: 3, status: 200, body: { viewer } }) + "\n");
+  assert.deepEqual(await (await read).json(), { viewer });
   rooms[1].destroy();
   assert(rooms[1].session.cleared && rooms[1].session.disconnected);
-  assert(!first.killed);
+  assert(rooms[1].session.protocol.released);
+  assert(first.killed && !second.killed);
+  assert.equal((await visit("{}", controller.signal)).status, 503);
   rooms[2].destroy();
-  assert(first.killed);
+  assert(second.killed);
   assert(!rooms[0].isDestroyed());
   assert(!allowed(clipboard, "GET", "mainFrame"));
   const failure = joinSharedRoom();
   await new Promise(setImmediate);
-  children[1].emit("error", new Error("simulated port conflict"));
+  children[2].emit("error", new Error("simulated login failure"));
   await failure;
   assert.equal(rooms.length, 3);
+  assert.deepEqual(children[2].frames, []);
   const recovery = joinSharedRoom();
   await new Promise(setImmediate);
-  children[2].stdout.emit("data", "build-point-ready\n");
+  children[3].stdout.emit("data", '{"ready":1}\n');
   await recovery;
   first.emit("exit");
-  assert(!rooms[3].isDestroyed(), "Late exit of an older tunnel cannot close the replacement");
-  children[2].emit("exit");
-  assert(rooms[3].isDestroyed());
+  assert(!rooms[3].isDestroyed(), "A late exit cannot close the replacement");
+  const reader = rooms[3].session.visit('{"kind":"read"}', new AbortController().signal);
+  await new Promise(setImmediate);
+  children[3].emit("exit");
+  assert.equal((await reader).status, 503);
+  assert(!rooms[3].isDestroyed(), "Keep the room open for reconnect");
+  rooms[3].destroy();
   assert(!rooms[0].isDestroyed());
   rooms[0].destroy();
   lifecycle.emit("before-quit");
@@ -408,6 +454,10 @@ async function verifyRooms(platform, isolated) {
 
 if (app.buildPointProduction) {
   assert.equal(app.version, require(join(project, "package.json")).version);
+  const { verifyRoomService } = await import("./verify-room-service.mjs");
+  await verifyRoomService(isolatedModule);
+  const { verifyRoomPartition } = await import("./verify-room-partition.mjs");
+  await verifyRoomPartition(isolatedModule);
   verifyLockTemp();
   verifyProfile("linux", "/xdg", "/xdg");
   verifyProfile("linux", "relative", "/disposable/.config");

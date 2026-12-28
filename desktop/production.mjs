@@ -146,6 +146,38 @@ process.env.ORCA_AGENT_HOOKS_DISABLED = '1'
     ["if (error instanceof PinnedPortUnavailableError)",
       "if (error instanceof PinnedPortUnavailableError && !options.keepLocalRpcOnPortConflict)"],
   ]);
+  // A paired desktop accepts the same limited guest protocol over a user-private
+  // socket. It exposes neither the local CLI nor a second network listener.
+  write(main + "runtime/rpc/server/build-point-room-host.ts",
+    readFileSync(new URL("./room-host.ts", import.meta.url), "utf8"));
+  patch("runtime/rpc/server/room-web-requests", [
+    ["  admission: ClientAdmission\n): RequestListener {",
+      "  admission: ClientAdmission,\n  source: 'loopback' | 'private-room-socket' = 'loopback'\n): RequestListener {"],
+    ["classifyNetworkSource(request.socket.remoteAddress) !== 'loopback' ||",
+      "(source === 'private-room-socket' ? request.socket.remoteAddress !== undefined\n" +
+      "        : classifyNetworkSource(request.socket.remoteAddress) !== 'loopback') ||"],
+  ]);
+  patch("runtime/rpc/server/runtime-rpc", [
+    ["import type { BotShareProvisionPhoneParams }", `import { startRoomHost } from './build-point-room-host'
+import { roomWebRequests } from './room-web-requests'
+import type { BotShareProvisionPhoneParams }`],
+    ["  private startEnded = false", `  private startEnded = false
+  private readonly pairedRequests?: ReturnType<typeof roomWebRequests>
+  private stopRoomHost?: () => void`],
+    ["    this.parts = createRuntimeRpcParts(options)", `    this.parts = createRuntimeRpcParts(options)
+    if (options.keepLocalRpcOnPortConflict && process.env.BUILD_POINT_SSH_HOST) {
+      this.pairedRequests = roomWebRequests(runtime, this.parts.admission, 'private-room-socket')
+    }`],
+    ["return this.parts.lifecycle.start().finally(() => {", `return this.parts.lifecycle.start().then(() => {
+      const origin = this.roomWebOrigin()
+      if (origin && this.pairedRequests && !this.stopRoomHost) {
+        this.stopRoomHost = startRoomHost(origin, this.pairedRequests)
+      }
+    }).finally(() => {`],
+    ["    return this.parts.lifecycle.stop()", `    this.stopRoomHost?.()
+    this.stopRoomHost = undefined
+    return this.parts.lifecycle.stop()`],
+  ]);
   patch("daemon/executable-host/macos/macos-stable-daemon-launch", [
     ["  return null", `  // This distribution does not ship the signed launchd helper. Use the stock fork fallback.
   return 'not-eligible'`],
@@ -243,7 +275,9 @@ process.env.ORCA_AGENT_HOOKS_DISABLED = '1'
         "Use a group of local agents. If the sharing port is busy, free it and restart Build Point."],
     ]);
   }
-  write(main + "menu/share-room.ts", readFileSync(new URL("./share-room.ts", import.meta.url), "utf8"));
+  for (const name of ["share-room", "room-connection", "room-partition"]) {
+    write(main + "menu/" + name + ".ts", readFileSync(new URL("./" + name + ".ts", import.meta.url), "utf8"));
+  }
   patch("menu/register-app-menu", [
     ["import { BrowserWindow, Menu, app } from 'electron'", `import { BrowserWindow, Menu, app, dialog } from 'electron'
 import { isBackgroundLaunch } from '../window/activation/foreground-activation-policy'

@@ -128,6 +128,7 @@ async function pack() {
     copy("node_modules/tweetnacl/" + item, path.join(payload, "tweetnacl", item));
   }
   const archive = path.join(payload, "app.asar");
+  copy(path.join(project, "desktop/room_guest.py"), path.join(payload, "room_guest.py"));
   for (const [from, name] of Object.entries({
     "resources/linux/bin/orca-ide": "linux-cli",
     "resources/darwin/bin/orca": "mac-cli",
@@ -150,6 +151,8 @@ async function pack() {
       .split("\n")
       .filter(Boolean).length;
   assert.ok(cmd("build-point-join-room", main) > 0);
+  assert.ok(cmd("guest-v1.sock", main) > 0);
+  assert.ok(cmd("room_guest.py", main) > 0);
   assert.ok(cmd("Build Point", main) > 0);
   assert.ok(cmd("BUILD_POINT_BLOOD", main) > 0);
   const chunks = fs.readdirSync(main, { recursive: true }).filter(f => f.endsWith(".js"));
