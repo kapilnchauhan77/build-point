@@ -6,7 +6,7 @@ import { cpus } from "node:os";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import reference from "../.work/reference/room-exports.cjs";
-import { compileRoom, createRoomDecoder } from "../runtime/room.mjs";
+import { compileRoom, createRoomDecoder, reuseValidatedRows } from "../runtime/room.mjs";
 
 const {
   BOT_GROUP_ROOM_READ,
@@ -24,16 +24,19 @@ assert(
   "Usage: node tools/benchmark.mjs [--quick]",
 );
 const quick = args.includes("--quick");
-// Every engine occupies every position equally. Use all six orders for a full run.
-const engines = ["typescript", "blood", "reuse"];
+// Each set of four orders puts each arm in every position and every ordered
+// pair adjacent exactly once, balancing both placement and carryover.
+const engines = ["typescript", "blood", "typescriptReuse", "bloodReuse"];
 const orders = [
-  ["typescript", "blood", "reuse"],
-  ["blood", "reuse", "typescript"],
-  ["reuse", "typescript", "blood"],
-  ["reuse", "blood", "typescript"],
-  ["typescript", "reuse", "blood"],
-  ["blood", "typescript", "reuse"],
-].slice(0, quick ? 3 : 6);
+  ["typescript", "blood", "bloodReuse", "typescriptReuse"],
+  ["blood", "typescriptReuse", "typescript", "bloodReuse"],
+  ["typescriptReuse", "bloodReuse", "blood", "typescript"],
+  ["bloodReuse", "typescript", "typescriptReuse", "blood"],
+  ["typescript", "typescriptReuse", "bloodReuse", "blood"],
+  ["typescriptReuse", "blood", "typescript", "bloodReuse"],
+  ["blood", "bloodReuse", "typescriptReuse", "typescript"],
+  ["bloodReuse", "typescript", "blood", "typescriptReuse"],
+].slice(0, quick ? 4 : 8);
 const rounds = orders.length;
 const period = 24;
 const blockPages = 8;
@@ -170,13 +173,25 @@ function checkPages(context, codeBlock, decoders) {
     const expected = decodeBotGroupMessageRow(row);
     assert.equal(room.plan(row.record), expected.author.kind === "guest" ? 2 : 1);
     assert.deepEqual(room.decode(row.record, row.sequence), expected);
-    assert.deepEqual(decoders.blood(row), expected);
-    assert.deepEqual(decoders.reuse(row), expected);
+    for (const name of engines.slice(1)) assert.deepEqual(decoders[name](row), expected);
+  }
+  // No caller may change a later reader's identity, targets or replies.
+  const guest = all[1];
+  for (const decode of [decoders.typescriptReuse, decoders.bloodReuse]) {
+    decode(guest);
+    const copy = decode(guest);
+    copy.author.targets.length = 0;
+    copy.turns[0].botName = "changed by caller";
+    assert.deepEqual(decode(guest), decodeBotGroupMessageRow(guest));
   }
   for (let step = 0; step < period; step++) {
     const baseline = readPage(context, step, decodeBotGroupMessageRow);
-    const result = readPage(context, step, decoders.blood);
-    const reused = readPage(context, step, decoders.reuse);
+    for (const name of engines.slice(1)) {
+      const candidate = readPage(context, step, decoders[name]);
+      assert.equal(candidate.response, baseline.response);
+      assert.equal(candidate.blocks, baseline.blocks);
+      assert.deepEqual(candidate.messages, baseline.messages);
+    }
     const {
       rows,
       messages,
@@ -184,11 +199,7 @@ function checkPages(context, codeBlock, decoders) {
       req,
       parsed: { page },
       response,
-    } = result;
-    assert.equal(response, baseline.response);
-    assert.equal(result.blocks, baseline.blocks);
-    assert.equal(reused.response, baseline.response);
-    assert.equal(reused.blocks, baseline.blocks);
+    } = baseline;
     assert.equal(rows.length, pageSize);
     assert.equal(page.lines.length, 40);
     assert.equal(page.before, rows[1].sequence);
@@ -256,7 +267,7 @@ function compare(db, mode, disjoint) {
   const context = { db, disjoint };
   const pages = quick ? period : disjoint ? 48 : mode === "code" ? 240 : 400;
   const codeBlock = seed(db, mode, disjoint, pages);
-  const fallbacks = { blood: 0, reuse: 0 };
+  const fallbacks = { blood: 0, bloodReuse: 0 };
   const candidate = (name) =>
     createRoomDecoder(
       wasm,
@@ -267,18 +278,19 @@ function compare(db, mode, disjoint) {
       (error) => {
         throw error;
       },
-      { reuse: name === "reuse" },
+      { reuse: name === "bloodReuse" },
     );
   const decoders = {
     typescript: decodeBotGroupMessageRow,
     blood: candidate("blood"),
-    reuse: candidate("reuse"),
+    typescriptReuse: reuseValidatedRows(decodeBotGroupMessageRow),
+    bloodReuse: candidate("bloodReuse"),
   };
   checkPages(context, codeBlock, decoders);
-  assert.deepEqual(fallbacks, { blood: 0, reuse: 0 });
+  assert.deepEqual(fallbacks, { blood: 0, bloodReuse: 0 });
   for (const decode of Object.values(decoders))
     sample(context, disjoint ? period : 0, warmup, decode);
-  fallbacks.blood = fallbacks.reuse = 0;
+  fallbacks.blood = fallbacks.bloodReuse = 0;
   const trials = [];
   const times = Object.fromEntries(engines.map((name) => [name, { decodeMs: [], replayMs: [] }]));
   for (const [round, order] of orders.entries()) {
@@ -307,15 +319,19 @@ function compare(db, mode, disjoint) {
     trials.push(trial);
   }
   function phase(key) {
-    const stats = { typescript: summary(times.typescript[key]) };
-    for (const name of ["blood", "reuse"]) {
-      const ratios = trials.map((t) => t.typescript[key] / t[name][key]);
-      stats[name] = {
-        ...summary(times[name][key]),
-        pairedSpeedup: summary(ratios).median,
-        wins: ratios.filter((x) => x > 1).length,
-      };
+    function paired(baseline, candidate) {
+      const ratios = trials.map((t) => t[baseline][key] / t[candidate][key]);
+      return { speedup: summary(ratios).median, wins: ratios.filter((x) => x > 1).length };
     }
+    const stats = { typescript: summary(times.typescript[key]) };
+    for (const name of engines.slice(1)) {
+      const { speedup, wins } = paired("typescript", name);
+      stats[name] = { ...summary(times[name][key]), pairedSpeedup: speedup, wins };
+    }
+    const matched = paired("typescriptReuse", "bloodReuse");
+    stats.bloodReuse.matchedSpeedup = matched.speedup;
+    stats.bloodReuse.matchedWins = matched.wins;
+    stats.bloodReuse.reuseSpeedup = paired("blood", "bloodReuse").speedup;
     return stats;
   }
   return {
@@ -354,26 +370,36 @@ for (const disjoint of [false, true]) {
       const { fallbacks } = results;
       console.log(
         mode,
-        disjoint ? "disjoint" : "overlapping",
+        disjoint ? "disjoint" : "warm overlap",
         results.rowsPerEngine,
         "rows per engine, fallbacks",
         fallbacks.blood,
         "(Blood)",
-        fallbacks.reuse,
-        "(reuse)",
+        fallbacks.bloodReuse,
+        "(Blood+reuse)",
       );
       for (const key of ["decodeMs", "replayMs"]) {
-        const { typescript, blood, reuse } = results[key];
-        const metric = (x) => x.mean.toFixed(3) + " (" + x.pairedSpeedup.toFixed(2) + "×)";
+        const { typescript, blood, typescriptReuse, bloodReuse } = results[key];
         console.log(
           " ",
           key,
+          "mean",
           "TS",
           typescript.mean.toFixed(3),
           "Blood",
-          metric(blood),
-          "reuse",
-          metric(reuse),
+          blood.mean.toFixed(3),
+          "TS+reuse",
+          typescriptReuse.mean.toFixed(3),
+          "Blood+reuse",
+          bloodReuse.mean.toFixed(3),
+        );
+        console.log(
+          "   Blood vs TS",
+          blood.pairedSpeedup.toFixed(2) + "×",
+          "with reuse on both",
+          bloodReuse.matchedSpeedup.toFixed(2) + "×",
+          "Blood+reuse vs plain TS",
+          bloodReuse.pairedSpeedup.toFixed(2) + "×",
         );
       }
     } finally {

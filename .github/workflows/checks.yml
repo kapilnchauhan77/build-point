@@ -38,7 +38,6 @@ jobs:
           repository: kapilnchauhan77/orca
           ref: 374d6ec20f99d31fa998c1b15df45f8460bf9ad4
           path: .work/orca
-          sparse-checkout: src
           persist-credentials: false
       - name: Compare with the original decoder
         env:
@@ -47,3 +46,7 @@ jobs:
           node tools/reference.mjs .work/orca
           npm run test:parity
           npm run benchmark -- --quick
+      - name: Stage the desktop and reopen its SQLite room
+        run: |
+          node desktop/stage.mjs "$RUNNER_TEMP/build-point-app" .work/orca
+          node desktop/smoke.mjs "$RUNNER_TEMP/build-point-app"

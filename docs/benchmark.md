@@ -1,19 +1,6 @@
 # Replaying shared room history
 
-This benchmark answers two questions. How long does it take to decode 41 database rows? How much does that affect the time required to produce and parse one guest page?
-
-## Initial Linux measurement
-
-The first run on 28 December 2026 used an Intel Core i5-8300H, Linux x64, Node 26.13.1, SQLite 3.54.1 and Blood 0.0.25. The command was `taskset -c 4,5 node tools/benchmark.mjs`. All three arms produced the same guest page versions over 13,248 timed requests. Neither candidate delegated any of its 181,056 timed rows to TypeScript.
-
-| History | Blood decode | With reuse | Blood replay | With reuse |
-| --- | ---: | ---: | ---: | ---: |
-| Mixed, overlapping | 1.57× | 2.43× | 1.11× | 1.27× |
-| Code, overlapping | 1.24× | 1.74× | 1.05× | 1.11× |
-| Mixed, disjoint | 1.56× | 1.56× | 1.11× | 1.12× |
-| Code, disjoint | 1.25× | 1.27× | 1.04× | 1.04× |
-
-Each value compares the candidate with TypeScript on the same pages. This first run alternated arms once per round. The current harness switches every eight pages to reduce the effect of changing machine load. Reuse helped most when reading unchanged history. Timing varied on this shared machine. Blood alone won four of the six mixed overlapping replay rounds, and reuse won all six. Smaller differences on the disjoint pages deserve repeated measurements on the target machine.
+This benchmark measures how long it takes to decode 41 database rows and to produce and parse a guest page. It compares TypeScript and Blood both with and without snapshot reuse, so you can distinguish the effect of switching languages from the effect of caching.
 
 ## Run it
 
@@ -46,11 +33,14 @@ The quick command runs the correctness checks with short timing samples. Use the
 | --- | --- |
 | TypeScript | The pinned [production decoder](https://github.com/kapilnchauhan77/orca/blob/374d6ec20f99d31fa998c1b15df45f8460bf9ad4/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts#L44) runs JSON.parse and Zod. |
 | Blood | WebAssembly validates a record and selects the author handling. JavaScript materializes a fresh object. Unsupported records go through the pinned decoder. |
-| Blood with reuse | The same adapter reuses a validation result when both the sequence and full stored string match. It still parses a fresh message and presents the guest page each time. |
+| TypeScript with reuse | The production decoder uses the same snapshot helper as the Blood adapter, applied only to the known synthetic messages in this benchmark. |
+| Blood with reuse | The Blood adapter enables its optional snapshot helper. Unsupported messages still go through the pinned decoder. |
+
+Each arm with reuse has its own 128 slots. A first read remembers the sequence and full record string. A second identical read creates a private copy of the validated message. Each caller gets an independent result, including nested arrays and turns. The setup changes a guest's targets and a bot's name in a returned message to verify that the next reader still sees the original. All arms present the guest page again on every read.
 
 The full Blood output function is checked separately against the original decoder before timing. Timings cover the adapter used by the app. They include the cost of crossing the WebAssembly boundary.
 
-The [replay](../tools/benchmark.mjs) constructs a fresh in-memory SQLite database with the app's table, indexes, guest encoder and room query. All data is synthetic. Each page selects 41 rows and presents 40. Owner posts and guest posts alternate, two agents respond, and some replies remain pending or interrupted. The setup checks speaker attribution, ordering, attachment masking, thread selection, statuses, code fences and byte-identical guest responses. Every timed round compares page version checksums and parsed block counts between arms.
+The [replay](../tools/benchmark.mjs) constructs a fresh in-memory SQLite database with the app's table, indexes, guest encoder and room query. All data is synthetic. Each page selects 41 rows and presents 40. Owner posts and guest posts alternate, two agents respond, and some replies remain pending or interrupted. The setup checks speaker attribution, ordering, attachment masking, thread selection, statuses, code fences and byte-identical guest responses. Each timed block compares page version checksums and parsed code block counts across all four arms.
 
 | Workload | Full pages per arm per round | Data |
 | --- | ---: | --- |
@@ -59,11 +49,21 @@ The [replay](../tools/benchmark.mjs) constructs a fresh in-memory SQLite databas
 | Mixed, disjoint | 48 | The mixed content pattern with fresh rows on every page |
 | Code, disjoint | 48 | The code-heavy pattern with fresh rows on every page |
 
-Overlapping reads rotate through 24 cursors across two threads. Disjoint reads use consecutive groups of 41 rows assigned to alternating threads. The harness verifies their first and last sequence numbers. Setup, warm-up and timed reads in the disjoint case always use different rows. This isolates the effect of rereading messages while keeping SQLite and the runtime warm.
+Warm overlapping reads rotate through 24 cursors across two threads. Disjoint reads use consecutive groups of 41 rows assigned to alternating threads. The harness verifies their first and last sequence numbers. Setup, warm-up and timed reads in the disjoint case always use different rows. This isolates the effect of rereading messages while keeping SQLite and the runtime warm.
 
 ## Reading the numbers
 
-The full replay warms up each arm for 120 pages per workload. It measures six rounds in all six possible arm orders. Each arm processes the same eight pages before the benchmark advances to the next block. Reported speedup is the median of the six ratios of TypeScript mean time to candidate mean time. A result above 1× favors the candidate. Ratios can differ slightly from the ratio of the overall means.
+The full replay warms up each arm for 120 pages per workload before running eight rounds. Each arm processes the same eight pages before the benchmark advances to the next block. In every four rounds, each arm runs once in every position and immediately follows each other arm once within a block. The quick command uses four rounds with 24 pages per arm per workload per round.
+
+Speedups use the median of paired ratios of the two arms' mean times per round. Values above 1× favor the candidate. These can differ from ratios of overall means. Each phase in the JSON report contains total time, mean, median and p95 per arm, in milliseconds.
+
+| Question | Baseline | Candidate | JSON value for the phase |
+| --- | --- | --- | --- |
+| What does Blood change without reuse? | TypeScript | Blood | `blood.pairedSpeedup` |
+| What does Blood change with identical reuse? | TypeScript with reuse | Blood with reuse | `bloodReuse.matchedSpeedup` |
+| How much does reuse help TypeScript? | TypeScript | TypeScript with reuse | `typescriptReuse.pairedSpeedup` |
+| How much does reuse help Blood? | Blood | Blood with reuse | `bloodReuse.reuseSpeedup` |
+| How much do both changes help together? | TypeScript | Blood with reuse | `bloodReuse.pairedSpeedup` |
 
 - **Decode** measures just the 41 row decodes inside each page request.
 - **Replay** includes request validation, SQLite, decoding, guest projection, version hashing, JSON transmission encoding and parsing, and splitting Markdown code fences.

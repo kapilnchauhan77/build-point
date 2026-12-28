@@ -74,11 +74,56 @@ export function compileRoom(wasmBytes) {
   };
 }
 
+// Only used with the finite-depth, closed JSON shapes accepted by Blood.
+// A caller can mutate any returned object, including arrays nested in turns.
+function freshCopy(value) {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(freshCopy);
+  const copy = { ...value };
+  for (const key of Object.keys(value)) {
+    if (typeof value[key] === "object" && value[key] !== null) copy[key] = freshCopy(value[key]);
+  }
+  return copy;
+}
+
+/**
+ * Optional private cache for validated room data. Pass a pure decoder of
+ * { record, sequence } returning a new plain message or null for ineligible
+ * rows. Exported so the benchmark can give the reference the same treatment.
+ * Keep access decisions, current worker links and guest projection outside.
+ */
+export function reuseValidatedRows(decode) {
+  const slots = Array(128).fill(null);
+  function read(row) {
+    const { record, sequence } = row;
+    if (typeof record !== "string" || !validSequence(sequence) || record.length > 32768) {
+      return decode(row);
+    }
+    // Replies can change at the same sequence. Check both columns.
+    const index = sequence & 127;
+    const prior = slots[index];
+    const hit = prior && prior.sequence === sequence && prior.record === record;
+    if (hit && prior.snapshot) return freshCopy(prior.snapshot);
+
+    // The first result belongs to the caller. A second read proves reuse
+    // and creates a new, private snapshot that no caller can ever mutate.
+    const result = decode({ record, sequence });
+    if (result === null) return null;
+    if (hit) {
+      prior.snapshot = result;
+      return freshCopy(result);
+    }
+    slots[index] = { record, sequence, snapshot: null };
+    return result;
+  }
+  read.clearPlans = () => slots.fill(null);
+  return read;
+}
+
 /**
  * Wrap the application's original decoder. Its exceptions and recovery rules
  * stay authoritative. A broken module is retired for this wrapper's lifetime.
- * Optional reuse holds at most 128 small records per wrapper. Only the
- * validation decision is reused. No message or permission object is shared.
+ * Reuse is off by default. Use one wrapper per context and clear it on close.
  */
 export function createRoomDecoder(wasmBytes, original, onUnavailable = () => {}, { reuse = false } = {}) {
   if (typeof original !== "function") throw new TypeError("Expected an original decoder");
@@ -90,38 +135,37 @@ export function createRoomDecoder(wasmBytes, original, onUnavailable = () => {},
     room = null;
   }
 
-  const plans = reuse ? Array(128).fill(null) : null;
+  function fromBlood({ record, sequence }) {
+    const plan = room.plan(record);
+    if (!plan) return null;
+    // Blood validates the complete record. V8 can construct JS objects
+    // from the original string without a second UTF-8 round trip.
+    const message = JSON.parse(record);
+    if (plan === 2) {
+      const { guestAuthor, fromChat, ...rest } = message;
+      rest.author = guestAuthor;
+      rest.sequence = sequence;
+      return rest;
+    }
+    message.sequence = sequence;
+    return message;
+  }
 
+  const read = reuse ? reuseValidatedRows(fromBlood) : fromBlood;
   function decodeRow(row) {
     if (!room || !row) return original(row);
     const { record, sequence } = row;
     if (typeof record !== "string" || !validSequence(sequence)) return original(row);
     try {
-      // A reply may change in place. Check both columns, even on a slot hit.
-      const slot = sequence & 127;
-      const prior = plans?.[slot];
-      const hit = prior && prior.sequence === sequence && prior.record === record;
-      const plan = hit ? prior.plan : room.plan(record);
-      if (plan) {
-        if (plans && !hit && record.length <= 32768) plans[slot] = { record, sequence, plan };
-        // Blood validates the complete record. V8 can construct JS objects
-        // from the original string without a second UTF-8 round trip.
-        const message = JSON.parse(record);
-        if (plan === 2) {
-          message.author = message.guestAuthor;
-          delete message.guestAuthor;
-          delete message.fromChat;
-        }
-        message.sequence = sequence;
-        return message;
-      }
+      const result = read({ record, sequence });
+      if (result !== null) return result;
     } catch (error) {
       room = null;
-      plans?.fill(null);
+      read.clearPlans?.();
       onUnavailable(error);
     }
     return original(row);
   }
-  decodeRow.clearPlans = () => plans?.fill(null);
+  decodeRow.clearPlans = () => read.clearPlans?.();
   return decodeRow;
 }

@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { compileRoom, createRoomDecoder } from "../runtime/room.mjs";
+import { compileRoom, createRoomDecoder, reuseValidatedRows } from "../runtime/room.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url));
 const bytes = read("../dist/room.wasm");
@@ -29,6 +29,12 @@ test("native CLI matches the original decoder byte for byte", {
     assert.equal(result.status, exit_code, id + " " + result.stderr);
     assert.equal(result.stdout, expected, id);
   }
+  const oversized = spawnSync(cli, [], {
+    input: " ".repeat((1 << 20) + 129), encoding: "utf8", timeout: 5000,
+  });
+  assert.ifError(oversized.error);
+  assert.equal(oversized.status, 1);
+  assert.equal(oversized.stdout, "");
 });
 
 test("both WebAssembly entry points match recorded rows", () => {
@@ -110,4 +116,48 @@ test("repeated reads never share mutable results or stale authors, replies or se
   assert.equal(decode({ ...saved, sequence: 129 }).sequence, 129);
   decode.clearPlans();
   assert.deepEqual(decode(saved), { ...example, author: guest, sequence: 1 });
+});
+
+test("a cached snapshot stays private even across multiple modifying readers", () => {
+  const decode = createRoomDecoder(bytes, unexpected, unexpected, { reuse: true });
+  const saved = row({
+    author: { kind: "guest", id: "g", name: "G", targets: ["a"] },
+    serves: { id: "p", from: { id: "b", name: "B", operationId: "op" } },
+    images: [{ name: "chart.png", path: "sample/chart.png", bytes: 8 }],
+    turns: [{
+      operationId: "op", botId: "a", botName: "A", agent: "pi",
+      sessionId: "s", avatar: null, workerDispatchIds: ["job"], failure: { code: "timeout" },
+    }],
+  });
+  for (let i = 0; i < 5; i++) {
+    const message = decode(saved);
+    assert.deepEqual(message, { ...JSON.parse(saved.record), sequence: 1 });
+    message.author.targets.pop();
+    message.turns[0].failure.code = "changed";
+    message.turns[0].workerDispatchIds.length = 0;
+    message.serves.from.id = "elsewhere";
+    message.images[0].path = "redacted";
+  }
+});
+
+test("only repeated validated rows are retained, with bounded slots and explicit eviction", () => {
+  let calls = 0;
+  const read = reuseValidatedRows(({ record, sequence }) => {
+    calls++;
+    return record === "unknown" ? null : { ...JSON.parse(record), sequence };
+  });
+  for (let i = 0; i < 5; i++) read(row());
+  assert.equal(calls, 2);
+  read.clearPlans();
+  read(row());
+  read(row());
+  assert.equal(calls, 4);
+  read(row({}, 129)); // Same slot with different sequence.
+  read(row());
+  assert.equal(calls, 6);
+  for (let i = 0; i < 4; i++) {
+    assert.equal(read({ record: "unknown", sequence: 1 }), null);
+    read(row({ text: "x".repeat(32768) }));
+  }
+  assert.equal(calls, 14);
 });

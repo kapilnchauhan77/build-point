@@ -9,6 +9,8 @@ Build Point brings a [Blood](https://github.com/anomalyco/blood) room history de
 
 The port targets the [message decoder](https://github.com/kapilnchauhan77/orca/blob/374d6ec20f99d31fa998c1b15df45f8460bf9ad4/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts#L44). It runs as a native command or a self-contained WebAssembly module. The desktop integration is experimental. Use synthetic conversations when testing it.
 
+[Try the desktop integration](docs/desktop.md) · [Reproduce the benchmark](docs/benchmark.md) · [Contribute a case](CONTRIBUTING.md)
+
 ## Try it
 
 Use Node.js 22.13 or newer, Git, Bash, curl, tar, Clang and LLD with `wasm-ld`. The bootstrap script checks the SHA-256 of Blood 0.0.25 and installs it inside `.tools/`. It supports Linux x86-64, Linux ARM64 and Apple Silicon. Set `BLOOD_ARCHIVE` to use a downloaded archive. For Homebrew LLD, include `$(brew --prefix lld)/bin` in your PATH.
@@ -26,7 +28,19 @@ The core tests build both targets and replay the recorded fixtures. They need no
 echo '[7,{"id":"m1","groupId":"r","author":{"kind":"owner"},"text":"Ready?","createdAt":0,"turns":[]}]' | blood/room/target/room
 ```
 
-The result includes `"sequence":7`. An unsupported record returns `null`. In the app, that signal sends the original row through the original TypeScript decoder.
+The result includes `"sequence":7`. An unsupported record returns `null`. For input larger than 1,048,704 bytes including the envelope, the CLI refuses the stream and exits with status 1. In the app, oversized rows go directly to the original TypeScript decoder.
+
+## Try a shared room
+
+Build the module above, then run the [desktop smoke test](docs/desktop.md). It checks a guest post, a pending operation, a worker assignment and a database reopen using the app's actual SQLite store. The staging script downloads the pinned source into a new directory and leaves installed apps alone.
+
+```sh
+npm ci --ignore-scripts
+node desktop/stage.mjs ../build-point-desktop
+node desktop/smoke.mjs ../build-point-desktop
+```
+
+The [desktop guide](docs/desktop.md#launch-the-development-app) explains how to launch with `BUILD_POINT_BLOOD=1`, use **Share** and switch back to TypeScript. Both Blood and reuse are opt-in.
 
 ## Use the decoder
 
@@ -42,7 +56,7 @@ const message = decode(row);
 
 - Blood validates known fields, restores guest authors stored behind a compatibility bot, and keeps agent operations and their outcomes. The JavaScript adapter uses V8 to materialize fresh objects from a validated record.
 - Unknown keys, unsupported metadata, malformed values, more than 32 turns and records over 1 MiB go to the app's original decoder. Missing optional fields stay distinct from explicit nulls. The wrapper also delegates after a module failure.
-- The optional fourth argument `{ reuse: true }` retains up to 128 validation decisions for records up to 32,768 UTF-16 code units each. Reuse checks the exact text and sequence. Use `decode.clearPlans()` when switching contexts. Reuse is off by default.
+- The optional fourth argument `{ reuse: true }` retains up to 128 records of at most 32,768 UTF-16 code units each. Reuse checks the exact text and sequence. On the second identical read it keeps a private decoded snapshot. Each reader gets independent objects. Use `decode.clearPlans()` when switching contexts. Leave reuse off for sensitive rooms.
 - Access checks, revocation, attachment masking, ordering, agent lifecycle and the database remain with the host app. A decoded row conveys no permissions.
 
 ## Compare with the app
@@ -61,6 +75,8 @@ npm run benchmark -- --quick
 ```
 
 Tests use synthetic records and an in-memory database. The reference builder verifies the source digest before writing a local bundle. The replay measures validation, SQLite reads, guest projection, wire serialization and message parsing. It excludes network latency, model generation and screen painting.
+
+For an independent CLI check, put [Blood Anything 0.5.0](https://github.com/agnogad/blood-anything/releases/tag/v0.5.0) on your PATH and run `bash tools/verify-blood.sh` after building the reference. It captures a fresh set of outputs, checks the committed cases byte for byte, tests deliberately altered answers and exit codes, and runs differential fuzzing in a disposable directory.
 
 ## Contribute
 
