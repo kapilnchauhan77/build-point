@@ -34,37 +34,80 @@ priv fn toolbox(s: State, mut v: ui.View<Msg>) {
     help(mut v, "home", "Data    ${short(s.profile, 59)}")
 }
 
+// A tiling compositor can allocate less than the requested window minimum.
+// Use the space left by the sidebar, including when it is manually reopened.
+@derive(Copy, Eq)
+priv enum MobileLayout { Wide, Compact, Stacked }
+
+priv fn mobile_layout(available: f32) -> MobileLayout {
+    let room = panel_width(.Mobile, available)
+    if room < 384.0 { return .Stacked }
+    if room < 500.0 { return .Compact }
+    .Wide
+}
+
+priv fn mobile_server(live: bool, mut v: ui.View<Msg>, width: ui.Sizing) {
+    if live { action(mut v, "stop", "Stop server", width, .Mobile, .Danger) }
+    else { action(mut v, "start", "Start server", width, .Mobile, .Primary) }
+}
+
+priv fn mobile_buttons(s: State, mut v: ui.View<Msg>, stacked: bool) {
+    if s.thread != 0 {
+        action(mut v, "issue", "Copy owner code", if stacked { .Fill } else { .Fixed(162.0) }, .Tool("pair"), .Primary)
+    }
+    action(mut v, "unpair", "End owner access", if stacked { .Fill } else { .Fixed(167.0) }, .Tool("unpair"), .Danger)
+}
+
 priv fn mobile_view(s: State, mut v: ui.View<Msg>) {
     let style = card(mut v)
     let live = phone_ready(s)
-    v.col("mobile", ui.Box { style, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
-        v.row("run", row(10.0)) { mut v =>
-            icon(mut v, "phone", "smartphone", 18.0, if live { PRIMARY } else { MUTED })
-            title(mut v, "title", if live { "Mobile access is on" } else { "Mobile access is off" }, 18.0)
-            gap(mut v, "gap")
-            if live {
-                action(mut v, "stop", "Stop server", .Fixed(116.0), .Mobile, .Danger)
-            } else {
-                action(mut v, "start", "Start server", .Fixed(116.0), .Mobile, .Primary)
+    let rail = side_width(s, v.width())
+    let available = v.width() - if rail > 0.0 { rail + 1.0 } else { 0.0 }
+    let layout = mobile_layout(available)
+    let stacked = layout == .Stacked
+    let compact = layout != .Wide
+    let pad = if compact { 12.0f32 } else { 16.0f32 }
+    let space = if compact { 8.0f32 } else { 10.0f32 }
+    let status = if live { "Mobile access is on" } else { "Mobile access is off" }
+    v.col("mobile", ui.Box { style, gap: space, pad: ui.Insets.all(pad) }) { mut v =>
+        if stacked {
+            v.col("run", ui.Box { gap: 8.0 }) { mut v =>
+                title(mut v, "title", status, 16.0)
+                mobile_server(live, mut v, .Fill)
+            }
+        } else {
+            v.row("run", row(10.0)) { mut v =>
+                icon(mut v, "phone", "smartphone", 18.0, if live { PRIMARY } else { MUTED })
+                title(mut v, "title", status, 18.0)
+                gap(mut v, "gap")
+                mobile_server(live, mut v, .Fixed(116.0))
             }
         }
-        help(mut v, "about", "This server is local. Stopping it or quitting Build Point ends all mobile sessions.")
+        help(mut v, "about", if compact { "Local only. Stopping the server or quitting ends all sessions." }
+            else { "This server is local. Stopping it or quitting Build Point ends all mobile sessions." })
         if live {
-            v.row("trial", row(14.0)) { mut v =>
-                action(mut v, "open", "Open private window", .Fixed(176.0), .Tool("mobile-window"), .Active)
-                label(mut v, "address", MOBILE_URL, 14.0, BLUE, ui.FACE_MONO)
+            if compact {
+                v.col("trial", ui.Box { gap: 8.0 }) { mut v =>
+                    action(mut v, "open", "Open private window", .Fill, .Tool("mobile-window"), .Active)
+                    label(mut v, "address", MOBILE_URL, if stacked { 12.0 } else { 14.0 }, BLUE, ui.FACE_MONO)
+                }
+            } else {
+                v.row("trial", row(14.0)) { mut v =>
+                    action(mut v, "open", "Open private window", .Fixed(176.0), .Tool("mobile-window"), .Active)
+                    label(mut v, "address", MOBILE_URL, 14.0, BLUE, ui.FACE_MONO)
+                }
             }
-            help(mut v, "preview", "Choose Phone for a narrow view. Return here to copy your owner code.")
+            help(mut v, "preview", if compact { "Try Phone view. Return here to copy your code." }
+                else { "Choose Phone for a narrow view. Return here to copy your owner code." })
         } else {
             help(mut v, "preview", "Start the server to try the mobile site in a private window on this computer.")
         }
     }
     if live {
-        v.col("owner", ui.Box { style, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
-            kicker(mut v, "scope", "OWNER ACCESS   ·   15 MINUTES")
+        v.col("owner", ui.Box { style, gap: space, pad: ui.Insets.all(pad) }) { mut v =>
+            kicker(mut v, "scope", if stacked { "OWNER · 15 MINUTES" } else { "OWNER ACCESS   ·   15 MINUTES" })
             if s.thread != 0 {
-                let who = short(thread_name(s, s.thread), 40)
-                label(mut v, "owner-thread", who, 16.0, TEXT, ui.FACE_MEDIUM)
+                label(mut v, "owner-thread", thread_name(s, s.thread), 16.0, TEXT, ui.FACE_MEDIUM)
                 let a = short(active_alias(s, "claude"), 18)
                 let b = short(active_alias(s, "codex"), 18)
                 help(mut v, "owner-accounts", "Claude  ·  $a      Codex  ·  $b")
@@ -73,11 +116,10 @@ priv fn mobile_view(s: State, mut v: ui.View<Msg>) {
             } else {
                 help(mut v, "need", "Open a thread before copying an owner code.")
             }
-            v.row("pair", row()) { mut v =>
-                if s.thread != 0 {
-                    action(mut v, "issue", "Copy owner code", .Fixed(162.0), .Tool("pair"), .Primary)
-                }
-                action(mut v, "unpair", "End owner access", .Fixed(167.0), .Tool("unpair"), .Danger)
+            if stacked {
+                v.col("pair", ui.Box { gap: 8.0 }) { mut v => mobile_buttons(s, mut v, true) }
+            } else {
+                v.row("pair", row()) { mut v => mobile_buttons(s, mut v, false) }
             }
             help(mut v, "revoke", "Ending access or copying a new code revokes the previous code and session.")
         }
@@ -85,12 +127,19 @@ priv fn mobile_view(s: State, mut v: ui.View<Msg>) {
     v.col("phone", ui.Box { gap: 8.0 }) { mut v =>
         kicker(mut v, "instructions", "ON YOUR PHONE")
         help(mut v, "one", "Use SSH to forward 127.0.0.1:6779 on your phone to the same address here.")
-        if !live { label(mut v, "address", MOBILE_URL, 14.0, BLUE, ui.FACE_MONO) }
+        if !live { label(mut v, "address", MOBILE_URL, if stacked { 12.0 } else { 14.0 }, BLUE, ui.FACE_MONO) }
     }
     if s.thread != 0 {
-        v.row("share", row(12.0)) { mut v =>
-            action(mut v, "go", "Share this thread", .Fixed(153.0), .Show(.Share), .Active)
-            help(mut v, "invite", "Invite or revoke guests separately in Share.")
+        if compact {
+            v.col("share", ui.Box { gap: 8.0 }) { mut v =>
+                action(mut v, "go", "Share this thread", .Fill, .Show(.Share), .Active)
+                help(mut v, "invite", "Invite or revoke guests separately in Share.")
+            }
+        } else {
+            v.row("share", row(12.0)) { mut v =>
+                action(mut v, "go", "Share this thread", .Fixed(153.0), .Show(.Share), .Active)
+                help(mut v, "invite", "Invite or revoke guests separately in Share.")
+            }
         }
     }
 }
