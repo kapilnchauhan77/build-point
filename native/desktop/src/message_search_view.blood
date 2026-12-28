@@ -1,0 +1,108 @@
+namespace studio
+
+priv fn search_message_row(s: State, mut v: ui.View<Msg>, item: wire.ThreadMatch, i: u64, width: f32) {
+    let selected = s.messages.cursor == i
+    let style = button_style(mut v, if selected { .Active } else { .Quiet })
+    let project = fitted(mut v, item.project_title, std.num.min(174.0, width * 0.22), 13.0, ui.FACE_MEDIUM)
+    let by = speaker(wire.Line { kind: item.kind.clone(), author: item.author.clone() }, true)
+    let author = fitted(mut v, by, std.num.min(136.0, width * 0.15), 13.0)
+    let stamp = local_stamp(s.calendar, item.at)
+    let room = width - v.measure_text(project, ui.Font.sized(13.0, ui.FACE_MEDIUM))
+        - v.measure_text(author, ui.Font.sized(13.0, ui.FACE_REGULAR))
+        - v.measure_text(stamp, ui.Font.sized(12.0, ui.FACE_REGULAR)) - 146.0
+    let name = fitted(mut v, item.thread_title, room, 14.0, ui.FACE_MEDIUM)
+    v.col("message-$i", ui.Box { h: .Fixed(65.0), style, pad: ui.Insets.xy(12.0, 8.0), gap: 5.0 }) { mut v =>
+        v.row("source", ui.Box { h: .Fixed(22.0), align: .Center, gap: 7.0 }) { mut v =>
+            icon(mut v, "type", "message-square", 15.0, if selected { PRIMARY } else { MUTED })
+            label(mut v, "project", project, 13.0, MUTED, ui.FACE_MEDIUM)
+            icon(mut v, "arrow", "chevron-right", 13.0, SUBTLE)
+            label(mut v, "thread", name, 14.0, if selected { PRIMARY } else { TEXT }, ui.FACE_MEDIUM)
+            gap(mut v, "gap")
+            label(mut v, "author", author, 13.0, MUTED)
+            label(mut v, "time", stamp, 12.0, SUBTLE)
+            if selected { icon(mut v, "open", "corner-down-left", 14.0, PRIMARY) }
+        }
+        search_snippet(mut v, item.text, item.start, item.end, item.offset, width - 58.0)
+    }
+    click(mut v, "${item.project_title}, ${item.thread_title}, $by", .Search(.Pick { index: i, ticket: s.search_ticket }), selected)
+}
+
+priv fn search_messages_view(s: State, mut v: ui.View<Msg>, width: f32) {
+    if guest(s) || s.ended { return }
+    let m = s.messages
+    let n = m.items.len()
+    let more = m.older != 0
+    let busy = m.waiting || m.busy
+    let empty = m.query.trim().is_empty()
+    v.row("filter", ui.Box { h: .Fixed(42.0), align: .Center, gap: 7.0 }) { mut v =>
+        let spec = field(mut v, .Fill, 39.0)
+        v.field("query", "Find a phrase, error or line of code…", m.query, spec,
+            |move text| .Search(.Query(move text)))
+        v.on_key(.Enter, ui.Mods {}, .Search(.Activate))
+        icon_button(mut v, "case", "case-sensitive", "Match case", .Search(.MatchCase),
+            if m.sensitive { .Active } else { .Quiet }, 36.0, 18.0)
+        if m.project != 0 {
+            let which = fitted(mut v, project_name(s, m.project), std.num.min(width * 0.22, 175.0), 13.0, ui.FACE_MEDIUM)
+            command_button(mut v, "scope", if m.current { "check" } else { "folder" }, "$which only",
+                .Search(.Scope), if m.current { .Active } else { .Plain }, .Hug, 36.0)
+        }
+        icon_button(mut v, "refresh", "refresh-cw", "Refresh search", .Search(.Refresh), .Quiet)
+    }
+    v.row("heading", ui.Box { h: .Fixed(31.0), align: .Center, gap: 7.0 }) { mut v =>
+        let scope = if m.current { "This project" } else { "All projects" }
+        let count = if n == 1 { "1 message" } else { "$n messages" }
+        let status = if busy { "Searching…" } else if empty { "Posted messages" }
+            else if more || !m.pages.is_empty() { "$count on this page" } else { count.clone() }
+        label(mut v, "status", "$scope · $status", 13.0, MUTED, ui.FACE_MEDIUM)
+        v.describe_live_polite()
+        gap(mut v, "gap")
+        if !m.pages.is_empty() {
+            command_button(mut v, "newer", "chevron-left", "Newer", .Search(.Page(false)), .Plain, .Hug, 30.0)
+        }
+        if more { command_button(mut v, "older", "chevron-right", "Older", .Search(.Page(true)), .Plain, .Hug, 30.0) }
+        else if n != 0 && m.pages.is_empty() { label(mut v, "keys", "↑ ↓ to select    Enter to open", 12.5, SUBTLE) }
+    }
+    if n == 0 {
+        if busy { return }
+        let detail = if empty { "Search your posts, teammate messages and agent replies." }
+            else if more { "Continue to older messages or narrow the search to a project." }
+            else { "Try a shorter phrase or change the scope." }
+        let heading = if empty { "Find a past conversation" }
+            else if more { "No matches on this page" } else { "No matches" }
+        v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+            icon(mut v, "history", "history", 26.0, MUTED)
+            title(mut v, "title", heading, 18.0)
+            help(mut v, "detail", detail)
+            if empty { help(mut v, "private", "Private drafts and archived threads are excluded.") }
+        }
+        return
+    }
+    let height = std.num.max(67.0, v.height() - 215.0 - if s.notice.is_empty() { 0.0 } else { 47.0 })
+    let rows = std.num.max(1u64, (height / 67.0).to_u64())
+    let start = (m.cursor / rows) * rows
+    v.scroll("messages-${s.search_ticket}-$start", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+        for i in start..n { search_message_row(s, mut v, m.items[i], i, width) }
+    }
+}
+
+priv fn message_context_bar(s: State, mut v: ui.View<Msg>, width: f32) {
+    let style = card(mut v)
+    v.row("context", ui.Box { h: .Fixed(44.0), align: .Center, gap: 6.0, style,
+        pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+        command_button(mut v, "return", "arrow-left", "Results", .Search(.Results), .Quiet, .Hug, 30.0)
+        let busy = s.messages.busy
+        if busy { label(mut v, "loading", "Opening message…", 13.0, SUBTLE) }
+        else {
+            let text = fitted(mut v, s.messages.query, std.num.max(88.0, width - 431.0), 13.0, ui.FACE_MEDIUM)
+            command_button(mut v, "center", "search", text, .Search(.Center), .Active, .Hug, 30.0)
+        }
+        gap(mut v, "gap")
+        if !busy && s.snapshot.before != 0 {
+            command_button(mut v, "earlier", "chevron-up", "Earlier", .Search(.Adjacent(true)), .Quiet, .Hug, 30.0)
+        }
+        if !busy && s.snapshot.after != 0 {
+            command_button(mut v, "later", "chevron-down", "Later", .Search(.Adjacent(false)), .Quiet, .Hug, 30.0)
+        }
+        icon_button(mut v, "dismiss", "x", "Close search results", .Search(.Clear), .Quiet, 28.0)
+    }
+}

@@ -36,10 +36,15 @@ Select text in a reply or open a code block in the reader. **Add to draft** carr
 | --- | --- |
 | Ctrl+L, Ctrl+E, Ctrl+P | Focus the prompt, toggle the expanded editor, preview the message |
 | Ctrl+F | Find in the current thread, expanded draft or code reader |
+| Ctrl+Shift+K | Search messages across all local threads |
 | Ctrl+J, Ctrl+Shift+F | Browse files or search the project |
+| Ctrl+G | Go to a line, column or range in the reader, or advance an open search |
+| Ctrl+L, Ctrl+Enter in the reader | Select a line, then add the selection to the draft |
 | Ctrl+S | Save a file after choosing **Edit** |
 | Ctrl+K, Ctrl+B | Find a thread, project or action, or toggle the sidebar |
 | Ctrl+N, Ctrl+O | Create a thread or open a project |
+
+In a reader, try `24`, `24:5` or `24-31` in **Go to line**. In a diff, use a new-file line number from the current page. To find a past conversation, choose **Search → Search messages in all threads**. The host can search posted messages in all open projects or narrow the search to the original project. Use **Earlier** and **Later** for context, **Results** to return, and **Latest** to catch up.
 
 Owner drafts are stored locally by thread. They can include code and account names. The app restores them when you come back, including after a restart. Only sent messages enter the shared thread. Guest drafts stay in memory. Prompts accept up to 65,536 UTF-8 bytes.
 
@@ -79,6 +84,7 @@ In **Join shared thread**, choose **Check access** to test SSH before joining. W
 | [Event bots](native/autopilot/README.md) | Watch Git and task changes, post context, optionally queue offline scans. |
 | [Skills and plugins](native/extensions/README.md) | Preview skill text and manually run trusted local executables. |
 | [Browser](native/browser/README.md) | Review up to five links in one private WebKit window. An agent or teammate can suggest a [phrase to check](native/browser/README.md#check-a-page-with-an-agent). Open pages individually, keep search results or excerpts and review the draft before sending. |
+| [Page sizes](native/browser/README.md#preview-a-page-size) | Preview phone and tablet layouts and rotate the viewport. These controls resize web pages. Running native mobile apps requires a separate emulator or simulator. |
 | Project shortcuts | Open the selected local project in a terminal or file manager from **Tools**. [Archive or restore threads](native/engine/README.md) without deleting work. |
 | Computer and voice | Owner-initiated screen, typing and voice actions depend on platform tools and permissions. See the [installation guide](native/INSTALL.md). |
 

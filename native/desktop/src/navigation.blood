@@ -21,6 +21,7 @@ priv fn search_id() -> ui.Id {
 }
 
 priv fn focus_entry(s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.page == .Messages { cmds.focus(search_messages_id()); return }
     if s.page == .Files { cmds.focus(file_search_id()); return }
     let name = match s.page {
         .Project => "path", .Thread => "topic", .Join => "invite-link", _ => "",
@@ -73,6 +74,7 @@ priv struct Choice {
 }
 
 priv fn command_message(item: Choice) -> Msg {
+    if item.page == .Messages { return .SearchMessages("") }
     if item.thread != 0 { return .Open { id: item.thread, project: item.project } }
     if item.page == .Thread { return .NewThread(item.project) }
     if item.project != 0 { return .Project(item.project) }
@@ -100,6 +102,8 @@ priv fn commands(s: State) -> Vec<Choice> {
         if query.is_empty() && result.len() >= 4 { break }
     }
     let actions: Vec<Choice> = []
+    actions.push(Choice { text: "Search messages", icon: "message-square", page: .Messages,
+        hint: shortcut("Shift+K"), tags: "across all threads find earlier conversation history" })
     if s.project != 0 {
         actions.push(Choice { text: "New thread", icon: "square-pen", page: .Thread, project: s.project,
             hint: shortcut("N"), tags: "new chat conversation session" })
@@ -149,6 +153,9 @@ priv fn move_cursor(mut s: State, down: bool) {
 
 priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     let mods = primary_mod()
+    if !guest(s) {
+        v.key(.Char('k'), ui.Mods { cmd: true, shift: true }, .SearchMessages(s.nav.query.clone()))
+    }
     if s.nav.search {
         v.key(.Escape, ui.Mods {}, .ClosePalette)
         v.key(.Char('k'), mods, .ClosePalette)
@@ -159,12 +166,23 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     }
     if s.page == .Reader {
         if !s.reader.buffer.read_only { v.key(.Char('s'), mods, .SaveFile(s.serial)) }
-        if s.reader.buffer.finding { v.key(.Escape, ui.Mods {}, .Code { serial: s.serial, edit: .Escape }) }
+        if s.reader.buffer.finding || s.reader.buffer.locating {
+            v.key(.Escape, ui.Mods {}, .Code { serial: s.serial, edit: .Escape })
+        }
         else { v.key(.Escape, ui.Mods {}, .Back) }
         v.key(.Char('f'), mods, .Code { serial: s.serial, edit: .Find })
-        if can_post(s) { v.key(.Enter, mods, .QuoteCode(s.serial)) }
+        if !s.reader.buffer.finding {
+            v.key(.Char('g'), mods, .Code { serial: s.serial, edit: .Locate })
+        }
+        if std.os.macos() { v.key(.Char('g'), ui.Mods { ctrl: true }, .Code { serial: s.serial, edit: .Locate }) }
+        if can_post(s) && !s.reader.buffer.finding && !s.reader.buffer.locating && !s.reader.buffer.range.empty() {
+            v.key(.Enter, mods, .QuoteCode(s.serial))
+        }
     } else if s.page != .Chat { v.key(.Escape, ui.Mods {}, .Back) }
     if s.page == .Chat && s.thread != 0 {
+        if recall_active(s) && !s.expanded_draft && !s.lookup.open {
+            v.key(.Escape, ui.Mods {}, .Search(.Results))
+        }
         if s.expanded_draft && can_post(s) {
             v.key(.Char('f'), mods, draft_cmd(s.thread, .Open))
             if draft_finding(s) {
@@ -187,6 +205,12 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
         if s.expanded_draft && !draft_finding(s) { v.key(.Escape, ui.Mods {}, .ExpandDraft) }
     }
     if guest(s) { return }
+    if s.page == .Messages {
+        v.key(.Down, ui.Mods {}, .Search(.Move(true)))
+        v.key(.Up, ui.Mods {}, .Search(.Move(false)))
+        v.key(.Enter, ui.Mods {}, .Search(.Activate))
+        v.key(.Char('f'), mods, .SearchMessages(s.messages.query.clone()))
+    }
     if s.project != 0 { v.key(.Char('j'), mods, .Show(.Files)) }
     if s.project != 0 { v.key(.Char('f'), ui.Mods { cmd: true, shift: true }, .SearchProject) }
     if s.page == .Files {
@@ -225,13 +249,21 @@ priv fn palette(s: State, mut v: ui.View<Msg>) {
                     pad: ui.Insets.xy(2.0, 8.0) })
                 v.field("query", "Search threads, projects and actions…", s.nav.query,
                     ui.FieldSpec { h: .Fixed(38.0), style: input }, |move text| .Query(move text))
-                v.on_key(.Enter, ui.Mods {}, .Choose(cursor))
+                if n == 0 { v.on_key(.Enter, ui.Mods {}, .SearchMessages(s.nav.query.clone())) }
+                else { v.on_key(.Enter, ui.Mods {}, .Choose(cursor)) }
                 action(mut v, "close", "Esc", .Fixed(42.0), .ClosePalette, .Subtle, 26.0)
             }
             rule(mut v, "line")
+            v.row("messages", ui.Box { h: .Fixed(36.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                icon(mut v, "chat", "message-square", 15.0, PRIMARY)
+                label(mut v, "link", "Search messages in all threads", 13.5, PRIMARY, ui.FACE_MEDIUM)
+                gap(mut v, "gap")
+                label(mut v, "shortcut", if n == 0 { "Enter" } else { shortcut("Shift+K") }, 12.5, MUTED)
+            }
+            click(mut v, "Search all posted messages", .SearchMessages(s.nav.query.clone()))
             if n == 0 {
                 v.row("empty", ui.Box { h: .Fixed(70.0), align: .Center, justify: .Center }) { mut v =>
-                    help(mut v, "try", "No matches. Try a shorter name or a different action.")
+                    help(mut v, "try", "No matching titles or actions. Press Enter to search messages.")
                 }
             }
             for i in first..std.num.min(n, first + rows) {

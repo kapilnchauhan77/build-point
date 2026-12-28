@@ -1,0 +1,93 @@
+namespace studio
+
+// Subsequent edits supersede outstanding work. No query is ever sent on a
+// guest connection, including a connection queued between timer ticks.
+priv fn next_search(mut s: State) -> Option<wire.Request> {
+    if guest(s) || s.ended || s.messages.queued.op.is_empty() { return .None }
+    let context = s.messages.queued.op == "thread_context"
+    if context {
+        if s.page != .Chat || !recall_active(s) || s.deferred_archive {
+            invalidate_messages(mut s)
+            return .None
+        }
+        // An ordinary owner read is responsible for login and draft recovery.
+        if s.loading_logins || s.snapshot.thread != s.thread || !s.snapshot.ok {
+            return .Some(wire.Request { op: "read", thread: s.thread, resume_draft: s.loading_logins })
+        }
+    } else if s.page != .Messages {
+        invalidate_messages(mut s)
+        return .None
+    }
+    s.search_flight = s.search_ticket
+    let q = s.messages.queued.clone()
+    s.messages.queued = wire.Request {}
+    .Some(move q)
+}
+
+priv fn mark_message(hit: wire.ThreadMatch, rows: Vec<wire.Line>) -> Option<Passage> {
+    if hit.line == 0 || hit.start < hit.offset || hit.end <= hit.start ||
+        hit.end - hit.offset > hit.text.len() { return .None }
+    let a = hit.start - hit.offset
+    let z = hit.end - hit.offset
+    if std.text.floor_char_boundary(hit.text, a) != a || std.text.floor_char_boundary(hit.text, z) != z {
+        return .None
+    }
+    for line in rows {
+        if line.id != hit.line { continue }
+        if hit.end > line.body.len() || std.text.floor_char_boundary(line.body, hit.start) != hit.start ||
+            std.text.floor_char_boundary(line.body, hit.end) != hit.end ||
+            line.body[hit.start..hit.end] != hit.text[a..z] { return .None }
+        return .Some(Passage { id: hit.line, search: true,
+            range: ui.FieldSelection { anchor: hit.start, caret: hit.end } })
+    }
+    .None
+}
+
+priv fn receive_search(mut s: State, q: wire.Request, move r: wire.Response) -> bool {
+    if guest(s) || s.ended || !q.token.is_empty() || s.search_ticket != s.search_flight || !s.messages.busy {
+        return false
+    }
+    let jump = s.messages.enter
+    s.messages.enter = false
+    s.messages.busy = false
+    if q.op == "search_threads" {
+        let scope = if s.messages.current { s.messages.project } else { 0u64 }
+        if s.page != .Messages || q.query != s.messages.query || q.project != scope ||
+            q.before != s.messages.before || q.case_sensitive != s.messages.sensitive { return false }
+        if !r.ok { s.notice = r.error.clone(); return true }
+        s.messages.items = move r.matches
+        s.messages.older = r.before
+        s.messages.cursor = 0
+        if jump { show_match(mut s, 0) }
+        return true
+    }
+    if s.page != .Chat || !recall_active(s) || q.thread != s.thread || q.project != s.project { return false }
+    if !r.ok || r.thread != s.thread || r.project != s.project || r.lines.is_empty() {
+        if r.archived {
+            close_archived(mut s)
+            s.reload = true
+        }
+        s.notice = "This part of the conversation is no longer available."
+        return true
+    }
+    let mark = Passage {}
+    let position = if q.after != 0 { r.lines[0].id } else { r.lines[r.lines.len() - 1].id }
+    let anchor = HistoryAnchor { id: position }
+    if q.line != 0 {
+        if s.messages.selected != q.line { return false }
+        let .Some(found) = mark_message(s.messages.items[s.messages.cursor], r.lines) else {
+            s.notice = "This message changed. Refresh the results."
+            return true
+        }
+        mark = move found
+        anchor = HistoryAnchor { id: q.line, find_byte: mark.range.start() + 1 }
+    } else if q.before != 0 && (q.before != s.snapshot.before || position >= q.before) { return false }
+    else if q.after != 0 && (q.after != s.snapshot.after || position <= q.after) { return false }
+    close_lookup(mut s)
+    s.previous = r.after != 0
+    s.snapshot = move r
+    s.passage = move mark
+    s.history = anchor
+    s.next_poll = 0
+    true
+}

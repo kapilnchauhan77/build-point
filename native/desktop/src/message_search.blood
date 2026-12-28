@@ -1,0 +1,186 @@
+namespace studio
+
+// Searches posted messages only, on the local owner connection. The result
+// list is kept in memory so Escape can return to the same match.
+priv struct MessageSearch {
+    project: u64 = 0
+    current: bool = false
+    sensitive: bool = false
+    query: str = ""
+    waiting: bool = false
+    busy: bool = false
+    queued: wire.Request = wire.Request {}
+    enter: bool = false
+    items: Vec<wire.ThreadMatch> = []
+    cursor: u64 = 0
+    pages: Vec<u64> = []
+    before: u64 = 0
+    older: u64 = 0
+    selected: u64 = 0
+}
+
+priv enum SearchAction {
+    Query { text: str }, MatchCase, Scope, Lookup { ticket: u64 }
+    Page { older: bool }, Move { down: bool }, Pick { index: u64, ticket: u64 }
+    Activate, Results, Center, Adjacent { earlier: bool }, Clear, Refresh
+}
+
+priv fn search_messages_id() -> ui.Id { chat_id().child("filter").child("query") }
+
+priv fn invalidate_messages(mut s: State) {
+    s.search_ticket += 1
+    s.messages.queued = wire.Request {}
+    s.messages.waiting = false
+    s.messages.busy = false
+    s.messages.enter = false
+}
+
+priv fn forget_messages(mut s: State) {
+    s.search_ticket += 1
+    s.messages = MessageSearch {}
+}
+
+priv fn queue_message_search(mut s: State) {
+    if guest(s) || s.ended || s.page != .Messages || !wire.valid_literal(s.messages.query) { return }
+    let project = if s.messages.current { s.messages.project } else { 0u64 }
+    s.messages.queued = wire.Request { op: "search_threads", query: s.messages.query.clone(),
+        project, before: s.messages.before, case_sensitive: s.messages.sensitive }
+    s.messages.waiting = false
+    s.messages.busy = true
+}
+
+priv fn refresh_messages(mut s: State, mut cmds: ui.Cmds<Msg>, delayed: bool) {
+    invalidate_messages(mut s)
+    s.notice = ""
+    s.messages.cursor = 0
+    s.messages.selected = 0
+    s.messages.older = 0
+    s.messages.items = []
+    if !wire.valid_literal(s.messages.query) { return }
+    if delayed {
+        s.messages.waiting = true
+        cmds.after(std.time.Duration { ns: 155_000_000 }, .Search(.Lookup(s.search_ticket)))
+    } else { queue_message_search(mut s) }
+}
+
+priv fn change_message_search(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.messages.before = 0
+    s.messages.pages = []
+    refresh_messages(mut s, mut cmds, true)
+}
+
+priv fn start_message_search(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) {
+    if guest(s) || s.ended || locked(s) { return }
+    close_palette(mut s)
+    show(mut s, .Messages)
+    s.messages = MessageSearch { project: s.project, query: move text }
+    refresh_messages(mut s, mut cmds, false)
+    cmds.focus(search_messages_id())
+}
+
+priv fn recall_active(s: State) -> bool {
+    !guest(s) && !s.ended && s.messages.selected != 0 && s.thread != 0 &&
+        s.messages.cursor < s.messages.items.len() && s.messages.items[s.messages.cursor].thread == s.thread &&
+        s.messages.items[s.messages.cursor].project == s.project && s.messages.items[s.messages.cursor].line == s.messages.selected
+}
+
+priv fn queue_context(mut s: State, line: u64, before: u64, after: u64) {
+    if s.page != .Chat || !recall_active(s) || s.deferred_archive { return }
+    invalidate_messages(mut s)
+    s.messages.queued = wire.Request { op: "thread_context", project: s.project, thread: s.thread, line, before, after }
+    s.messages.busy = true
+    s.notice = ""
+    s.next_poll = 0
+}
+
+priv fn show_match(mut s: State, index: u64) {
+    if s.page != .Messages || guest(s) || s.ended || locked(s) || index >= s.messages.items.len() { return }
+    let project = s.messages.items[index].project
+    let thread = s.messages.items[index].thread
+    let id = s.messages.items[index].line
+    if id == 0 || project == 0 || thread == 0 { return }
+    let results = s.messages.clone()
+    switch_to(mut s, project, thread)
+    s.messages = move results
+    s.messages.cursor = index
+    s.messages.selected = id
+    s.expanded_draft = false
+    close_lookup(mut s)
+    s.passage = Passage {}
+    queue_context(mut s, id, 0, 0)
+}
+
+priv fn message_action(mut s: State, move action: SearchAction, mut cmds: ui.Cmds<Msg>) {
+    if guest(s) || s.ended { return }
+    if s.page == .Chat && recall_active(s) {
+        if action is .Results {
+            invalidate_messages(mut s)
+            show(mut s, .Messages)
+            cmds.focus(search_messages_id())
+        } else if action is .Center { queue_context(mut s, s.messages.selected, 0, 0) }
+        else if action is .Adjacent { earlier } {
+            if s.messages.busy || locked(s) { return }
+            if earlier && s.snapshot.before != 0 { queue_context(mut s, 0, s.snapshot.before, 0) }
+            if !earlier && s.snapshot.after != 0 { queue_context(mut s, 0, 0, s.snapshot.after) }
+        } else if action is .Clear {
+            forget_messages(mut s)
+            if s.passage.search { s.passage = Passage {} }
+        }
+        return
+    }
+    if s.page != .Messages { return }
+    match move action {
+        .Query { text } => {
+            if text.len() > 256 || (!text.trim().is_empty() && !wire.valid_literal(text)) {
+                s.notice = "Use one line of up to 256 bytes."
+                return
+            }
+            s.messages.query = move text
+            change_message_search(mut s, mut cmds)
+        },
+        .MatchCase => {
+            s.messages.sensitive = !s.messages.sensitive
+            change_message_search(mut s, mut cmds)
+            cmds.focus(search_messages_id())
+        },
+        .Scope => if s.messages.project != 0 {
+            s.messages.current = !s.messages.current
+            change_message_search(mut s, mut cmds)
+            cmds.focus(search_messages_id())
+        },
+        .Lookup { ticket } => if ticket == s.search_ticket && s.messages.waiting { queue_message_search(mut s) },
+        .Page { older } => {
+            if older {
+                if s.messages.older == 0 { return }
+                let previous = s.messages.before
+                s.messages.pages.push(previous)
+                s.messages.before = s.messages.older
+            } else {
+                if s.messages.pages.is_empty() { return }
+                let n = s.messages.pages.len()
+                s.messages.before = s.messages.pages[n - 1]
+                s.messages.pages.truncate(n - 1)
+            }
+            refresh_messages(mut s, mut cmds, false)
+            cmds.focus(search_messages_id())
+        },
+        .Move { down } => {
+            let n = s.messages.items.len()
+            let i = s.messages.cursor
+            if n != 0 { s.messages.cursor = if down { (i + 1) % n } else if i == 0 { n - 1 } else { i - 1 } }
+        },
+        .Pick { index, ticket } => if ticket == s.search_ticket { show_match(mut s, index) },
+        .Activate => {
+            if s.messages.waiting { queue_message_search(mut s) }
+            if s.messages.busy { s.messages.enter = true }
+            else { show_match(mut s, s.messages.cursor) }
+        },
+        .Refresh => {
+            s.messages.pages = []
+            s.messages.before = 0
+            refresh_messages(mut s, mut cmds, false)
+            cmds.focus(search_messages_id())
+        },
+        _ => {},
+    }
+}

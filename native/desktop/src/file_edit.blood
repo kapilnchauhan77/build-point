@@ -20,7 +20,7 @@ priv fn saving_file(s: State) -> bool {
 priv fn navigates_away(msg: Msg) -> bool {
     if msg is .Browse { action } { return action is .Compare | .ViewFile }
     msg is .RequestExit | .Back | .Show | .NewThread | .Cycle | .Open | .Project | .Share | .SearchProject |
-        .Detail | .Join | .Leave | .QuoteCode | .Archive | .InspectLink | .InspectSources
+        .Detail | .Join | .Leave | .QuoteCode | .Archive | .InspectLink | .InspectSources | .SearchMessages
 }
 
 priv fn begin_edit(mut s: State, serial: u64, mut cmds: ui.Cmds<Msg>) {

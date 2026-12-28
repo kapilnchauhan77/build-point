@@ -64,6 +64,8 @@ priv struct CodeBuffer {
     epoch: u64 = 1
     finding: bool = false
     query: ui.TextField = ui.TextField {}
+    locating: bool = false
+    location: ui.TextField = ui.TextField {}
     missing: bool = false
 }
 

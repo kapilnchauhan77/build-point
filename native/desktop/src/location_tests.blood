@@ -1,0 +1,51 @@
+namespace studio
+
+test "line navigation addresses columns in the same units as the status bar and refuses impossible positions" {
+    let b = code_open("one\r\ntwo\r\nfour\r\n", "lines.md", 58)
+    b.read_only = true
+    let .Some(at) = code_address(b, " 2 : 3 ") else { assert false; return }
+    assert at.empty() && at.caret == 7
+    let .Some(lines) = code_address(b, "2-3") else { assert false; return }
+    assert b.doc.text()[lines.start()..lines.end()] == "two\r\nfour"
+    for bad in ["1:0", "0", "4:2", "8", "3-2", "1:", "3:9999", "1:3-4", "2\n3", "-1", "999999999999999999999"] {
+        assert code_address(b, bad).is_none()
+    }
+    let c = code_open("\te\u{301}🐈Z", "unicode.md", 59)
+    for pos in [0u64, 1u64, 4u64, 8u64, 9u64] {
+        let column = code_cols(c, c.rows[0], pos) + 1
+        let .Some(mark) = code_address(c, "1:$column") else { assert false; return }
+        assert mark.caret == pos
+    }
+    b.patch = [Margin { old: 0, new: 0, kind: .Hunk }, Margin { old: 1, new: 27, kind: .Context },
+        Margin { old: 0, new: 28, kind: .Add }]
+    assert code_address(b, "2").is_none()
+    let .Some(patch) = code_address(b, "27-28") else { assert false; return }
+    assert patch.start() == lines.start() && patch.end() == lines.end()
+}
+
+test "the line bar owns Enter, restores focus and never writes a position into the source" {
+    provide { ui.WindowHost } {
+        let b = code_open("one\ntwo\nthree\nfour", "source.py", 59)
+        let shell = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(128, 600.0, 260.0)
+        let id = code_id(ui.key("frame"))
+        let target = location_id(ui.key("frame"))
+        let cmd = ui.Mods { cmd: true }
+        w.prefer(.Instant)
+        let _ = w.step_with(b, mut shell, ui.OutlineText {}, code_test_draw)
+        w.input_with(mut b, .Focus { id }, code_test_draw, code_test_on)
+        w.input_with(mut b, .Key { key: .Char { ch: 'g' }, mods: cmd }, code_test_draw, code_test_on)
+        let _ = w.step_with(b, mut shell, ui.OutlineText {}, code_test_draw)
+        assert b.locating && w.focused() == target
+        w.input_with(mut b, .Commit { text: "2:3" }, code_test_draw, code_test_on)
+        let _ = w.step_with(b, mut shell, ui.OutlineText {}, code_test_draw)
+        w.input_with(mut b, .Key { key: .Enter }, code_test_draw, code_test_on)
+        let _ = w.step_with(b, mut shell, ui.OutlineText {}, code_test_draw)
+        assert b.range.caret == 6 && b.range.empty() && !b.locating && w.focused() == id
+        w.input_with(mut b, .Key { key: .Char { ch: 'l' }, mods: cmd }, code_test_draw, code_test_on)
+        assert b.range.start() == 4 && b.range.end() == 8
+        w.input_with(mut b, .Key { key: .Char { ch: 'l' }, mods: cmd }, code_test_draw, code_test_on)
+        assert b.range.start() == 4 && b.range.end() == 14
+        assert b.doc.text() == "one\ntwo\nthree\nfour" && b.undo.is_empty()
+    }
+}

@@ -9,6 +9,7 @@ priv fn heading(s: State) -> str {
         .Mobile => "Mobile control", .Archive => "Thread archive", .Preview => "Review draft",
         .Reader => s.reader.title.clone(),
         .Files => "Files & changes",
+        .Messages => "Search messages",
         .Chat => if s.thread != 0 { thread_name(s, s.thread) }
             else if s.project != 0 { project_name(s, s.project) } else { "Workspace" },
     }
@@ -18,7 +19,7 @@ priv fn show_context(s: State) -> bool {
     if guest(s) { return true }
     if s.project == 0 { return false }
     match s.page {
-        .Project | .Join | .Fleet | .Tools | .Mobile | .Computer => false,
+        .Project | .Join | .Fleet | .Tools | .Mobile | .Computer | .Messages => false,
         .Chat => s.thread != 0,
         _ => true,
     }
@@ -69,6 +70,8 @@ priv fn header_actions(s: State, mut v: ui.View<Msg>) {
 
 priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) {
     let body = available - 40.0
+    let reading = s.page == .Chat && !s.expanded_draft && s.thread != 0 && (s.history.id != 0 || s.previous)
+    if reading { body -= if available > 658.0 { 102.0 } else { 41.0 } }
     if s.page != .Chat { body -= 157.0 }
     else if s.thread != 0 || guest(s) { body -= 270.0 }
     else if s.project != 0 { body -= 147.0 }
@@ -83,6 +86,13 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) {
         }
         heading_area(s, mut v, body)
         gap(mut v, "gap")
+        if reading {
+            if available > 658.0 {
+                command_button(mut v, "latest", "arrow-down-to-line", "Latest", .Latest, .Active, .Hug, 32.0)
+            } else {
+                icon_button(mut v, "latest", "arrow-down-to-line", "Jump to latest message", .Latest, .Active)
+            }
+        }
         header_actions(s, mut v)
     }
 }
@@ -129,6 +139,7 @@ priv fn workspace(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) n
                 } else if chat { conversation(s, mut v, width) }
                 else if s.page == .Reader { reader_view(s, mut v, width) }
                 else if s.page == .Files { explorer_view(s, mut v, width) }
+                else if s.page == .Messages { search_messages_view(s, mut v, width) }
                 else {
                     v.scroll("panel-${heading(s)}", ui.Box { h: .Fill, gap: 15.0 }) { mut v =>
                         panel(s, mut v)

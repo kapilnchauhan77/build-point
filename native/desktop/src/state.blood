@@ -2,12 +2,13 @@ namespace studio
 
 @derive(Copy, Eq)
 priv enum Page { Chat, Project, Thread, Share, Join, Tasks, Fleet, Tools, Accounts, Browser, Detail,
-    Events, Extensions, Computer, Mobile, Archive, Preview, Reader, Files }
+    Events, Extensions, Computer, Mobile, Archive, Preview, Reader, Files, Messages }
 
 priv enum Msg {
     RequestExit, KeepEditing, DiscardFile, ResumeAfterSave
     BeginEdit { serial: u64 }, SaveFile { serial: u64 }
     Browse { action: FileAction }, SearchProject
+    SearchMessages { text: str }, Search { action: SearchAction }
     Code { serial: u64, edit: CodeEdit },
     ReadSource { id: u64, start: u64, end: u64 }, QuoteCode { serial: u64 }, CopySource { serial: u64 },
     FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
@@ -47,6 +48,9 @@ priv struct State {
     deferred_archive: bool = false
     files: Explorer = Explorer {}
     file_stamp: u64 = 0
+    search_ticket: u64 = 0
+    search_flight: u64 = 0
+    messages: MessageSearch = MessageSearch {}
     reader: Reader = Reader {}
     serial: u64 = 0
     local_notes: Vec<DeskDraft> = []
@@ -221,6 +225,7 @@ priv fn show(mut s: State, page: Page) {
     if page == .Files && (guest(s) || s.ended || s.project == 0) { return }
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
+        if s.page == .Messages || (s.messages.busy && s.page == .Chat) { forget_messages(mut s) }
         if s.page == .Reader && s.deferred_archive { select_thread(mut s, s.project, 0) }
         if s.page == .Reader || s.page == .Files {
             stop_browse(mut s)
@@ -302,6 +307,7 @@ priv fn restore_draft(mut s: State) {
 
 priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
+        forget_messages(mut s)
         s.deferred_archive = false
         if s.project != project { s.probe = true; s.provider_check = false }
         recover_delivery(mut s)
@@ -354,6 +360,7 @@ priv fn close_archived(mut s: State) {
 }
 
 priv fn leave(mut s: State) {
+    forget_messages(mut s)
     // Erase the guest context before returning to local threads, even when
     // their numeric IDs happen to be the same.
     s.editor = Composer {}
@@ -397,6 +404,7 @@ priv fn join(mut s: State) {
         return
     }
     switch_to(mut s, 0, 0)
+    forget_messages(mut s)
     s.nav = Navigation {}
     s.token = addr.after.clone()
     s.remote = if addr.before == s.me { "here" } else { addr.before.clone() }
@@ -452,7 +460,7 @@ priv fn share(mut s: State) {
 
 priv fn locked(s: State) -> bool {
     !s.pending.op.is_empty() || (s.busy != "" && s.busy != "read" && s.busy != "save_draft" && s.busy != "list" &&
-        s.busy != "fleet" && s.busy != "archived")
+        s.busy != "fleet" && s.busy != "archived" && s.busy != "search_threads" && s.busy != "thread_context")
 }
 
 priv fn approval_mode(s: State) -> Option<bool> {
@@ -491,6 +499,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .DiscardFile => discard_edits(mut s, mut cmds),
         .ResumeAfterSave => resume_after_save(mut s, mut cmds),
         .Browse { action } => file_action(mut s, move action, mut cmds),
+        .SearchMessages { text } => start_message_search(mut s, move text, mut cmds),
+        .Search { action } => message_action(mut s, move action, mut cmds),
         .SearchProject => if !guest(s) && !locked(s) && s.project != 0 {
             show(mut s, .Files)
             file_action(mut s, .Search, mut cmds)
@@ -612,6 +622,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.history = anchor
         },
         .Latest => {
+            forget_messages(mut s)
             s.history = HistoryAnchor {}
             close_lookup(mut s)
             if s.previous {

@@ -17,14 +17,14 @@ priv const RESULT_LIMIT: u64 = 512
 priv fn find_hits(lines: Vec<wire.Line>, query: str) -> Vec<Passage> {
     let hits: Vec<Passage> = []
     if query.is_empty() || query.len() > 256 { return hits }
+    let term = wire.literal(query)
     let n = lines.len()
     while n > 0 && hits.len() < RESULT_LIMIT {
         n -= 1
         let row = lines[n]
-        let offset = 0u64
-        while offset < row.body.len() && hits.len() < RESULT_LIMIT {
-            let .Ok(at) = try std.text.find_fold_from(row.body, query, offset) else { break }
-            offset = at + query.len()
+        let cursor = wire.occurrences(row.body, term)
+        while hits.len() < RESULT_LIMIT {
+            let .Some((at, offset)) = wire.next_literal(mut cursor) else { break }
             hits.push(Passage { id: row.id, search: true, range: ui.FieldSelection { anchor: at, caret: offset } })
         }
     }
@@ -118,6 +118,10 @@ priv fn lookup_bar(s: State, mut v: ui.View<Msg>) {
             icon_button(mut v, "prev", "chevron-up", "Previous match", .Hit(false), .Quiet, 28.0)
             icon_button(mut v, "next", "chevron-down", "Next match", .Hit(true), .Quiet, 28.0)
         }
+        if !guest(s) && !s.lookup.earlier && (s.snapshot.before == 0 || v.width() >= 1040.0) {
+            command_button(mut v, "all", "message-square", "All threads", .SearchMessages(s.lookup.text.clone()),
+                .Quiet, .Hug, 30.0)
+        }
         icon_button(mut v, "close", "x", "Close find", .FindThread, .Quiet, 28.0)
     }
 }
@@ -130,10 +134,10 @@ priv fn match_hidden(prepared: HistoryRow, byte_offset: u64) -> f32 {
             if p.source.kind == .Code { top += CODE_TITLE + CODE_PAD }
             for r in p.runs {
                 if r.end > byte_offset {
-                    return std.num.max(0.0, prepared.height - top - r.y - p.line_h - 78.0)
+                    return prepared.height - top - r.y - p.line_h - 128.0
                 }
             }
-            return std.num.max(0.0, prepared.height - top - p.height - 56.0)
+            return prepared.height - top - p.height - 97.0
         }
         top += paragraph_height(p)
     }

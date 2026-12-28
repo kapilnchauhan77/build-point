@@ -41,6 +41,7 @@ priv fn history_window(s: State, width: f32, height: f32, above: f32 = 0.0, metr
     let end = history_end(s)
     let first = end
     let h = 0.0
+    let context = 0.0
     let rows: Vec<HistoryRow> = []
     while first > 0 && h < height + above {
         first -= 1
@@ -52,7 +53,8 @@ priv fn history_window(s: State, width: f32, height: f32, above: f32 = 0.0, metr
             let scale = if s.history.row_height > 0.0 { row.height / s.history.row_height } else { 1.0 }
             let hidden = if s.history.find_byte != 0 { match_hidden(row, s.history.find_byte - 1) }
                 else { s.history.hidden * scale }
-            h -= std.num.min(hidden, row.height - 0.01)
+            context = std.num.max(0.0, -hidden)
+            h -= std.num.min(std.num.max(0.0, hidden), row.height - 0.01)
         }
         rows.push(move row)
     }
@@ -62,9 +64,14 @@ priv fn history_window(s: State, width: f32, height: f32, above: f32 = 0.0, metr
     // If a larger window reveals the beginning, fill any remaining space
     // below the anchor. The list's minimum height still ends at the anchor.
     let filled = h
-    while end < n && filled < height {
+    while end < n && (filled < height || context > 0.0) {
         let row = history_row(s, s.snapshot.lines[end], width, metrics)
         filled += row.height
+        // An exact match near the end of a short message needs some of
+        // the following conversation in view, not a clipped final line.
+        let more = std.num.min(context, row.height)
+        h += more
+        context -= more
         rows.push(move row)
         end += 1
     }
@@ -121,11 +128,6 @@ priv fn transcript(s: State, mut v: ui.View<Msg>, width: f32) {
                         history_message(s, mut v, s.snapshot.lines[i], w.rows[j], metrics)
                     }
                 }
-            }
-        }
-        if s.history.id != 0 || s.previous {
-            v.col("jump", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(6.0) }) { mut v =>
-                action(mut v, "latest", "↓  Latest", .Fixed(99.0), .Latest, .Active, 30.0)
             }
         }
     }

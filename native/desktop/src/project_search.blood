@@ -49,11 +49,10 @@ priv fn snippet_begin(mut v: ui.View<Msg>, text: str, pos: u64, budget: f32, fon
     stops[lo]
 }
 
-priv fn search_snippet(mut v: ui.View<Msg>, match_row: wire.ProjectMatch, width: f32) {
-    if match_row.start < match_row.offset || match_row.end <= match_row.start { return }
-    let pos = match_row.start - match_row.offset
-    let end = match_row.end - match_row.offset
-    let text = match_row.text
+priv fn search_snippet(mut v: ui.View<Msg>, text: str, first: u64, last: u64, offset: u64, width: f32) {
+    if first < offset || last <= first { return }
+    let pos = first - offset
+    let end = last - offset
     if pos >= end || end > text.len() || std.text.floor_char_boundary(text, pos) != pos ||
         std.text.floor_char_boundary(text, end) != end { return }
     let font = source_face(text)
@@ -85,7 +84,7 @@ priv fn project_hit(s: State, mut v: ui.View<Msg>, hit: wire.ProjectMatch, i: u6
             label(mut v, "line", "Line ${hit.line}", 12.5, MUTED)
             if selected { icon(mut v, "open", "corner-down-left", 14.0, PRIMARY) }
         }
-        search_snippet(mut v, hit, width - 69.0)
+        search_snippet(mut v, hit.text, hit.start, hit.end, hit.offset, width - 69.0)
     }
     click(mut v, "${hit.path}, line ${hit.line}", .Browse(.Row { slot: i, stamp: s.file_stamp }), selected)
 }

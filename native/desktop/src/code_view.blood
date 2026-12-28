@@ -234,7 +234,12 @@ priv fn code_find_bar(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32)
 priv fn code_footer(b: CodeBuffer, mut v: ui.View<Msg>, f: CodeFrame) {
     let pane = fill(mut v, PANEL)
     v.row("status", ui.Box { h: .Fixed(31.0), style: pane, pad: ui.Insets.xy(10.0, 1.0), gap: 10.0, align: .Center }) { mut v =>
-        label(mut v, "position", "Ln ${f.active + 1}   Col ${f.column + 1}", 12.0, MUTED, ui.FACE_MONO)
+        let at = "Ln ${f.active + 1}   Col ${f.column + 1}"
+        let style = button_style(mut v, if b.locating { .Active } else { .Quiet })
+        v.row("position", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style }) { mut v =>
+            label(mut v, "value", at, 12.0, if b.locating { PRIMARY } else { MUTED }, ui.FACE_MONO)
+        }
+        click(mut v, "Go to line or range", .Code { serial: b.serial, edit: .Locate }, b.locating)
         if !b.notice.is_empty() || b.read_only {
             let status = if b.notice.is_empty() { "Read only" } else { b.notice.clone() }
             label(mut v, "warning", status, 12.0, if b.notice.is_empty() { MUTED } else { WARNING })
@@ -258,9 +263,10 @@ priv fn code_view(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, hei
             label(mut v, "notice", if b.notice.is_empty() { "Unsupported file." } else { b.notice.clone() }, 13.0, WARNING)
             return
         }
-        let sheet = height - if b.finding { 73.0 } else { 31.0 }
+        let sheet = height - if b.finding || b.locating { 73.0 } else { 31.0 }
         if sheet < 44.0 || width < 225.0 { label(mut v, "compact", "Enlarge editor to continue.", 12.0, MUTED); return }
         if b.finding { code_find_bar(b, mut v, host, width) }
+        if b.locating { code_location_bar(b, mut v, host, width) }
         let font = ui.Font.sized(CODE_SIZE, code_face())
         let cell = std.num.max(1.0, v.measure_text("0000000000", font) / 10.0)
         let f = code_frame(b, width, sheet, cell)

@@ -1,0 +1,88 @@
+namespace studio
+
+priv fn posted_results() -> wire.Response {
+    wire.Response { ok: true, before: 33, matches: [
+        wire.ThreadMatch { project: 2, thread: 4, line: 70, start: 2, end: 9, offset: 2, text: "Straße" },
+    ] }
+}
+
+test "opening a search hit loads the right private draft first and keeps the origin draft intact" {
+    let s = State { project: 1, thread: 3, live: true, reload: false, draft: "original" }
+    event(mut s, .SearchMessages("STRASSE"))
+    let request = next_request(mut s, 10)
+    assert request.op == "search_threads" && request.project == 0 && request.query == "STRASSE"
+    event(mut s, .Search(.Activate))
+    assert s.page == .Messages
+    assert receive(mut s, request, posted_results(), 11)
+    assert s.page == .Chat && s.project == 2 && s.thread == 4 && s.loading_logins
+    let load = next_request(mut s, 12)
+    assert load.op == "read" && load.resume_draft && load.thread == 4
+    let fresh = wire.Response { ok: true, thread: 4, project: 2, revision: 109, draft_body: "private" }
+    assert receive(mut s, load, move fresh, 13)
+    assert s.draft == "private" && !s.loading_logins
+    let centered = next_request(mut s, 14)
+    assert centered.op == "thread_context" && centered.line == 70 && !centered.resume_draft
+    let page = wire.Response { ok: true, project: 2, thread: 4, before: 69, after: 71, revision: 109,
+        lines: [wire.Line { id: 69, body: "earlier" }, wire.Line { id: 70, body: "a Straße?" },
+            wire.Line { id: 71, body: "later" }] }
+    assert receive(mut s, centered, move page, 15)
+    assert s.previous && s.history.id == 70 && s.history.find_byte == 3
+    assert s.passage.range.start() == 2 && s.passage.range.end() == 9
+    assert s.draft == "private" && recall_active(s)
+    let update = wire.Response { ok: true, project: 2, thread: 4, revision: 120, active_tasks: 1,
+        lines: [wire.Line { id: 120, body: "new tail" }] }
+    assert apply_snapshot(mut s, move update)
+    assert s.snapshot.after == 71 && s.snapshot.before == 69 && s.snapshot.lines.len() == 3
+    event(mut s, .Search(.Adjacent(false)))
+    let later = next_request(mut s, 16)
+    assert later.op == "thread_context" && later.after == 71
+    let newest = wire.Response { ok: true, project: 2, thread: 4, before: 82, revision: 120,
+        lines: [wire.Line { id: 82 }, wire.Line { id: 120, body: "new tail" }] }
+    assert receive(mut s, later, move newest, 17)
+    assert !s.previous && s.history.id == 82 && s.snapshot.before == 82 && s.snapshot.after == 0
+    event(mut s, .Search(.Results))
+    assert s.page == .Messages && s.messages.query == "STRASSE" && s.messages.items.len() == 1
+    event(mut s, .Open { project: 1, id: 3 })
+    assert s.draft == "original" && s.messages.query.is_empty() && s.messages.items.is_empty()
+}
+
+test "posted search drops stale replies and never traverses a guest channel" {
+    let s = State { project: 1, thread: 3, live: true, reload: false, draft: "local" }
+    event(mut s, .SearchMessages("query one"))
+    let old = next_request(mut s, 1)
+    event(mut s, .Search(.Query("next")))
+    event(mut s, .Search(.Scope))
+    event(mut s, .Search(.MatchCase))
+    assert !receive(mut s, old, posted_results(), 2)
+    assert s.messages.items.is_empty() && s.messages.waiting
+    event(mut s, .Search(.Lookup(s.search_ticket)))
+    let current = next_request(mut s, 3)
+    assert current.project == 1 && current.case_sensitive && current.query == "next"
+    assert receive(mut s, current, wire.Response { ok: true, before: 27, partial: true }, 4)
+    event(mut s, .Search(.Page(true)))
+    let earlier = next_request(mut s, 5)
+    assert earlier.op == "search_threads" && earlier.before == 27 && earlier.query == "next"
+    event(mut s, .Back)
+    assert !receive(mut s, earlier, posted_results(), 6)
+    assert s.messages.items.is_empty() && s.draft == "local"
+    s.token = "guest"
+    s.live = false
+    event(mut s, .SearchMessages("old"))
+    event(mut s, .Search(.Refresh))
+    assert s.page == .Chat && s.messages.query.is_empty() && next_search(mut s).is_none()
+    assert !receive(mut s, old, posted_results(), 7) && !s.live
+}
+
+test "thread Find highlights full original Unicode and rejects a stale or broken snippet" {
+    let rows: Vec<wire.Line> = [wire.Line { id: 70, body: "a Straße!" }]
+    let hits = find_hits(rows, "STRASSE")
+    assert hits.len() == 1 && hits[0].range.start() == 2 && hits[0].range.end() == 9
+    let result = posted_results()
+    let hit = result.matches[0].clone()
+    assert mark_message(hit, rows).is_some()
+    hit.end = 7
+    assert mark_message(hit, rows).is_none()
+    hit.end = 9
+    hit.text = "another"
+    assert mark_message(hit, rows).is_none()
+}

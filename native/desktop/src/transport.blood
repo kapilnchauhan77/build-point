@@ -159,6 +159,7 @@ priv fn pump(mut child: std.sys.IoChild, mut s: State, mut f: Flight, now: u64) 
 }
 
 priv fn offline(mut s: State) {
+    if s.messages.busy { invalidate_messages(mut s) }
     if s.pending.op == "post" { s.pending = wire.Request {} }
     recover_delivery(mut s)
     if s.busy == "select_login" && !guest(s) {

@@ -25,6 +25,8 @@ priv struct CodeFrame {
 
 priv enum CodeEdit {
     Find, Next, Previous, Escape, Undo, Redo, Copy, Cut, Paste, Indent, Outdent, ToggleTabs
+    Locate, Jump, SelectLine
+    Location { change: ui.FieldChange }
     Input { frame: CodeFrame, event: ui.InputEvent }
     Query { change: ui.FieldChange }
     Native { change: ui.FieldChange }
@@ -248,12 +250,23 @@ priv fn code_input(b: CodeBuffer, f: CodeFrame, move e: ui.InputEvent) -> ui.Rep
             if !b.mark.is_empty() {
                 if !(key is .Escape) { return .Take }
             } else {
+                if key is .Enter && e.mods.cmd && !e.mods.opt && !e.mods.shift {
+                    if repeat || b.range.empty() || b.finding || b.locating { return .Take }
+                    return .Send(.QuoteCode(b.serial))
+                }
+                if key is .Escape && !b.finding && !b.locating { return .Pass }
+                if !e.mods.opt && !e.mods.shift && key is .Char { ch } {
+                    if (ch == 'g' || ch == 'G') && ((!b.finding && e.mods.cmd) || (std.os.macos() && e.mods.ctrl)) {
+                        return code_reply(b, .Locate)
+                    }
+                    if e.mods.cmd && (ch == 'l' || ch == 'L') { return code_reply(b, .SelectLine) }
+                }
                 if code_shortcut(key, e.mods) is .Some(edit) { return code_reply(b, move edit) }
                 if code_action(key, e.mods) is .Some(edit) {
                     if repeat && edit is .Paste | .Cut { return .Take }
                     return code_reply(b, move edit)
                 }
-                if key is .Escape && b.finding { return code_reply(b, .Escape) }
+                if key is .Escape && (b.finding || b.locating) { return code_reply(b, .Escape) }
                 if (key is .Space | .Tab) && (e.mods.cmd || e.mods.ctrl || e.mods.opt) { return .Pass }
                 if !(key is .Enter | .Tab | .Space | .Up | .Down | .PageUp | .PageDown | .Escape)
                     && ui.edit_key(key, e.mods) is .Pass { return .Pass }
@@ -268,6 +281,7 @@ priv fn code_input(b: CodeBuffer, f: CodeFrame, move e: ui.InputEvent) -> ui.Rep
 
 priv fn code_query_input(b: CodeBuffer, move e: ui.InputEvent) -> ui.Reply<Msg> {
     if e.kind is .Key { key, .. } {
+        if b.locating && key is .Enter { return code_reply(b, .Jump) }
         if key is .Enter { return code_reply(b, if e.mods.shift { CodeEdit.Previous } else { CodeEdit.Next }) }
         if key is .Escape { return code_reply(b, .Escape) }
         if code_shortcut(key, e.mods) is .Some(edit) { return code_reply(b, move edit) }
@@ -285,13 +299,26 @@ priv fn code_dispatch(mut b: CodeBuffer, host: u64, move edit: CodeEdit,
     let previous = edit is .Previous
     let cutting = edit is .Cut
     match move edit {
+        .Locate => { code_locate(mut b); cmds.focus(location_id(parent)) },
+        .SelectLine => code_select_line(mut b),
+        .Location { change } => {
+            if !b.locating { return }
+            if change.text.len() > 48 { b.missing = true; return }
+            if b.location.apply_change(change) is .Changed { b.missing = false }
+        },
+        .Jump => {
+            if !b.locating { return }
+            if code_jump(mut b) { cmds.focus(code_id(parent)) }
+            else { cmds.focus(location_id(parent)) }
+        },
         .Find => { code_start_find(mut b); cmds.focus(code_query_id(parent)) },
         .Next | .Previous => {
+            b.locating = false
             if b.query.value.is_empty() { code_start_find(mut b) }
             else { code_find(mut b, previous, true) }
             if b.finding { cmds.focus(code_query_id(parent)) }
         },
-        .Escape => { b.finding = false; b.missing = false; cmds.focus(code_id(parent)) },
+        .Escape => { b.finding = false; b.locating = false; b.missing = false; cmds.focus(code_id(parent)) },
         .Undo => code_replay(mut b, false),
         .Redo => code_replay(mut b, true),
         .Indent => code_indent(mut b, false, true),

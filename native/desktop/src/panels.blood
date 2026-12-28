@@ -66,6 +66,7 @@ priv fn entry(s: State, mut v: ui.View<Msg>) {
                 let hint = if s.sources.len() > 1 { "First of ${s.sources.len()} addresses. Choose which pages to open in the browser." }
                     else { "Open a clean browser window. Cookies are discarded when it closes." }
                 help(mut v, "hint", hint)
+                help(mut v, "sizes", "Use the browser toolbar to preview desktop, tablet and phone layouts.")
                 let spec = field(mut v)
                 v.field("url", "https://…", s.url, spec, |move text| .Address(move text))
                 if reviewing { v.on_key(.Enter, ui.Mods {}, .CaptureBrowser) }
@@ -300,6 +301,6 @@ priv fn panel(s: State, mut v: ui.View<Msg>) {
         .Preview => draft_preview(s, mut v),
         .Events => event_view(s, mut v),
         .Computer => device_view(s, mut v),
-        .Chat | .Reader | .Files => {},
+        .Chat | .Reader | .Files | .Messages => {},
     }
 }

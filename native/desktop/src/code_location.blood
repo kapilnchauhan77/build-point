@@ -1,0 +1,99 @@
+namespace studio
+
+// All public positions use the same 1-based display columns as the footer.
+// A displayed diff has two sets of source numbers. Use the new file's lines.
+priv fn code_destination(b: CodeBuffer, line: u64) -> Option<u64> {
+    if line == 0 { return .None }
+    if b.patch.is_empty() {
+        if line > b.rows.len() { return .None }
+        return .Some(line - 1)
+    }
+    for i in 0..std.num.min(b.rows.len(), b.patch.len()) {
+        if b.patch[i].new == line { return .Some(i) }
+    }
+    .None
+}
+
+priv fn code_positive(text: str) -> u64 {
+    let value = text.trim()
+    if value.is_empty() || value.len() > 9 { return 0 }
+    for i in 0..value.len() {
+        if value.byte(i) < '0' || value.byte(i) > '9' { return 0 }
+    }
+    std.num.parse_u64(value) ?? 0
+}
+
+priv fn code_address(b: CodeBuffer, value: str) -> Option<ui.FieldSelection> {
+    if value.len() > 48 || value.contains("\n") || value.contains("\r") { return .None }
+    if (try value.split_once("-")) is .Ok(r) {
+        let .Some(first) = code_destination(b, code_positive(r.before)) else { return .None }
+        let .Some(last) = code_destination(b, code_positive(r.after)) else { return .None }
+        if last < first { return .None }
+        return .Some(ui.FieldSelection { anchor: b.rows[first].start, caret: b.rows[last].end })
+    }
+    let line = code_positive(value)
+    let col = 1u64
+    if (try value.split_once(":")) is .Ok(pair) {
+        line = code_positive(pair.before)
+        col = code_positive(pair.after)
+    }
+    let .Some(i) = code_destination(b, line) else { return .None }
+    if col == 0 || col > b.rows[i].columns + 1 { return .None }
+    .Some(code_caret(code_pos(b, b.rows[i], col - 1)))
+}
+
+priv fn code_locate(mut b: CodeBuffer) {
+    b.finding = false
+    b.locating = true
+    b.missing = false
+    let at = code_index(b.rows, b.range.caret)
+    let line = if b.patch.is_empty() { at + 1 } else if at < b.patch.len() { b.patch[at].new } else { 0u64 }
+    b.location.set(if line > 0 { "$line" } else { "" })
+    b.location.select_all()
+}
+
+priv fn code_jump(mut b: CodeBuffer) -> bool {
+    if !b.locating { return false }
+    let .Some(destination) = code_address(b, b.location.value) else { b.missing = true; return false }
+    code_focus(mut b)
+    b.range = destination
+    let i = code_index(b.rows, destination.start())
+    b.first = i - std.num.min(6u64, i)
+    b.left = 0
+    b.missing = false
+    b.locating = false
+    true
+}
+
+priv fn code_select_line(mut b: CodeBuffer) {
+    if b.locating || b.finding || !b.mark.is_empty() { return }
+    let first = code_index(b.rows, b.range.start())
+    let last = code_index(b.rows, b.range.end())
+    let end = if last + 1 < b.rows.len() { b.rows[last + 1].start } else { b.rows[last].end }
+    code_focus(mut b)
+    b.range = ui.FieldSelection { anchor: b.rows[first].start, caret: end }
+}
+
+priv fn location_id(parent: ui.Id) -> ui.Id { parent.child("code").child("location").child("position") }
+
+priv fn code_location_bar(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32) needs { ui.WindowHost } {
+    let pane = fill(mut v, PANEL)
+    v.row("location", ui.Box { h: .Fixed(42.0), style: pane, pad: ui.Insets.xy(8.0, 4.0), gap: 6.0, align: .Center }) { mut v =>
+        let spec = field(mut v, .Fill, 32.0)
+        let query = ui.TextField { value: b.location.value.clone(), selection: b.location.selection, rev: b.location.rev }
+        let hint = if !b.patch.is_empty() { "New line in this diff" } else { "Line, line:column or range" }
+        let right = if width >= 500.0 { 320.0 } else { 139.0 }
+        query.layout(host, ui.FieldFont { size: 14.0, face: ui.FACE_REGULAR }, std.num.max(24.0, width - right))
+        v.text_field("position", hint, query, spec,
+            |move change| .Code { serial: b.serial, edit: .Location(move change) })
+        v.on_input(|move e| code_query_input(b, move e))
+        if width >= 500.0 {
+            let info = if b.missing { "Position unavailable" } else if !b.patch.is_empty() { "New lines in this diff" }
+                else { "Try 12, 12:8 or 12-18" }
+            label(mut v, "info", info, 12.5, if b.missing { WARNING } else { MUTED })
+        }
+        action(mut v, "go", if b.missing { "Retry" } else { "Go" }, .Fixed(55.0),
+            .Code { serial: b.serial, edit: .Jump }, if b.missing { .Quiet } else { .Primary }, 28.0)
+        code_button(mut v, b, "close", "Cancel", 64.0, .Escape)
+    }
+}

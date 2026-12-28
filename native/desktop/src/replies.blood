@@ -15,6 +15,7 @@ priv fn next_request(mut s: State, now: u64) -> wire.Request {
         s.reload = false
         return wire.Request { op: "list" }
     }
+    if next_search(mut s) is .Some(q) { return move q }
     if now < s.next_poll { return wire.Request {} }
     if !guest(s) && s.page == .Archive { return wire.Request { op: "archived" } }
     if !guest(s) && s.page == .Fleet {
@@ -108,6 +109,7 @@ priv fn apply_snapshot(mut s: State, move r: wire.Response) -> bool {
         // permissions and task state without splicing in disjoint replies.
         r.lines = std.mem.take(mut s.snapshot.lines)
         r.before = s.snapshot.before
+        r.after = s.snapshot.after
     } else if r.thread == s.snapshot.thread && s.snapshot.revision > 0 {
         // Status changes never copy or evict loaded messages.
         let keep = std.num.max(128u64, s.snapshot.lines.len())
@@ -131,6 +133,7 @@ priv fn apply_snapshot(mut s: State, move r: wire.Response) -> bool {
 
 priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) -> bool {
     s.busy = ""
+    if q.op == "thread_context" || q.op == "search_threads" { return receive_search(mut s, q, move r) }
     let connected = s.live
     s.live = true
     if q.op == "save_draft" { return draft_receipt(mut s, q, r, now) }
@@ -241,6 +244,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
                 r.lines.append_move(std.mem.take(mut s.snapshot.lines))
                 s.previous = s.previous || n == 0 || r.lines.len() > HISTORY_CAP
                 if r.lines.len() > HISTORY_CAP { r.lines.truncate(HISTORY_CAP) }
+                if s.previous && !r.lines.is_empty() { r.after = r.lines[r.lines.len() - 1].id }
                 s.snapshot = move r
                 if s.lookup.earlier { found_previous(mut s, q.before) }
                 return true
@@ -264,6 +268,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             return apply_snapshot(mut s, move r) || !connected
         },
         "post" => {
+            forget_messages(mut s)
             delivered_note(mut s, q, r)
             if s.submitting is .Some(item) && item.client == q.client { s.submitting = .None }
             if s.client == q.client {
