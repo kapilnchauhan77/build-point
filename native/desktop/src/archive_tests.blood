@@ -1,0 +1,75 @@
+namespace studio
+
+test "archive and restore preserve the local draft and use the selected project" {
+    let s = State { page: .Chat, project: 2, thread: 6, draft: "draft", reload: false }
+    event(mut s, .Archive)
+    assert s.pending.op.is_empty()
+    show(mut s, .Archive)
+    assert next_request(mut s, 1).op == "archived"
+    event(mut s, .Archive)
+    let q = next_request(mut s, 2)
+    assert q.op == "archive" && q.thread == 6 && q.project == 2
+    assert receive(mut s, q, wire.Response { ok: true, project: 2, thread: 6 }, 3)
+    assert s.page == .Archive && s.thread == 0 && s.draft.is_empty()
+    assert next_request(mut s, 4).op == "list"
+    s.archived = wire.Response { ok: true, threads: [
+        wire.Thread { id: 6, project: 2 }, wire.Thread { id: 12, project: 3 },
+    ] }
+    event(mut s, .Restore(12))
+    assert s.pending.op.is_empty()
+    event(mut s, .Restore(6))
+    let restore = next_request(mut s, 5)
+    assert restore.op == "restore" && restore.thread == 6 && restore.project == 2
+    assert receive(mut s, restore, wire.Response { ok: true, project: 2, thread: 6 }, 6)
+    assert s.thread == 6 && s.draft == "draft" && s.reload && s.page == .Chat
+}
+
+test "a guest cannot archive or restore even if the same thread number exists locally" {
+    let s = State { thread: 7, project: 3, token: "guest", page: .Archive }
+    event(mut s, .Archive)
+    event(mut s, .Restore(7))
+    assert s.pending.op.is_empty() && next_request(mut s, 1).op == "read"
+}
+
+test "archiving in a second owner window stops stale sends and preserves the local draft" {
+    let s = State { thread: 6, project: 2, draft: "unfinished", reload: false, live: true, instance: "owner" }
+    let q = next_request(mut s, 1)
+    event(mut s, .Send)
+    assert s.pending.op == "post"
+    assert receive(mut s, q, wire.Response { archived: true, error: "Archived" }, 2)
+    assert s.thread == 0 && s.page == .Archive && s.pending.op == "" && s.reload
+    switch_to(mut s, 2, 6)
+    assert s.draft == "unfinished"
+}
+
+test "the archive refresh reconciles another window once per change" {
+    let s = State { thread: 4, project: 2, page: .Archive, draft: "remember", reload: false }
+    let item = wire.Thread { id: 4, project: 2 }
+    let listing = wire.Response { ok: true, threads: [item] }
+    let q = next_request(mut s, 1)
+    assert receive(mut s, q, listing.clone(), 2)
+    assert s.page == .Archive && s.thread == 0 && s.archived.threads.len() == 1
+    let active = next_request(mut s, 3)
+    assert active.op == "list"
+    assert receive(mut s, active, wire.Response { ok: true }, 4)
+    assert next_request(mut s, 5).op.is_empty()
+    assert receive(mut s, q, listing.clone(), 6)
+    assert !s.reload && next_request(mut s, 7).op.is_empty()
+    assert receive(mut s, q, wire.Response { ok: true }, 8)
+    assert next_request(mut s, 9).op == "list"
+    assert receive(mut s, active, listing.clone(), 10)
+    assert s.catalog.threads.len() == 1 && s.archived.threads.is_empty() && s.page == .Archive
+    event(mut s, .Open { id: 4, project: 2 })
+    assert s.draft == "remember"
+}
+
+test "stale archive replies preserve independent actions and their forms" {
+    let s = State { thread: 4, project: 2, reload: false, page: .Project,
+        title: "New", path: "/tmp/example", writable: true, busy: "read" }
+    event(mut s, .CreateProject)
+    let q = wire.Request { op: "read", thread: 4 }
+    assert receive(mut s, q, wire.Response { archived: true, error: "Archived" }, 1)
+    assert s.page == .Project && s.title == "New" && s.path == "/tmp/example" && s.writable
+    let pending = next_request(mut s, 2)
+    assert pending.op == "project" && pending.title == "New" && pending.write
+}

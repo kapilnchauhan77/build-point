@@ -14,6 +14,12 @@ static const char *utf8(NSString *s) {
     return p && strlen(p) == [s lengthOfBytesUsingEncoding:NSUTF8StringEncoding] ? p : "";
 }
 
+// A toolbar click can leave AppKit's field editor active. Use the visible
+// text even if it hasn't been committed to the field's backing value yet.
+static NSString *fieldText(NSTextField *field) {
+    return field.currentEditor.string ?: field.stringValue;
+}
+
 @interface BPBrowser : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate>
 @property(nonatomic) BPAllowed allowed;
 @property(nonatomic) BPSend capture;
@@ -23,7 +29,7 @@ static const char *utf8(NSString *s) {
 @property(nonatomic, strong) WKWebView *web;
 @property(nonatomic, strong) NSTextField *address, *notice, *selection;
 @property(nonatomic, strong) NSButton *back, *forward, *reload, *sendURL, *sendText;
-@property(nonatomic, strong) NSButton *keep, *clear, *finish;
+@property(nonatomic, strong) NSButton *pasteSelection, *keep, *clear, *finish;
 @property(nonatomic, strong) NSPopUpButton *remove;
 @property(nonatomic, strong) NSScrollView *review;
 @property(nonatomic, strong) NSLayoutConstraint *reviewHeight;
@@ -93,14 +99,18 @@ static const char *utf8(NSString *s) {
     self.address.target = self;
     self.address.action = @selector(open:);
     self.notice = [NSTextField labelWithString:self.agent ?
-        @"Review the address and choose Open. Nothing is sent without your approval." : @"Private session"];
+        @"Review the address and choose Open. You decide what to add to your draft." : @"Private session"];
     self.notice.lineBreakMode = NSLineBreakByTruncatingTail;
     self.notice.textColor = NSColor.secondaryLabelColor;
     [self.notice setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSStackView *header = [NSStackView stackViewWithViews:@[self.back, self.forward, self.reload, self.address,
         [self button:@"Open" action:@selector(open:)]]];
-    NSMutableArray<NSView *> *rows = [@[header, self.web, self.notice] mutableCopy];
+    NSMutableArray<NSView *> *rows = [@[header, self.web] mutableCopy];
     if (self.agent) {
+        self.pasteSelection = [self button:@"Paste selection" action:@selector(pasteSelection:)];
+        self.pasteSelection.toolTip = @"Copy text on the page, then paste it into the field below for review.";
+        [self.notice setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [rows addObject:[NSStackView stackViewWithViews:@[self.notice, self.pasteSelection]]];
         self.saved = @"";
         self.review = [NSTextView scrollableTextView];
         NSTextView *list = (NSTextView *)self.review.documentView;
@@ -113,9 +123,11 @@ static const char *utf8(NSString *s) {
         self.reviewHeight.active = YES;
         self.review.hidden = YES;
         [rows addObject:self.review];
-        self.sendURL = [self button:@"Send URL and title" action:@selector(send:)];
-        self.selection = [self entry:@"Paste optional selected text for this page"];
-        self.sendText = [self button:@"Send selection" action:@selector(send:)];
+        self.sendURL = [self button:@"Add link to draft" action:@selector(send:)];
+        self.sendURL.toolTip = @"Add only the page address and title, excluding any pasted text.";
+        self.selection = [self entry:@"Copy text on the page, then paste or type here"];
+        self.sendText = [self button:@"Add text to draft" action:@selector(send:)];
+        self.sendText.toolTip = @"Add this text with the page address and title.";
         self.keep = [self button:@"Keep page" action:@selector(keepPage:)];
         self.keep.toolTip = @"Keep this reference and any pasted text, then browse another page.";
         self.remove = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
@@ -125,7 +137,7 @@ static const char *utf8(NSString *s) {
         self.remove.hidden = self.clear.hidden = self.finish.hidden = YES;
         [rows addObject:[NSStackView stackViewWithViews:@[self.sendURL, self.selection, self.keep,
             self.sendText, self.remove, self.clear, self.finish]]];
-    }
+    } else [rows addObject:self.notice];
     NSView *content = self.window.contentView;
     NSLayoutYAxisAnchor *last = content.topAnchor;
     for (NSView *row in rows) {
@@ -158,6 +170,7 @@ static const char *utf8(NSString *s) {
     self.reload.enabled = self.opened;
     self.sendURL.enabled = ready;
     self.sendText.enabled = ready;
+    self.pasteSelection.enabled = ready;
     self.keep.enabled = ready;
 }
 
@@ -168,9 +181,14 @@ static const char *utf8(NSString *s) {
     } else self.notice.stringValue = [@"Private   " stringByAppendingString:title];
 }
 
+- (void)clearSelectionField {
+    self.selection.currentEditor.string = @"";
+    self.selection.stringValue = @"";
+}
+
 - (void)observeValueForKeyPath:(NSString *)key ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     if ([key isEqualToString:@"URL"]) {
-        self.selection.stringValue = @"";
+        [self clearSelectionField];
         NSString *url = self.web.URL.absoluteString;
         if (self.allowed(utf8(url))) self.address.stringValue = url;
         else [self update:NO];
@@ -183,7 +201,7 @@ static const char *utf8(NSString *s) {
 - (void)refresh:(id)sender { if (self.opened) [self.web reload]; }
 
 - (void)open:(id)sender {
-    NSString *text = self.address.stringValue;
+    NSString *text = fieldText(self.address);
     NSURL *url = self.allowed(utf8(text)) ? [NSURL URLWithString:text] : nil;
     if (!url || !self.allowed(utf8(url.absoluteString))) {
         self.notice.stringValue = @"Enter an HTTP or HTTPS address without credentials.";
@@ -195,15 +213,31 @@ static const char *utf8(NSString *s) {
     [self.window makeFirstResponder:self.web];
 }
 
+// Keep paste inside the native, plain-text field. The user reviews and edits
+// the result before a separate action can return anything to the draft.
+- (void)pasteSelection:(NSButton *)sender {
+    if (!self.agent || sender != self.pasteSelection || !sender.enabled || self.sent || self.web.loading) return;
+    if (![self.web.URL.absoluteString isEqualToString:fieldText(self.address)]) {
+        self.notice.stringValue = @"Open the edited address before pasting.";
+        return;
+    }
+    BOOL editing = self.selection.currentEditor != nil;
+    if (!editing && ![self.window makeFirstResponder:self.selection]) return;
+    NSText *editor = self.selection.currentEditor;
+    if (!editor) return;
+    if (!editing) [editor setSelectedRange:NSMakeRange(editor.string.length, 0)];
+    [editor paste:sender];
+}
+
 - (void)send:(NSButton *)sender {
     if (!self.agent || self.count || !self.sendURL.enabled || self.sent || self.web.loading) return;
     NSString *url = self.web.URL.absoluteString;
-    if (![url isEqualToString:self.address.stringValue]) {
-        self.notice.stringValue = @"Open the edited address before sending.";
+    if (![url isEqualToString:fieldText(self.address)]) {
+        self.notice.stringValue = @"Open the edited address before adding it to your draft.";
         return;
     }
     BOOL text = sender == self.sendText;
-    if (!self.capture(utf8(url), utf8(self.web.title), text ? utf8(self.selection.stringValue) : "", text)) {
+    if (!self.capture(utf8(url), utf8(self.web.title), text ? utf8(fieldText(self.selection)) : "", text)) {
         self.notice.stringValue = @"Paste up to 4096 bytes of selected text, then try again.";
         return;
     }
@@ -236,12 +270,12 @@ static const char *utf8(NSString *s) {
 - (void)keepPage:(id)sender {
     if (!self.agent || !self.keep.enabled || self.sent || self.web.loading) return;
     NSString *url = self.web.URL.absoluteString;
-    if (![url isEqualToString:self.address.stringValue]) {
+    if (![url isEqualToString:fieldText(self.address)]) {
         self.notice.stringValue = @"Open the edited address before keeping it.";
         return;
     }
-    if (self.research((__bridge void *)self, utf8(self.saved), 0, utf8(url), utf8(self.web.title), utf8(self.selection.stringValue)))
-        self.selection.stringValue = @"";
+    if (self.research((__bridge void *)self, utf8(self.saved), 0, utf8(url), utf8(self.web.title), utf8(fieldText(self.selection))))
+        [self clearSelectionField];
 }
 
 - (void)removePage:(NSMenuItem *)item {
@@ -252,12 +286,12 @@ static const char *utf8(NSString *s) {
 - (void)clearPages:(id)sender {
     if (!self.agent || self.sent || !self.count) return;
     if (self.research((__bridge void *)self, utf8(self.saved), -1, "", "", ""))
-        self.selection.stringValue = @"";
+        [self clearSelectionField];
 }
 
 - (void)finishPages:(id)sender {
     if (!self.agent || self.sent || !self.count) return;
-    if (self.selection.stringValue.length) {
+    if (fieldText(self.selection).length) {
         self.notice.stringValue = @"Keep the current page to include the pasted text, or clear the text first.";
         return;
     }
@@ -284,7 +318,7 @@ static const char *utf8(NSString *s) {
 }
 
 - (void)webView:(WKWebView *)web didStartProvisionalNavigation:(WKNavigation *)navigation {
-    self.selection.stringValue = @"";
+    [self clearSelectionField];
     self.notice.stringValue = @"Loading…";
     [self update:NO];
 }

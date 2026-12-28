@@ -1,0 +1,289 @@
+namespace point
+
+test "Point v3 guests never migrate storage and an interrupted upgrade preserves open leases and history" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-archive-upgrade")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        let link = request(wire.Request { op: "grant", thread: id, name: "Pat", role: "contributor" }, home, false)
+        enqueue(home, id, "review", "first")
+        let worker = get_job(home)
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        // v3 has the same jobs, messages and receipts, without the side table.
+        apply(db, "DROP TABLE archived_threads", [])?
+        apply(db, "PRAGMA user_version=3", [])?
+        let post = wire.Request { op: "post", client: "guest", body: "Here", token: link.token.clone() }
+        let sent = request(post, home, true)
+        assert sent.ok && request(wire.Request { op: "read", token: link.token.clone() }, home, true).ok
+        assert scalar(db, "PRAGMA user_version", [])? == "3"
+        // A conflicting schema object forces a DDL failure within the transaction.
+        apply(db, "CREATE VIEW archived_threads AS SELECT id FROM threads", [])?
+        let list = wire.Request { op: "archived" }
+        assert !request(list, home, false).ok
+        assert scalar(db, "PRAGMA user_version", [])? == "3"
+        apply(db, "DROP VIEW archived_threads", [])?
+        assert request(list, home, false).ok
+        assert scalar(db, "PRAGMA user_version", [])? == "4"
+        assert request(post, home, true).revision == sent.revision
+        assert completed(home, worker)
+        let after = request(wire.Request { op: "read", thread: id }, home, false)
+        assert after.ok && after.lines.len() == 3 && after.lines[1].id == sent.revision
+        assert after.jobs.len() == 1 && after.jobs[0].state == "complete"
+        assert query(db, "PRAGMA foreign_key_check", [])?.is_empty()
+        assert scalar(db, "PRAGMA integrity_check", [])? == "ok"
+    }
+}
+
+test "Point archive hides history and blocks stale actions until the owner restores the same thread" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-archive")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let path = tmp.join("repo")?
+        std.sys.Fs.create_dir(path)?
+        let id = setup_test(home, path, true)
+        let sibling = request(wire.Request { op: "thread", project: 1, title: "Elsewhere" }, home, false)
+        let grant = wire.Request { op: "grant", thread: id, role: "contributor", name: "Guest" }
+        let link = request(grant, home, false)
+        let send = wire.Request { op: "post", token: link.token.clone(), body: "Please inspect", client: "phone" }
+        let guest = request(send, home, true)
+        assert sibling.ok && link.ok && guest.ok
+        let close = wire.Request { op: "archive", thread: id }
+        let restore = wire.Request { op: "restore", thread: id }
+        let list = wire.Request { op: "archived" }
+        for op in ["archived","archive","restore"] {
+            let other = wire.Request { op: op.clone(), thread: id, token: link.token.clone() }
+            let refused = request(other, home, true)
+            assert !refused.ok && refused.error == explanation(.ArchiveOwner)
+            assert !request(other, home, false).ok
+        }
+        assert request(close, home, false).error == explanation(.ArchiveGrants)
+        assert request(wire.Request { op: "revoke", grant: link.grants[0].id }, home, false).ok
+        let approve = wire.Request {
+            op: "approve", thread: id, line: guest.revision, body: send.body.clone(),
+            agent: "claude", claude_account: "lab",
+        }
+        assert request(approve, home, false).ok
+        assert request(close, home, false).error == explanation(.ArchiveTasks)
+        let job = get_job(home)
+        assert job.id != 0 && request(close, home, false).error == explanation(.ArchiveTasks)
+        let session = "01234567-89ab-4def-8123-456789abcdef"
+        assert completed(home, job, session)
+        let note = wire.Request { op: "post", thread: id, client: "one", body: "History", agent: "review" }
+        let sent = request(note, home, false)
+        let failed = get_job(home)
+        assert request(wire.Request {
+            op: "fail", job: failed.id, error: "Keep this failure", lease: failed.lease.clone(),
+        }, home, false).ok
+        enqueue(home, sibling.thread, "review", "other")
+        let read = wire.Request { op: "read", thread: id }
+        let before = request(read, home, false)
+        assert before.ok && before.lines.len() == 3 && before.jobs.len() == 2
+        let archived = request(close, home, false)
+        assert archived.ok && archived.thread == id && archived.project == 1
+        assert request(close, home, false).ok
+        let metadata = request(list, home, false)
+        assert metadata.ok && metadata.threads.len() == 1 && metadata.threads[0].id == id
+        assert metadata.threads[0].updated == before.threads[0].updated
+        assert metadata.projects.is_empty() && metadata.jobs.is_empty() && metadata.lines.is_empty()
+        let text = std.json.encode(metadata)
+        for value in [path, session.clone(), link.token.clone(), "Keep this failure", "History", "Please inspect", "lab"] {
+            assert !text.contains(value)
+        }
+        let active = request(wire.Request { op: "list" }, home, false)
+        let fleet = request(wire.Request { op: "fleet" }, home, false)
+        assert active.threads.len() == 1 && active.threads[0].id == sibling.thread
+        assert fleet.threads.len() == 1 && fleet.jobs.len() == 1 && fleet.jobs[0].thread == sibling.thread
+        let retry = wire.Request { op: "retry", job: failed.id }
+        for stale in [read.clone(), note.clone(), approve, grant, retry.clone()] {
+            let closed = request(stale, home, false)
+            assert closed.archived && !closed.denied && closed.error == explanation(.Archived)
+        }
+        let removed = request(wire.Request { op: "read", token: link.token.clone() }, home, true)
+        assert !removed.archived && removed.denied && removed.lines.is_empty()
+        assert request(send, home, true).denied
+        assert get_job(home).thread == sibling.thread
+        assert get_job(home).id == 0
+        restore.project = 999
+        assert !request(restore, home, false).ok && request(list, home, false).threads.len() == 1
+        restore.project = 1
+        assert request(restore, home, false).ok && request(restore, home, false).ok
+        assert request(list, home, false).threads.is_empty()
+        assert std.json.encode(request(read, home, false)) == std.json.encode(before)
+        assert request(note, home, false).revision == sent.revision
+        assert request(send, home, true).denied
+        enqueue(home, id, "claude", "new", "lab")
+        let resumed = get_job(home)
+        assert resumed.account == "lab" && resumed.session == session
+        assert request(retry, home, false).ok
+    }
+}
+
+test "Point expired invitations stay revoked after archive, restore and clock rollback" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-archive-clock")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let p = project(db, wire.Request { path: tmp.path() })?
+        let t = thread(db, wire.Request { project: p.project, title: "Test" }, 1)?
+        let id = t.thread
+        let link = grant(db, wire.Request { thread: id, role: "viewer", name: "Expired", ttl: 1 }, 1000)?
+        let read = wire.Request { op: "read", token: link.token.clone() }
+        assert authenticate(db, read, 1999)?.thread == id
+        let close = wire.Request { op: "archive", thread: id }
+        assert (try set_archive(db, close, 1999, tmp.path())).is_err()
+        let _ = post(db, wire.Request { client: "a", body: "Old", agent: "review" }, Principal { thread: id }, 2000)?
+        let interrupted = claim(db, 2001)?.job
+        assert set_archive(db, close, 2001 + LEASE_MS, tmp.path())?.ok
+        assert (try authenticate(db, read, 1200)).is_err()
+        let restore = wire.Request { op: "restore", thread: id }
+        assert set_archive(db, restore, 1200, tmp.path())?.ok
+        assert (try authenticate(db, read, 1200)).is_err()
+        assert active_grants(db, id, 1200)?.is_empty()
+        let beat = wire.Request { op: "heartbeat", job: interrupted.id, lease: interrupted.lease.clone() }
+        assert (try finish_job(db, beat, 1200)).is_err()
+        assert statuses(db, id, 1200)?[0].state == "expired"
+        assert claim(db, 1200)?.job.id == 0
+    }
+}
+
+test "Point archive waits for a cancelled worker to release this exact session lock" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-archive-cancel")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, true)
+        let sibling = request(wire.Request { op: "thread", project: 1, title: "Sibling" }, home, false)
+        assert sibling.ok
+        enqueue(home, id, "codex", "first", "lab")
+        let job = get_job(home)
+        assert job.write && job.account == "lab"
+        let close = wire.Request { op: "archive", thread: id }
+        let project = std.sys.Fs.lock_path("$home/project-1")?
+        defer project.release()
+        let worker = std.sys.Fs.lock_path("$home/worker-$id-codex-lab")?
+        let cancelled = request(wire.Request { op: "cancel", job: job.id, thread: id }, home, false)
+        let pending = request(close, home, false)
+        let other = request(wire.Request { op: "archive", thread: sibling.thread }, home, false)
+        worker.release()
+        assert cancelled.ok && !pending.ok && pending.error == explanation(.ArchiveStopping)
+        assert other.ok && !completed(home, job, "01234567-89ab-4def-8123-456789abcdef")
+        assert request(wire.Request { op: "read", thread: id }, home, false).jobs[0].state == "cancelled"
+        let unrelated = std.sys.Fs.lock_path("$home/worker-$id-codex-other")?
+        defer unrelated.release()
+        assert request(close, home, false).ok
+    }
+}
+
+test "Point archive refuses a worker that outlives its lease and keeps expiry atomic" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-archive-expiry")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        enqueue(home, id, "review", "local")
+        let job = get_job(home)
+        assert job.id != 0 && job.account.is_empty()
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        apply(db, "UPDATE jobs SET deadline=1", [])?
+        let close = wire.Request { op: "archive", thread: id }
+        let worker = std.sys.Fs.lock_path("$home/worker-$id-review-")?
+        let pending = request(close, home, false)
+        worker.release()
+        assert !pending.ok && pending.error == explanation(.ArchiveStopping)
+        assert !archived(db, id)? && scalar(db, "SELECT state FROM jobs", [])? == "running"
+        assert request(close, home, false).ok
+        assert archived(db, id)? && scalar(db, "SELECT state FROM jobs", [])? == "expired"
+        let beat = wire.Request { op: "heartbeat", job: job.id, lease: job.lease.clone() }
+        assert !request(beat, home, false).ok
+    }
+}
+
+test "Point a failed heartbeat still blocks archive while the provider is stopping" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-archive-failed")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        enqueue(home, id, "claude", "provider")
+        let job = get_job(home)
+        std.sys.Fs.rename(repo, tmp.join("saved")?)?
+        let close = wire.Request { op: "archive", thread: id }
+        let beat = wire.Request { op: "heartbeat", job: job.id, lease: job.lease.clone() }
+        let worker = std.sys.Fs.lock_path("$home/worker-$id-claude-")?
+        let failed = request(beat, home, false)
+        let pending = request(close, home, false)
+        worker.release()
+        assert !failed.ok && failed.error == MOVED
+        assert !pending.ok && pending.error == explanation(.ArchiveStopping)
+        assert request(close, home, false).ok
+    }
+}
+
+test "Point archive and bot configuration share a lock and fail closed on active or unreadable state" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-archive-watch")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let path = tmp.join("repo")?
+        std.sys.Fs.create_dir(path)?
+        let id = setup_test(home, path, false)
+        let state = "$home/autopilot.json"
+        let close = wire.Request { op: "archive", thread: id }
+        let lock = std.sys.Fs.lock_path_within(state, std.time.Duration { ns: 50_000_000 })?
+        let busy = request(close, home, false)
+        lock.release()
+        assert !busy.ok && busy.error == explanation(.Busy)
+        let file = std.sys.AtomicFile.create(state, 0o600)?
+        file.write_all("broken") catch { err => { file.abort(); fail err } }
+        file.commit_durable(.Stable)?
+        assert request(close, home, false).error == explanation(.BotState)
+        let bots = BotFile { format: 1, plans: [BotPlan { rule: BotRule { thread: id, enabled: true } }] }
+        std.sys.write_text(state, std.json.encode(bots))?
+        assert request(close, home, false).error == explanation(.BotActive)
+        bots.plans[0].rule.enabled = false
+        bots.plans[0].pending.serial = 2
+        std.sys.write_text(state, std.json.encode(bots))?
+        assert request(close, home, false).error == explanation(.BotActive)
+        bots.plans[0].pending.serial = 0
+        bots.plans.push(BotPlan { rule: BotRule { thread: id + 1, enabled: true } })
+        std.sys.write_text(state, std.json.encode(bots))?
+        assert request(close, home, false).ok
+        assert std.sys.Fs.read_text(state)? == std.json.encode(bots)
+    }
+}
+
+test "Point archive transaction rolls back all metadata together if the archive insert fails" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-archive-abort")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        assert request(wire.Request { op: "grant", thread: id, name: "Expired", role: "viewer" }, home, false).ok
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        apply(db, "UPDATE grants SET expires=1", [])?
+        apply(db, """
+            CREATE TRIGGER refuse BEFORE INSERT ON archived_threads BEGIN SELECT RAISE(ABORT, 'fixture'); END
+            """, [])?
+        assert !request(wire.Request { op: "archive", thread: id }, home, false).ok
+        assert scalar(db, "SELECT revoked FROM grants", [])? == "0"
+        assert scalar(db, "SELECT count(*) FROM archived_threads", [])? == "0"
+        assert request(wire.Request { op: "read", thread: id }, home, false).ok
+    }
+}

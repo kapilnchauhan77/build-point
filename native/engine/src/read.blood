@@ -9,9 +9,11 @@ priv fn statuses(db: u64, thread_id: u64, now: u64) -> Vec<wire.Job> needs { Nat
     let rows = if thread_id == 0 {
         query(db, """
         WITH recent AS (
-            SELECT id,state,updated FROM jobs ORDER BY updated DESC,id DESC LIMIT 80
+            SELECT id,state,updated FROM jobs WHERE thread NOT IN (SELECT thread FROM archived_threads)
+            ORDER BY updated DESC,id DESC LIMIT 80
         ), active AS (
-            SELECT id,state,updated FROM jobs WHERE state='running' ORDER BY updated DESC,id DESC LIMIT 80
+            SELECT id,state,updated FROM jobs WHERE state='running'
+            AND thread NOT IN (SELECT thread FROM archived_threads) ORDER BY updated DESC,id DESC LIMIT 80
         ), candidates AS (SELECT * FROM recent UNION SELECT * FROM active)
         SELECT id,line,agent,account,started,updated,writable,'',project,thread,
                CASE WHEN state='running' AND deadline<=? THEN 'expired' ELSE state END

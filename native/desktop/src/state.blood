@@ -2,7 +2,7 @@ namespace studio
 
 @derive(Copy, Eq)
 priv enum Page { Chat, Project, Thread, Share, Join, Tasks, Fleet, Tools, Accounts, Browser, Detail,
-    Events, Extensions, Computer, Mobile }
+    Events, Extensions, Computer, Mobile, Archive, Preview }
 
 priv enum Msg {
     Show { page: Page },
@@ -24,7 +24,8 @@ priv enum Msg {
     Tool { op: str }, EditInput { value: str }, PickSkill { name: str }, PickPlugin { name: str },
     Event { name: str }, Peer { name: str }, UseAlias { value: str },
     AddContext, ToggleProvider, ToggleBots, Mobile, LoadEarlier, FetchLatest,
-    Approve { id: u64, write: bool }, ReturnLocal,
+    Approve { id: u64, write: bool }, ReturnLocal, Archive, Restore { id: u64 },
+    Quote { id: u64 }, CopyDraft,
 }
 
 priv struct State {
@@ -35,6 +36,7 @@ priv struct State {
     catalog: wire.Response = wire.Response {}
     snapshot: wire.Response = wire.Response {}
     fleet: wire.Response = wire.Response {}
+    archived: wire.Response = wire.Response {}
     title: str = ""
     path: str = ""
     writable: bool = false
@@ -168,7 +170,8 @@ priv fn clear_invite(mut s: State) {
 }
 
 priv fn show(mut s: State, page: Page) {
-    if guest(s) && page != .Chat && page != .Detail { return }
+    if guest(s) && page != .Chat && page != .Detail && page != .Preview { return }
+    if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
         clear_invite(mut s)
         s.link = ""
@@ -179,6 +182,7 @@ priv fn show(mut s: State, page: Page) {
         s.notice = ""
         s.page = page
         s.fleet = wire.Response {}
+        s.archived = wire.Response {}
         s.aux.peer = ""
         s.aux.input = ""
         s.aux.preview = ""
@@ -224,7 +228,7 @@ priv fn restore_draft(mut s: State) {
     }
 }
 
-priv fn switch_to(mut s: State, project: u64, thread_id: u64) {
+priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
         if s.project != project { s.probe = true; s.provider_check = false }
         save_draft(mut s)
@@ -243,7 +247,21 @@ priv fn switch_to(mut s: State, project: u64, thread_id: u64) {
         restore_draft(mut s)
         clear_invite(mut s)
     }
+}
+
+priv fn switch_to(mut s: State, project: u64, thread_id: u64) {
+    select_thread(mut s, project, thread_id)
     show(mut s, .Chat)
+}
+
+// Another owner may archive a thread while this window is composing a
+// message, naming a new project, or waiting for a background read.
+priv fn close_archived(mut s: State) {
+    if s.pending.thread == s.thread { s.pending = wire.Request {} }
+    select_thread(mut s, s.project, 0)
+    if s.page != .Project && s.page != .Thread && s.page != .Join && s.page != .Archive {
+        show(mut s, .Archive)
+    }
 }
 
 priv fn leave(mut s: State) {
@@ -335,7 +353,8 @@ priv fn share(mut s: State) {
 }
 
 priv fn locked(s: State) -> bool {
-    !s.pending.op.is_empty() || (s.busy != "" && s.busy != "read" && s.busy != "list" && s.busy != "fleet")
+    !s.pending.op.is_empty() || (s.busy != "" && s.busy != "read" && s.busy != "list" &&
+        s.busy != "fleet" && s.busy != "archived")
 }
 
 priv fn approval_mode(s: State) -> Option<bool> {
@@ -377,6 +396,17 @@ priv fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .Back => if !locked(s) { show(mut s, .Chat) },
         .Leave => if guest(s) { leave(mut s) },
         .Refresh => { s.next_poll = 0; s.reload = !guest(s) },
+        .Archive => if !guest(s) && !locked(s) && s.page == .Archive && s.project != 0 && s.thread != 0 {
+            s.pending = wire.Request { op: "archive", thread: s.thread, project: s.project }
+        },
+        .Restore { id } => if !guest(s) && !locked(s) && s.page == .Archive && s.project != 0 {
+            for item in s.archived.threads {
+                if item.id == id && item.project == s.project {
+                    s.pending = wire.Request { op: "restore", thread: id, project: s.project }
+                    break
+                }
+            }
+        },
         .Older => if s.page_offset + 1 < s.snapshot.lines.len() { s.page_offset += 1 },
         .Newer => if s.page_offset > 0 { s.page_offset -= 1 },
         .Latest => s.page_offset = 0,
@@ -384,6 +414,8 @@ priv fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .CopyText { id } => for line in s.snapshot.lines {
             if line.id == id { s.copy_now = line.body.clone(); break }
         },
+        .Quote { id } => quote_message(mut s, id),
+        .CopyDraft => if s.page == .Preview && can_post(s) { s.copy_now = s.draft.clone() },
         .Agent { name } => if can_run(s, name) {
             if missing_cli(s, name) && !s.targets.contains(name) {
                 s.notice = "${agent_label(name)} CLI not found. Install it, then refresh Accounts."

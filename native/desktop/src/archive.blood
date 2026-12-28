@@ -1,0 +1,40 @@
+namespace studio
+
+priv fn archive_view(s: State, mut v: ui.View<Msg>) {
+    if guest(s) || s.project == 0 { return }
+    if s.thread != 0 {
+        let style = card(mut v)
+        v.col("current", ui.Box { style, gap: 13.0, pad: ui.Insets.all(18.0) }) { mut v =>
+            kicker(mut v, "active", "ACTIVE THREAD")
+            title(mut v, "name", short(thread_name(s, s.thread), 46), 18.0)
+            help(mut v, "keep", "Hide this thread and keep its history, jobs and agent sessions.")
+            help(mut v, "safety", "Finish tasks, revoke invites and disable event bots first.")
+            if s.server_live {
+                help(mut v, "phone", "End any owner phone session before archiving to keep it signed out.")
+            }
+            v.row("actions", row()) { mut v =>
+                action(mut v, "archive", "Archive thread", .Fixed(145.0), .Archive, .Primary)
+                action(mut v, "review", "Sharing", .Fixed(95.0), .Show(.Share), .Quiet)
+                action(mut v, "tasks", "Tasks", .Fixed(81.0), .Show(.Tasks), .Quiet)
+                action(mut v, "events", "Bots", .Fixed(75.0), .Show(.Events), .Quiet)
+            }
+        }
+    }
+    kicker(mut v, "archived", "ARCHIVED IN THIS PROJECT")
+    if !s.archived.ok {
+        help(mut v, "wait", "Loading threads…")
+        return
+    }
+    let found = false
+    for thread in s.archived.threads {
+        if thread.project != s.project { continue }
+        found = true
+        let style = card(mut v)
+        v.row("saved-${thread.id}", ui.Box { style, pad: ui.Insets.all(14.0), gap: 9.0, align: .Center }) { mut v =>
+            label(mut v, "title", short(thread.title, 39), 14.0, TEXT, ui.FACE_MEDIUM)
+            gap(mut v, "gap")
+            action(mut v, "restore", "Restore", .Fixed(102.0), .Restore(thread.id), .Active)
+        }
+    }
+    if !found { help(mut v, "empty", "No archived threads in this project.") }
+}

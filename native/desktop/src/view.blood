@@ -92,6 +92,8 @@ priv fn heading(s: State) -> str {
         .Accounts => "Provider accounts", .Browser => "Browser", .Detail => "Message",
         .Events => "Event bots", .Extensions => "Skills & plugins", .Computer => "Computer & voice",
         .Mobile => "Mobile control",
+        .Archive => "Thread archive",
+        .Preview => "Review draft",
         .Chat => if s.thread != 0 { short(thread_name(s, s.thread), 34) } else { "Workspace" },
     }
 }

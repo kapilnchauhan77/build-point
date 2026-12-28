@@ -1,0 +1,115 @@
+namespace point
+
+// Project only the fields needed to check the bot. The event service
+// serializes configuration changes and dispatches on the same state lock.
+@derive(std.Json, Copy)
+priv struct BotRule {
+    thread: u64
+    enabled: bool
+}
+
+@derive(std.Json, Copy)
+priv struct BotNote {
+    serial: u64 = 0
+}
+
+@derive(std.Json, Copy)
+priv struct BotPlan {
+    rule: BotRule
+    pending: BotNote = BotNote {}
+}
+
+@derive(std.Json)
+priv struct BotFile {
+    format: u64
+    plans: Vec<BotPlan>
+}
+
+priv fn bots_stopped(path: str, id: u64) needs { std.sys.Fs } fails { Issue } {
+    let file = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        _ => fail .BotState,
+    }
+    if file.kind != .File || (file.mode & 0o777) != 0o600 || file.nlink != 1 { fail .BotState }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 524_288) catch { _ => fail .BotState }
+    let text = bytes.to_str() catch { _ => fail .BotState }
+    let state = std.json.decode<BotFile>(text) catch { _ => fail .BotState }
+    if state.format != 1 || state.plans.len() > 16 { fail .BotState }
+    for plan in state.plans {
+        if plan.rule.thread == id && (plan.rule.enabled || plan.pending.serial != 0) { fail .BotActive }
+    }
+}
+
+priv fn archived(db: u64, id: u64) -> bool needs { Native } fails { Issue } {
+    !query(db, "SELECT thread FROM archived_threads WHERE thread=?", ["$id"])?.is_empty()
+}
+
+priv fn require_open(db: u64, id: u64) needs { Native } fails { Issue } {
+    if archived(db, id)? { fail .Archived }
+}
+
+priv fn archive_catalog(db: u64) -> wire.Response needs { Native } fails { Issue } {
+    let result = wire.Response { ok: true }
+    let rows = query(db, """
+        SELECT t.id,t.project,t.title,t.updated FROM archived_threads a
+        JOIN threads t ON t.id=a.thread ORDER BY a.archived_at DESC,t.id DESC
+        """, [])?
+    for row in rows {
+        result.threads.push(wire.Thread {
+            id: number(row[0])?, project: number(row[1])?, title: row[2].clone(), updated: number(row[3])?,
+        })
+    }
+    result
+}
+
+// Cancellation and expiry fence publication before a worker necessarily exits.
+// Probe the same keys as worker/src/queue.blood's thread_lock. Never wait here:
+// a worker may hold one while waiting to renew its lease in the database.
+priv fn workers_stopped(db: u64, root: str, id: u64) needs { Native, std.sys.Fs } fails { Issue } {
+    let sessions = query(db, """
+        SELECT DISTINCT agent,account FROM jobs
+        WHERE thread=? AND state IN ('cancelled','expired','failed')
+        """, ["$id"])?
+    for row in sessions {
+        let agent = row[0]
+        let account = row[1]
+        if (!offline(agent) && agent != "codex" && agent != "claude") || !valid_alias(account) { fail .Storage }
+        let path = std.path.join(root, "worker-$id-$agent-$account")
+        let lock = std.sys.Fs.try_lock_path(path) catch { _ => fail .Storage }
+        let .Some(held) = move lock else { fail .ArchiveStopping }
+        // BEGIN IMMEDIATE excludes claims and the worker's mandatory
+        // post-lock heartbeat until this transaction commits or rolls back.
+        held.release()
+    }
+}
+
+// Called under BEGIN IMMEDIATE and the bot lock. Either a job/grant wins
+// the race and the archive is rejected, or the caller sees a closed thread.
+priv fn set_archive(db: u64, q: wire.Request, now: u64, root: str) -> wire.Response
+    needs { Native, std.sys.Fs } fails { Issue } {
+    let id = q.thread
+    let project = number(scalar(db, "SELECT project FROM threads WHERE id=?", ["$id"])?)?
+    if q.project != 0 && project != q.project { fail .Missing }
+    let result = wire.Response { ok: true, thread: id, project }
+    let closing = q.op == "archive"
+    if archived(db, id)? == closing { return result }
+    if !closing {
+        apply(db, "DELETE FROM archived_threads WHERE thread=?", ["$id"])?
+        return result
+    }
+    let invites = query(db, """
+        SELECT 1 FROM grants WHERE thread=? AND revoked=0 AND expires>? LIMIT 1
+        """, ["$id", "$now"])?
+    if !invites.is_empty() { fail .ArchiveGrants }
+    expire(db, now, id)?
+    let work = query(db, """
+        SELECT 1 FROM jobs WHERE thread=? AND state IN ('queued','running') LIMIT 1
+        """, ["$id"])?
+    if !work.is_empty() { fail .ArchiveTasks }
+    workers_stopped(db, root, id)?
+    // Expired invitations are absent from Share. Seal them here so restoring
+    // during a backwards clock adjustment cannot revive one.
+    apply(db, "UPDATE grants SET revoked=? WHERE thread=? AND revoked=0", ["$now", "$id"])?
+    apply(db, "INSERT INTO archived_threads(thread,archived_at) VALUES(?,?)", ["$id", "$now"])?
+    result
+}

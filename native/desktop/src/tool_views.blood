@@ -23,6 +23,7 @@ priv fn toolbox(s: State, mut v: ui.View<Msg>) {
         v.row("project-apps", row()) { mut v =>
             action(mut v, "reveal", "Show folder", .Fixed(127.0), .Tool("reveal"), .Active)
             action(mut v, "term", "Open terminal", .Fixed(150.0), .Tool("terminal"), .Active)
+            action(mut v, "archive", "Thread archive", .Fixed(145.0), .Show(.Archive), .Plain)
         }
     }
     kicker(mut v, "machine", "THIS WORKSPACE")

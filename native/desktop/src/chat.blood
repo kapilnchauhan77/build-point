@@ -59,6 +59,14 @@ priv fn chip(s: State, mut v: ui.View<Msg>, name: str, w: f32) {
     action(mut v, name, agent_label(name), .Fixed(w), .Agent(name.clone()), style, 29.0)
 }
 
+priv fn agent_choices(s: State, mut v: ui.View<Msg>) {
+    if !guest(s) || !s.snapshot.agents.is_empty() { kicker(mut v, "agents", "AGENTS") }
+    chip(s, mut v, "claude", 72.0)
+    chip(s, mut v, "codex", 66.0)
+    chip(s, mut v, "review", 72.0)
+    chip(s, mut v, "navigator", 87.0)
+}
+
 priv fn composer(s: State, mut v: ui.View<Msg>) {
     if !can_post(s) {
         label(mut v, "viewer", "You have view-only access.", 14.0, MUTED)
@@ -67,12 +75,11 @@ priv fn composer(s: State, mut v: ui.View<Msg>) {
     let style = card(mut v)
     v.col("composer-${s.thread}", ui.Box { style, gap: 9.0, pad: ui.Insets.all(12.0) }) { mut v =>
         v.row("targets", row(5.0)) { mut v =>
-            if !guest(s) || !s.snapshot.agents.is_empty() { kicker(mut v, "agents", "AGENTS") }
-            chip(s, mut v, "claude", 72.0)
-            chip(s, mut v, "codex", 66.0)
-            chip(s, mut v, "review", 72.0)
-            chip(s, mut v, "navigator", 87.0)
+            agent_choices(s, mut v)
             gap(mut v, "sp")
+            if !s.draft.trim().is_empty() {
+                action(mut v, "preview", "Preview", .Fixed(76.0), .Show(.Preview), .Active, 29.0)
+            }
             if s.targets.is_empty() {
                 label(mut v, "mode", "Note only", 12.0, MUTED)
             } else if s.targets.contains("claude") || s.targets.contains("codex") {
@@ -114,6 +121,7 @@ priv fn message(s: State, mut v: ui.View<Msg>, line: wire.Line, cols: u64, limit
                 }
             }
             gap(mut v, "gap")
+            if can_post(s) { action(mut v, "quote", "Quote", .Fixed(58.0), .Quote(line.id), .Subtle, 24.0) }
             let read = if lines.len() > limit { "Read full message" } else { "Copy" }
             let action_kind = if lines.len() > limit { Msg.Detail(line.id) } else { Msg.CopyText(line.id) }
             action(mut v, "read", read, .Fixed(if lines.len() > limit { 137.0 } else { 57.0 }), move action_kind, .Subtle, 24.0)

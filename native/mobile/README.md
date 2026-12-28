@@ -53,6 +53,8 @@ The host must have `build-point-worker` and `build-point-core` installed beside 
 
 ## Access and troubleshooting
 
+- If SSH reports `administratively prohibited` when you load the health check, the host or account restricts forwarding. Standard SSH commands and thread invites can still work. Use a host and account that already allow the specified loopback forward. Keep the web service bound to loopback.
+
 - The opaque, HTTP-only session cookie expires after 15 minutes. Signing out or stopping the server invalidates the session. A still-valid invitation can be used to sign in again. Every read and post checks the grant against the host database.
 - After eight unsuccessful sign-ins in a minute, wait one minute before retrying. If a form is stale, return to the thread and reopen the composer.
 - If the page does not open, check that the foreground process and SSH tunnel are running. Open [the health check](http://127.0.0.1:6779/health) in the phone browser. A working tunnel displays `ok` without accessing the profile.

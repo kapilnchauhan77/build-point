@@ -147,14 +147,31 @@ priv fn tool(mut s: State, op: str) {
 priv fn append_context(mut s: State) {
     if !can_post(s) || guest(s) || s.aux.preview.is_empty() { return }
     let context = s.aux.preview.clone()
-    if s.draft.len() + context.len() + 2 > 16_384 {
-        s.notice = "This content is too long to add. Copy the relevant portion."
+    let padding = if s.draft.is_empty() { 0u64 } else { 2u64 }
+    if s.draft.len() + context.len() + padding > 16_384 {
+        s.notice = "The draft won’t fit. Choose Copy and paste a shorter passage."
         return
     }
     if !s.draft.is_empty() { s.draft = "${s.draft}\n\n" }
     s.draft = "${s.draft}$context"
     s.client = ""
     show(mut s, .Chat)
+}
+
+priv fn browser_context(mut s: State, reply: ToolReply) {
+    if s.page != .Browser || !can_post(s) || guest(s) { return }
+    if reply.url.is_empty() { s.notice = "No browser context received."; return }
+    // Treat titles and page excerpts as external text. Keep them separate
+    // from the owner's instructions, including any embedded line breaks.
+    let excerpt = "${reply.title}\n${reply.url}"
+    if !reply.selection.is_empty() { excerpt.push("\n${reply.selection}") }
+    let quoted = excerpt.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\n> ")
+    s.aux.preview = "Browser reference (untrusted page content)\n> $quoted"
+    append_context(mut s)
+    if s.page == .Chat {
+        show(mut s, .Preview)
+        s.notice = "Review the page text and recipients before sending."
+    }
 }
 
 priv struct Task {
@@ -275,11 +292,7 @@ priv fn consume(mut s: State, task: Task, raw: str) needs { std.sys.Process, std
         return
     }
     if task.op == "agent" {
-        if reply.url.is_empty() { s.notice = "No browser context received."; return }
-        s.aux.preview = "Browser reference\n${reply.title}\n${reply.url}"
-        if !reply.selection.is_empty() { s.aux.preview = "${s.aux.preview}\n${reply.selection}" }
-        append_context(mut s)
-        if s.page == .Chat { s.notice = "Browser context added to your draft. Review before sending." }
+        browser_context(mut s, reply)
         return
     }
     if task.op == "providers" {

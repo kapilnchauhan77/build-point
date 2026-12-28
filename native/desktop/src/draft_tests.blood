@@ -1,0 +1,66 @@
+namespace studio
+
+test "quote keeps attribution, draft text and the exact consented message" {
+    let s = State { thread: 5, draft: "Check this.", client: "stale", instance: "sender", reload: false }
+    s.snapshot = wire.Response { thread: 5, lines: [
+        wire.Line { id: 3, author: "Alex", kind: "guest", body: "Review this\nwith me." },
+    ] }
+    event(mut s, .Quote(3))
+    assert s.pending.op == "" && s.client.is_empty() && s.draft == "> Alex\n> Review this\n> with me.\n\nCheck this."
+    event(mut s, .Show(.Preview))
+    event(mut s, .CopyDraft)
+    assert s.page == .Preview && s.copy_now == s.draft
+    event(mut s, .Send)
+    let q = next_request(mut s, 1)
+    assert q.op == "post" && q.body == s.draft && q.client != "stale"
+    assert receive(mut s, q, wire.Response { ok: true }, 2)
+    assert s.page == .Chat && s.draft == ""
+}
+
+test "quote refuses stale snapshots, viewers and quotes too large for the draft" {
+    let s = State { thread: 8, live: true, token: "test", draft: "keep" }
+    let body = "long"
+    for _ in 0..12 { body = "$body$body" }
+    s.snapshot = wire.Response { thread: 8, role: "viewer", lines: [
+        wire.Line { id: 4, body: "one" }, wire.Line { id: 5, body },
+    ] }
+    event(mut s, .Quote(4))
+    assert s.draft == "keep"
+    s.snapshot.role = "contributor"
+    event(mut s, .Quote(5))
+    assert s.draft == "keep" && s.notice.contains("quote")
+    s.snapshot.thread = 7
+    event(mut s, .Quote(4))
+    assert s.draft == "keep"
+}
+
+test "browser handoff quotes page context and waits for a reviewed send" {
+    let s = State { page: .Browser, project: 3, thread: 8, draft: "Summarize", reload: false, instance: "demo" }
+    browser_context(mut s, ToolReply { title: "Example", url: "https://example.org/",
+        selection: "First\r\nSecond\rThird" })
+    assert s.page == .Preview && s.draft.starts_with("Summarize\n\nBrowser reference")
+    assert s.draft.ends_with("\n> Example\n> https://example.org/\n> First\n> Second\n> Third")
+    assert recipients(s) == "Note only" && s.pending.op.is_empty()
+    event(mut s, .Agent("review"))
+    event(mut s, .Agent("navigator"))
+    assert s.pending.op.is_empty()
+    event(mut s, .Send)
+    let message = next_request(mut s, 1)
+    assert message.op == "post" && message.agents.len() == 2 && message.body == s.draft
+}
+
+test "oversized browser excerpts are available to copy without changing the editor" {
+    let s = State { page: .Browser, thread: 3, reload: false }
+    let body = "x"
+    for _ in 0..14 { body = "$body$body" }
+    s.draft = body.clone()
+    let result = ToolReply { title: "Example", url: "https://example.org/" }
+    browser_context(mut s, result)
+    assert s.page == .Browser && s.draft == body && s.notice.contains("Copy")
+    event(mut s, .Tool("copy-output"))
+    assert s.copy_now.ends_with("> https://example.org/")
+    s.page = .Chat
+    s.draft = "unrelated"
+    browser_context(mut s, result)
+    assert s.page == .Chat && s.draft == "unrelated" && s.pending.op.is_empty()
+}

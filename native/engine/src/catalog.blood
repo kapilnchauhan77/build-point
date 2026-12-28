@@ -63,10 +63,14 @@ priv fn catalog(db: u64, fleet: bool = false) -> wire.Response needs { Native } 
     let threads = if fleet {
         """
         SELECT t.id,t.project,replace(t.title,p.path,'[project]'),t.updated
-        FROM threads t JOIN projects p ON p.id=t.project ORDER BY t.updated DESC,t.id DESC
+        FROM threads t JOIN projects p ON p.id=t.project
+        WHERE t.id NOT IN (SELECT thread FROM archived_threads) ORDER BY t.updated DESC,t.id DESC
         """
     } else {
-        "SELECT id,project,title,updated FROM threads ORDER BY updated DESC,id DESC"
+        """
+        SELECT id,project,title,updated FROM threads
+        WHERE id NOT IN (SELECT thread FROM archived_threads) ORDER BY updated DESC,id DESC
+        """
     }
     for row in query(db, threads, [])? {
         response.threads.push(wire.Thread {

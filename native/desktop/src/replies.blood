@@ -14,6 +14,7 @@ priv fn next_request(mut s: State, now: u64) -> wire.Request {
         return wire.Request { op: "list" }
     }
     if now < s.next_poll { return wire.Request {} }
+    if !guest(s) && s.page == .Archive { return wire.Request { op: "archived" } }
     if !guest(s) && s.page == .Fleet {
         if s.aux.peer != "" {
             s.next_poll = now + 5_000_000_000
@@ -29,6 +30,15 @@ priv fn next_request(mut s: State, now: u64) -> wire.Request {
 priv fn apply_catalog(mut s: State, move r: wire.Response) {
     s.catalog = move r
     s.probe = true
+    if s.thread != 0 {
+        let active = for row in s.catalog.threads {
+            if row.id == s.thread && row.project == s.project { break true }
+        } else { false }
+        if !active {
+            close_archived(mut s)
+            s.notice = "Thread closed. Check the project archive."
+        }
+    }
     if s.project == 0 {
         if !s.catalog.threads.is_empty() {
             let project = s.catalog.threads[0].project
@@ -46,6 +56,14 @@ priv fn active_count(jobs: Vec<wire.Job>) -> u64 {
         if job.state == "running" || job.state == "queued" { count += 1 }
     }
     count
+}
+
+priv fn archive_changed(old: wire.Response, fresh: wire.Response) -> bool {
+    if !old.ok || old.threads.len() != fresh.threads.len() { return true }
+    for i in 0..old.threads.len() {
+        if old.threads[i].id != fresh.threads[i].id { return true }
+    }
+    false
 }
 
 priv fn jobs_changed(a: Vec<wire.Job>, b: Vec<wire.Job>) -> bool {
@@ -104,7 +122,13 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
     if q.token != s.token || (q.op == "read" && q.thread != s.thread) { return false }
     s.next_poll = now + 600_000_000
     if !r.ok {
-        if guest(s) && r.denied {
+        if !guest(s) && r.archived && s.thread != 0 && q.thread == s.thread {
+            // Another owner window may have just archived this thread.
+            // Save any new draft, clear stale controls and refresh the list.
+            close_archived(mut s)
+            s.reload = true
+            s.next_poll = 0
+        } else if guest(s) && r.denied {
             leave(mut s)
             s.ended = true
             s.reload = false
@@ -120,6 +144,37 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
     match q.op {
         "list" => {
             apply_catalog(mut s, move r)
+            s.next_poll = if s.page == .Archive && s.archived.ok { now + 4_000_000_000 } else { 0 }
+        },
+        "archived" => {
+            if guest(s) || s.page != .Archive { return false }
+            if archive_changed(s.archived, r) {
+                // Pull the active list once per membership change so restores
+                // in another window return to this sidebar as well.
+                s.reload = true
+                for row in r.threads {
+                    if row.id == s.thread && row.project == s.project {
+                        close_archived(mut s)
+                        s.notice = "Archived in another window. Your draft is saved here."
+                        break
+                    }
+                }
+            }
+            s.archived = move r
+            s.next_poll = now + 4_000_000_000
+        },
+        "archive" | "restore" => {
+            if guest(s) || q.thread != r.thread || q.project != r.project || q.project != s.project { return false }
+            if q.op == "archive" {
+                if s.thread != q.thread { return false }
+                switch_to(mut s, q.project, 0)
+                show(mut s, .Archive)
+                s.notice = "Thread archived. Its messages and sessions are saved."
+            } else {
+                switch_to(mut s, q.project, q.thread)
+                s.notice = "Thread restored. Share it again to invite people."
+            }
+            s.reload = true
             s.next_poll = 0
         },
         "project" => {
@@ -153,7 +208,10 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
         },
         "post" => {
             if s.client == q.client {
-                if s.draft == q.body { s.draft = "" }
+                if s.draft == q.body {
+                    s.draft = ""
+                    if s.page == .Preview { show(mut s, .Chat) }
+                }
                 s.client = ""
             }
             s.page_offset = 0

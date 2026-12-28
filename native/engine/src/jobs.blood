@@ -5,11 +5,11 @@ const MOVED: str = "The original project directory was moved or replaced."
 
 // Expiration removes write authority irrevocably. Only an explicit owner retry
 // can put the interrupted job back in the queue, with a fresh random lease.
-priv fn expire(db: u64, now: u64) needs { Native } fails { Issue } {
+priv fn expire(db: u64, now: u64, thread_id: u64 = 0) needs { Native } fails { Issue } {
     apply(db, """
         UPDATE jobs SET state='expired',lease='',error='Interrupted. Check the workspace before retrying.'
-        WHERE state='running' AND deadline<=?
-        """, ["$now"])?
+        WHERE state='running' AND deadline<=?1 AND (?2='0' OR thread=?2)
+        """, ["$now", "$thread_id"])?
 }
 
 priv fn same_directory(path: str, device: str, inode: str) -> bool needs { std.sys.Fs } {
@@ -28,8 +28,8 @@ priv fn ready(db: u64) -> Vec<Vec<str>> needs { Native } fails { Issue } {
             FROM jobs j JOIN projects p ON j.project=p.id
             JOIN lines l ON l.id=j.line AND l.thread=j.thread
             LEFT JOIN sessions s ON s.thread=j.thread AND s.agent=j.agent AND s.account=j.account
-            WHERE j.state='queued' AND NOT EXISTS (
-                SELECT 1 FROM jobs x WHERE x.project=j.project AND (
+            WHERE j.state='queued' AND j.thread NOT IN (SELECT thread FROM archived_threads) AND NOT EXISTS (
+                SELECT 1 FROM jobs x WHERE x.project=j.project AND x.thread NOT IN (SELECT thread FROM archived_threads) AND (
                     (x.state='running' AND (x.writable=1 OR j.writable=1 OR
                      (x.thread=j.thread AND x.agent=j.agent AND x.account=j.account))) OR
                     (x.state='queued' AND x.id<j.id AND x.writable=1)
@@ -45,7 +45,9 @@ priv fn claim(db: u64, now: u64) -> wire.Response needs { Native, std.sys.Fs, st
         if rows.is_empty() {
             // The last worker may have exited after claiming a job. Leave a
             // waiting worker only if later work depends on a live lease.
-            let waiting = scalar(db, "SELECT EXISTS(SELECT 1 FROM jobs WHERE state='queued')", [])?
+            let waiting = scalar(db, """
+                SELECT EXISTS(SELECT 1 FROM jobs WHERE state='queued' AND thread NOT IN (SELECT thread FROM archived_threads))
+                """, [])?
             if waiting == "1" { return wire.Response { ok: true, job: wire.Job { state: "waiting" } } }
             return wire.Response { ok: true }
         }
@@ -108,6 +110,7 @@ priv fn finish_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { 
     if rows.len() != 1 { fail .Lease }
     let row = rows[0]
     let thread_id = number(row[0])?
+    require_open(db, thread_id)?
     let reply = wire.Response { ok: true, thread: thread_id }
     if q.op == "heartbeat" {
         // The worker checks in again after acquiring its file locks. A
@@ -141,6 +144,7 @@ priv fn retry_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { N
     expire(db, now)?
     let id = number(scalar(db, "SELECT thread FROM jobs WHERE id=?", ["${q.job}"])?)?
     if q.thread != 0 && q.thread != id { fail .Missing }
+    require_open(db, id)?
     apply(db, """
         UPDATE jobs SET state='queued',updated=?,started=0,error='',lease='',deadline=0
         WHERE id=? AND state IN ('failed','expired')
@@ -152,6 +156,7 @@ priv fn retry_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { N
 priv fn cancel_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
     let id = number(scalar(db, "SELECT thread FROM jobs WHERE id=?", ["${q.job}"])?)?
     if q.thread != 0 && q.thread != id { fail .Missing }
+    require_open(db, id)?
     // Clearing the lease fences completion immediately. A running provider
     // stops on its next heartbeat while retaining its OS lock until exit.
     apply(db, """

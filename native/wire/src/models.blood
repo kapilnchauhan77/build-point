@@ -85,6 +85,7 @@ pub struct Job {
 @derive(std.Json)
 pub struct Response {
     pub denied: bool = false
+    pub archived: bool = false
     pub before: u64 = 0
     pub title: str = ""
     pub agents: Vec<str> = Vec.new<str>()

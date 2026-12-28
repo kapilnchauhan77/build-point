@@ -219,6 +219,7 @@ cat >"$plist" <<PLIST
   <key>BuildPointRelease</key><string>$tag</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>Record an eight-second local dictation draft when you choose Dictate.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Connect to your trusted computers over SSH when you join a shared thread or check their tasks.</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSEnvironment</key><dict/>
 </dict></plist>

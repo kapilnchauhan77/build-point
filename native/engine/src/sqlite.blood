@@ -46,6 +46,13 @@ priv enum Issue {
     Cancel,
     Approval,
     WriteConfirmation,
+    ArchiveOwner,
+    Archived,
+    ArchiveGrants,
+    ArchiveTasks,
+    ArchiveStopping,
+    BotActive,
+    BotState,
     Body,
 }
 

@@ -23,10 +23,14 @@ Launch **Build Point Native** from the app menu or run `~/.local/bin/build-point
 
 Repeat the build and install commands to update. Installation uses the local build and verifies its checksums. The release name combines `native/VERSION` with a digest of those files. There is no background updater.
 
+**Upgrading from preview 1 or 2.** Let jobs finish and close the app and its background tools on the host. If you may want to run the older build, first make an owner-only backup of your private profile. The first owner request upgrades the local database to include [reversible thread archives](engine/README.md). Older versions refuse the upgraded database. To roll back, keep the upgraded profile intact and point `BUILD_POINT_HOME` at a separate copy of the pre-upgrade backup when starting the old version.
+
 - **Linux** installs under `~/.local/opt/build-point-native/releases/` and switches `current` atomically. Restart running windows to switch releases. Prior releases remain available there.
 - **macOS** installs a locally ad hoc signed `~/Applications/Build Point Native.app`. Quit the app and its helpers before updating. The previous bundle is saved under `~/Library/Application Support/BuildPointNative/Releases/`. To roll back, quit, move the current bundle aside and restore the saved bundle to the same Applications path.
 
 ## Optional tools
+
+When joining a thread on a nearby computer or checking its fleet, macOS may ask for Local Network access. Grant it to Build Point Native only if you intend to use those features. A working SSH connection in a terminal can have different permissions from a desktop app. [Phone access](mobile/README.md) also requires an SSH server that permits local port forwarding to the mobile service.
 
 Wayland actions use `slurp` and `grim` for region capture, `wtype` for typing and `espeak-ng` or `espeak` for speech. macOS uses system tools and may require Screen Recording, microphone or Accessibility access. The project shortcuts launch a system terminal or file manager in the selected folder. These actions require a local owner click.
 

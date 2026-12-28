@@ -138,10 +138,11 @@ test "Point approval migration keeps a running lease and removes the v2 uniquene
         let sent = post(db, wire.Request { client: "first", body: "Read", agent: "review" }, guest, 20)?
         let prior = claim(db, 30)?.job
         assert prior.id > 0
+        apply(db, "DROP TABLE archived_threads", [])?
         migrate(db, true)?
         assert scalar(db, "PRAGMA user_version", [])? == "2"
         migrate(db, false)?
-        assert scalar(db, "PRAGMA user_version", [])? == "3"
+        assert scalar(db, "PRAGMA user_version", [])? == "4"
         let completion = wire.Request { op: "complete", job: prior.id, lease: prior.lease.clone(), body: "finished" }
         let _ = finish_job(db, completion, 40)?
         let q = wire.Request {

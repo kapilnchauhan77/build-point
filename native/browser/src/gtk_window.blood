@@ -65,7 +65,7 @@ priv fn consent(win: u64, column: u64) needs { Gtk } {
     Gtk.style(heading, c"title-2")
     Gtk.add(panel, heading)
     Gtk.add(panel, Gtk.label(c"Review the address above. Choose Open to load it in a private session."))
-    Gtk.add(panel, Gtk.label(c"You decide whether to send the page address, title and any text you paste."))
+    Gtk.add(panel, Gtk.label(c"You choose which links and text to add to your draft."))
     Gtk.add(column, panel)
     Gtk.put(win, c"consent", panel)
 }
@@ -95,7 +95,7 @@ priv fn widgets(win: u64, view: u64, start: std.ffi.CStr, agent: bool) needs { G
     Gtk.add(column, view)
     let footer = row(column)
     Gtk.add(footer, Gtk.label(if agent { c"Agent request" } else { c"Build Point" }))
-    let notice = Gtk.label(if agent { c"Close this window to cancel without sending." } else { c"Private session" })
+    let notice = Gtk.label(if agent { c"Close this window to cancel." } else { c"Private session" })
     Gtk.style(notice, c"dim-label")
     Gtk.wide(notice, 1)
     Gtk.align(notice, 0.0)
@@ -103,6 +103,8 @@ priv fn widgets(win: u64, view: u64, start: std.ffi.CStr, agent: bool) needs { G
     Gtk.add(footer, notice)
     Gtk.put(win, c"notice", notice)
     if agent {
+        let paste = button(win, footer, c"paste", c"Paste selection")
+        Gtk.tooltip(paste, c"Copy text on the page, then paste it into the field below for review.")
         research_controls(win, column)
         ready(win, false)
     }

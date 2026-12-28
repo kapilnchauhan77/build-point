@@ -248,7 +248,7 @@ pub fn main() -> u8 {
         let flag = std.sys.Env.arg(0) ?? ""
         if flag == "--version" || flag == "--help" {
             let info = if flag == "--help" { "Run build-point-native without arguments to open the desktop.\n" } else { "" }
-            let bytes = std.bytes.of_str("Build Point Native 0.5.0-preview.2\n$info")
+            let bytes = std.bytes.of_str("Build Point Native 0.5.0-preview.3\n$info")
             std.sys.Stdio.write_out_no_sigpipe(bytes.view_of()) catch { std.sys.IoError { .. } => return 1 }
             return 0
         }

@@ -102,7 +102,7 @@ test "Point fleet index upgrades once and a guest cannot migrate the database" {
         assert scalar(db, "PRAGMA user_version", [])? == "1"
         migrate(db, false)?
         migrate(db, false)?
-        assert scalar(db, "PRAGMA user_version", [])? == "3"
+        assert scalar(db, "PRAGMA user_version", [])? == "4"
         let check = "SELECT count(*) FROM sqlite_master WHERE type='index' AND name='by_job_activity'"
         assert scalar(db, check, [])? == "1"
     }

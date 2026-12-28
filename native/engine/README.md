@@ -1,0 +1,32 @@
+# Thread archive
+
+Archive a thread to remove it from the active workspace and Fleet without deleting its messages, job history, provider sessions or send receipts. Restoring it brings back the same thread, with the same ID and last activity time. The project stays in the workspace.
+
+## Before archiving
+
+1. In **Share**, revoke every active invitation. Expired invitations are sealed during archiving so a clock adjustment cannot revive them.
+2. Disable the thread's event bot. An enabled rule or a pending event blocks archiving. Rules on other threads can stay active.
+3. Finish or cancel all queued and running tasks. A cancelled worker may take until its next heartbeat to stop. If a worker was interrupted, its lease can take up to one minute to expire. Archiving also checks that workers have released this thread's session locks. If one is still stopping, wait and try again. Failed, cancelled and interrupted tasks remain in the history. Restoring does not restart them.
+4. If a paired phone should lose owner access permanently, use **End owner access** on the desktop. Archiving blocks access to the thread while it is archived. A still-valid owner session can access the thread again after restoration.
+
+## Local owner interface
+
+Send one JSON request per line to `build-point-core`. The guest channel rejects all three operations. Do not include an invitation token.
+
+| Request | Successful response |
+| --- | --- |
+| `{"op":"archive","thread":7}` | `ok`, `thread` and `project` identify the archived thread. |
+| `{"op":"archived"}` | `threads` contains archived thread summaries, most recently archived first. |
+| `{"op":"restore","thread":7}` | `ok`, `thread` and `project` identify the restored thread. |
+
+Optionally include the expected numeric `project` on archive or restore. A mismatched project fails. Repeating a successful change leaves the same state. On an error, keep the selection, show `error` and refresh after the issue is resolved.
+
+The ordinary `list` and `fleet` operations omit archived threads and Fleet omits their tasks. A stale client cannot read, post, invite, approve, retry or dispatch work in an archived thread. Restore first to reopen it. Revoked invitations remain revoked. Issue new invitations if needed.
+
+## Storage and compatibility
+
+Before upgrading an existing installation, stop the app and its background services, then back up its private profile. The first owner request upgrades the database to schema version 4 in a transaction. The upgrade from version 3 adds one table, `archived_threads`, holding thread IDs and archive times. Existing threads, messages, queued tasks, worker leases and session records keep their original identities.
+
+A guest request can use an earlier supported profile without migrating it. Older version 3 binaries refuse version 4 profiles. To roll back the application, restore a matching pre-upgrade backup in a separate profile. Keep the newer profile intact to retain any subsequent work. Do not manually lower the SQLite schema version.
+
+Run `blood test point --release --guard` and `blood lint point` from the native workspace. Archive tests use disposable profiles and in-memory databases.

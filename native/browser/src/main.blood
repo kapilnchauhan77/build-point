@@ -19,7 +19,8 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, Gtk, Mac } {
     if !agent && args.len() != 1 || args.len() == 1 && args[0] == "--help" {
         std.sys.Stdio.eprintln("Usage: build-point-browser [--agent] <http(s) URL | --stdin>")
         std.sys.Stdio.eprintln("Use --stdin for a single URL up to 4096 bytes followed by EOF.")
-        std.sys.Stdio.eprintln("Agent mode waits for your approval before opening. Send a single reference or use Keep page to collect up to five, then Add to draft.")
+        std.sys.Stdio.eprintln("Agent mode waits for approval before opening. Copy text on the page, then choose Paste selection to review it.")
+        std.sys.Stdio.eprintln("Add a link or text to the draft, or use Keep page to collect up to five references before choosing Add to draft.")
         std.sys.Stdio.eprintln("Returns one JSON line with url, title and optional pasted selection or additional references. Closing cancels.")
         return if args.len() == 1 { 0 } else { 1 }
     }

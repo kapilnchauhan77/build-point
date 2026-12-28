@@ -20,14 +20,22 @@ priv fn explanation(issue: Issue) -> str {
         .Cancel => "Only queued or running jobs can be cancelled.",
         .Approval => "Review the original guest message in the selected thread and choose an agent.",
         .WriteConfirmation => "Confirm that Codex may write to this project before approving the message.",
+        .ArchiveOwner => "Only the owner can manage archived threads.",
+        .Archived => "This thread is archived. Restore it before opening it.",
+        .ArchiveGrants => "Revoke all active invitations in Share before archiving this thread.",
+        .ArchiveTasks => "Finish or cancel all queued and running tasks before archiving this thread.",
+        .ArchiveStopping => "A worker is still stopping. Wait a moment and try archiving again.",
+        .BotActive => "Disable this thread's event bot before changing its archive status.",
+        .BotState => "Cannot check event bots. Check the private bot settings and try again.",
         .Body => "The message is empty or too long.",
     }
 }
 
-priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str) -> wire.Response
+priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str, has_archive: bool) -> wire.Response
     needs { Access } fails { Issue } {
     if guest {
         let who = authenticate(db, q, now)?
+        if has_archive && archived(db, who.thread)? { fail .Denied }
         // No owner dispatch, even when a caller supplies extra owner fields.
         if !q.account.is_empty() || !q.codex_account.is_empty() || !q.claude_account.is_empty() ||
             !q.session.is_empty() || !q.lease.is_empty() || q.write { fail .Restricted }
@@ -36,8 +44,13 @@ priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str) -> wir
         fail .Restricted
     }
     let owner = Principal { thread: q.thread }
+    if q.op == "read" || q.op == "post" || q.op == "approve" || q.op == "grant" {
+        require_open(db, q.thread)?
+    }
     match q.op {
         "list" => catalog(db)?,
+        "archived" => archive_catalog(db)?,
+        "archive" | "restore" => set_archive(db, q, now, root)?,
         "fleet" => {
             let result = catalog(db, true)?
             result.jobs = statuses(db, 0, now)?
@@ -59,19 +72,37 @@ priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str) -> wir
 }
 
 priv fn execute(q: wire.Request, home: str, guest: bool) -> wire.Response needs { Access } fails { Issue } {
+    let change = q.op == "archive" || q.op == "restore"
+    if (change || q.op == "archived") && (guest || !q.token.is_empty()) { fail .ArchiveOwner }
     if guest && !token_format(q.token) { fail .Denied }
     if guest && q.op != "read" && q.op != "post" { fail .Restricted }
     let path = profile(home, guest)?
     let root = std.path.parent(path) catch { _ => fail .Storage }
     let db = connect(path)?
     defer disconnect(db)
-    migrate(db, guest)?
-    let start = if q.op == "list" || q.op == "read" || q.op == "fleet" { "BEGIN" } else { "BEGIN IMMEDIATE" }
+    let has_archive = migrate(db, guest)?
+    if change {
+        if q.thread == 0 { fail .Missing }
+        let file = std.path.join(root, "autopilot.json")
+        // Keep the same lock order as the bot service, through COMMIT.
+        let lock = std.sys.Fs.try_lock_path(file) catch { _ => fail .BotState }
+        let .Some(held) = move lock else { fail .Busy }
+        defer held.release()
+        bots_stopped(file, q.thread)?
+        return transaction(db, q, guest, root, has_archive)?
+    }
+    transaction(db, q, guest, root, has_archive)?
+}
+
+priv fn transaction(db: u64, q: wire.Request, guest: bool, root: str, has_archive: bool)
+    -> wire.Response needs { Access } fails { Issue } {
+    let read = q.op == "list" || q.op == "read" || q.op == "fleet" || q.op == "archived"
+    let start = if read { "BEGIN" } else { "BEGIN IMMEDIATE" }
     apply(db, start, [])?
     errdefer rollback(db)
     let now = now_ms()
     if now == 0 { fail .Storage }
-    let answer = route(db, q, guest, now, root)?
+    let answer = route(db, q, guest, now, root, has_archive)?
     apply(db, "COMMIT", [])?
     answer
 }
@@ -81,5 +112,6 @@ pub fn request(q: wire.Request, home: str, guest: bool) -> wire.Response needs {
     execute(q, home, guest) catch { issue => wire.Response {
         error: explanation(issue),
         denied: guest && (issue == .Denied || issue == .Missing),
+        archived: !guest && issue == .Archived,
     } }
 }

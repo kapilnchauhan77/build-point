@@ -66,6 +66,7 @@ priv fn entry(s: State, mut v: ui.View<Msg>) {
                         action(mut v, "agent", "Use with thread", .Fixed(163.0), .CaptureBrowser, .Quiet, 38.0)
                     }
                 }
+                preview(s, mut v)
             },
             _ => {},
         }
@@ -124,6 +125,7 @@ priv fn tasks(s: State, mut v: ui.View<Msg>, data: wire.Response) {
     v.row("queue", row(8.0)) { mut v =>
         title(mut v, "count", "${active_count(data.jobs)} active", 19.0)
         gap(mut v, "gap")
+        if s.page == .Tasks { action(mut v, "archive", "Archive…", .Fixed(102.0), .Show(.Archive), .Quiet) }
         if s.page != .Fleet || s.aux.peer == "" { action(mut v, "wake", "Run queued tasks", .Fixed(155.0), .Wake) }
     }
     if data.jobs.is_empty() { help(mut v, "empty", "No tasks yet. Select an agent when sending a message.") }
@@ -202,6 +204,7 @@ priv fn detail(s: State, mut v: ui.View<Msg>) {
         v.row("by", row()) { mut v =>
             title(mut v, "author", short(line.author, 38), 17.0)
             gap(mut v, "gap")
+            if can_post(s) { action(mut v, "quote", "Quote", .Fixed(78.0), .Quote(line.id), .Active) }
             action(mut v, "copy", "Copy", .Fixed(73.0), .CopyText(line.id))
         }
         let lines = wrap(line.body, cols, 1800)
@@ -252,6 +255,8 @@ priv fn panel(s: State, mut v: ui.View<Msg>) {
         .Tools => toolbox(s, mut v),
         .Extensions => extension_view(s, mut v),
         .Mobile => mobile_view(s, mut v),
+        .Archive => archive_view(s, mut v),
+        .Preview => draft_preview(s, mut v),
         .Events => event_view(s, mut v),
         .Computer => device_view(s, mut v),
         .Chat => {},
