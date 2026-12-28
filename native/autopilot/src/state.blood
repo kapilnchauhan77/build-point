@@ -28,7 +28,7 @@ priv fn check_state(state: State) fails { Issue } {
     let seen: Vec<u64> = []
     for plan in state.plans {
         let rule = plan.rule
-        if !valid(rule) || seen.contains(rule.thread) || plan.tasks.len() > 80 ||
+        if !valid(rule) || seen.contains(rule.thread) || plan.tasks.len() > wire.OUTCOME_LIMIT ||
            (!plan.head.is_empty() && !object_id(plan.head)) ||
            (rule.enabled && (plan.project == 0 || plan.inode == 0)) ||
            plan.pending.serial > state.serial { fail .Storage }

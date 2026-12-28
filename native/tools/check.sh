@@ -24,6 +24,7 @@ export BUILD_POINT_HOME="$scratch/profile"
 "$out/build-point-worker-smoke" --slow
 "$out/build-point-extensions-smoke"
 python3 -IB engine/tests/installed.py "$out"
+python3 -IB autopilot/tests/backlog.py "$out"
 python3 -IB mobile/tests/smoke.py "$out"
 DESTDIR="$scratch/install" bash "$tools/install.sh"
 "$scratch/install$HOME/.local/bin/build-point-native" --version

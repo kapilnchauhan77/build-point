@@ -1,0 +1,28 @@
+namespace point
+
+// Fleet prioritizes work in progress. Context bots need the opposite list.
+// Return only the fields used for counting transitions and excluding the
+// bot's own messages. Expiry happens at the deadline even without a new write.
+priv fn task_events(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
+    if q.project == 0 || !q.token.is_empty() { fail .Restricted }
+    let limit = wire.OUTCOME_LIMIT
+    let rows = query(db, """
+        SELECT id,line,started,
+               CASE WHEN (state='expired' OR (state='running' AND deadline<=?1))
+                         AND typeof(deadline)='integer'
+                         AND deadline>updated THEN deadline ELSE updated END AS activity,
+               CASE WHEN state='running' THEN 'expired' ELSE state END
+        FROM jobs
+        WHERE project=?2 AND thread NOT IN (SELECT thread FROM archived_threads)
+          AND (state IN ('complete','failed','expired') OR (state='running' AND NOT $LIVE_LEASE))
+        ORDER BY activity DESC,id DESC LIMIT ?3
+        """, ["$now", "${q.project}", "$limit"])?
+    let result = wire.Response { ok: true, project: q.project }
+    for row in rows {
+        result.jobs.push(wire.Job {
+            id: number(row[0])?, line: number(row[1])?, project: q.project,
+            started: number(row[2])?, updated: number(row[3])?, state: row[4].clone(),
+        })
+    }
+    result
+}

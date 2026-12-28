@@ -1,0 +1,133 @@
+namespace point
+
+test "Point task events report only completed and failed outcomes behind 102 queued jobs" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-task-events")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        let schema = migrate(db, false)?
+        let p = project(db, wire.Request { path: tmp.path(), title: "Private project", write: true })?
+        let t = thread(db, wire.Request { project: p.project, title: "Private thread" }, 1)?
+        let owner = Principal { thread: t.thread }
+        let sent = post(db, wire.Request {
+            client: "first", body: "Private prompt", agents: ["codex", "claude"],
+            claude_account: "privateA", codex_account: "privateB",
+        }, owner, 2)?
+        let first = claim(db, 3)?.job
+        assert first.write && first.account == "privateB"
+        for i in 0..102 {
+            let _ = post(db, wire.Request { client: "q$i", body: "Queued", agent: "review" }, owner, 4 + i)?
+        }
+        let _ = finish_job(db, wire.Request {
+            op: "complete", job: first.id, lease: first.lease.clone(), body: "Private answer",
+            session: "01234567-89ab-4def-8123-456789abcdef",
+        }, 110)?
+        let second = claim(db, 120)?.job
+        assert second.account == "privateA" && second.line == sent.revision
+        let _ = finish_job(db, wire.Request {
+            op: "fail", job: second.id, lease: second.lease.clone(), error: "Private diagnostic at ${tmp.path()}",
+        }, 130)?
+        let fleet = route(db, wire.Request { op: "fleet" }, false, 140, tmp.path(), schema)?
+        assert fleet.active_tasks == 102 && fleet.jobs.len() == 80
+        for job in fleet.jobs { assert job.state == "queued" }
+        let q = wire.Request { op: "task_events", project: p.project }
+        let events = route(db, q, false, 140, tmp.path(), schema)?
+        // Compare the whole response so unrelated metadata, prompts, session
+        // IDs, leases, account names, write access and paths cannot slip in.
+        let expected = wire.Response { ok: true, project: p.project, jobs: [
+            wire.Job { project: p.project, id: second.id, line: sent.revision, state: "failed", started: 120, updated: 130 },
+            wire.Job { project: p.project, id: first.id, line: sent.revision, state: "complete", started: 3, updated: 110 },
+        ] }
+        assert std.json.encode(events) == std.json.encode(expected)
+    }
+}
+
+test "Point task events are owner-only and exclude archived, cancelled, live and unrelated work" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-event-scope")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("one")?
+        let other = tmp.join("two")?
+        std.sys.Fs.create_dir(repo)?
+        std.sys.Fs.create_dir(other)?
+        let id = setup_test(home, repo, false)
+        let archived = request(wire.Request { op: "thread", project: 1, title: "Archived" }, home, false)
+        let p = request(wire.Request { op: "project", path: other }, home, false)
+        let t = request(wire.Request { op: "thread", project: p.project, title: "Other" }, home, false)
+        assert archived.ok && p.ok && t.ok && p.project != 1
+        enqueue(home, id, "review", "visible")
+        let visible = get_job(home)
+        assert completed(home, visible)
+        enqueue(home, archived.thread, "review", "hidden")
+        assert completed(home, get_job(home))
+        assert request(wire.Request { op: "archive", thread: archived.thread }, home, false).ok
+        enqueue(home, t.thread, "review", "other")
+        let outside = get_job(home)
+        assert completed(home, outside)
+        enqueue(home, id, "review", "stop")
+        let stopped = get_job(home)
+        assert request(wire.Request { op: "cancel", job: stopped.id }, home, false).ok
+        enqueue(home, id, "review", "live")
+        let running = get_job(home)
+        assert running.id != 0
+        let q = wire.Request { op: "task_events", project: 1 }
+        let here = request(q, home, false)
+        assert here.ok && here.jobs.len() == 1 && here.jobs[0].id == visible.id
+        let there = request(wire.Request { op: "task_events", project: p.project }, home, false)
+        assert there.ok && there.jobs.len() == 1 && there.jobs[0].id == outside.id
+        assert !request(wire.Request { op: "task_events" }, home, false).ok
+        assert !request(q, home, true).ok
+        for role in ["viewer", "contributor"] {
+            let link = request(wire.Request { op: "grant", name: "Guest", thread: id, role: role.clone() }, home, false)
+            assert link.ok && request(wire.Request { op: "read", token: link.token.clone() }, home, true).ok
+            q.token = link.token.clone()
+            for guest in [true, false] {
+                let blocked = request(q, home, guest)
+                assert !blocked.ok && blocked.jobs.is_empty()
+            }
+        }
+        assert lease_current(home, running)
+    }
+}
+
+test "Point task events order expiry by deadline before limiting tied outcomes and after collection" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-event-limit")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let p = project(db, wire.Request { path: tmp.path() })?
+        let t = thread(db, wire.Request { project: p.project, title: "Work" }, 1)?
+        let who = Principal { thread: t.thread }
+        let _ = post(db, wire.Request { client: "old", body: "Old", agent: "review" }, who, 2)?
+        let old = claim(db, 3)?.job
+        let deadline = old.started + LEASE_MS
+        for i in 0..257 {
+            let _ = post(db, wire.Request { client: "q$i", body: "More", agent: "review" }, who, 4 + i)?
+        }
+        // A batch failure can stamp many jobs with the same update time.
+        apply(db, "UPDATE jobs SET state='failed',updated=300,error='Private' WHERE state='queued'", [])?
+        let q = wire.Request { op: "task_events", project: p.project }
+        let before = task_events(db, q, deadline - 1)?
+        assert before.jobs.len() == 256
+        for i in 0..256 { assert before.jobs[i].id == 258 - i }
+        let due = task_events(db, q, deadline)?
+        assert due.jobs.len() == 256 && due.jobs[0].id == old.id
+        assert due.jobs[0].state == "expired" && due.jobs[0].updated == deadline
+        assert due.jobs[0].lease.is_empty() && due.jobs[0].started == old.started
+        assert due.jobs[1].id == 258 && due.jobs[255].id == 4
+        assert scalar(db, "SELECT state FROM jobs WHERE id=1", [])? == "running"
+        expire(db, deadline)?
+        assert scalar(db, "SELECT state FROM jobs WHERE id=1", [])? == "expired"
+        let collected = task_events(db, q, deadline + 1)?
+        assert std.json.encode(collected) == std.json.encode(due)
+        // Collected expirations remain final if the wall clock steps back.
+        assert std.json.encode(task_events(db, q, deadline - 1)?) == std.json.encode(due)
+        apply(db, "UPDATE jobs SET updated=? WHERE id=1", ["${deadline + 2}"])?
+        let newer = task_events(db, q, deadline + 3)?
+        assert newer.jobs[0].id == old.id && newer.jobs[0].updated == deadline + 2
+    }
+}

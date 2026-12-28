@@ -7,7 +7,7 @@ priv fn transitioned(plan: Plan, task: wire.Job) -> bool {
     task.id > plan.highest || task.updated > plan.through
 }
 
-// Compare the latest 80 task statuses supplied by the owner-only fleet view.
+// Compare recent outcomes in this project. Live jobs do not consume slots.
 // A retry can have the same task ID but a different start time.
 priv fn observe(mut plan: Plan, tasks: Vec<wire.Job>, own: Vec<u64>, head: str,
                 baseline: bool) -> Note {
@@ -24,7 +24,7 @@ priv fn observe(mut plan: Plan, tasks: Vec<wire.Job>, own: Vec<u64>, head: str,
     let marks: Vec<Mark> = []
     let phases: Vec<str> = ["running", "queued", "complete", "failed", "expired", "cancelled"]
     for task in tasks {
-        if task.project != plan.project || task.id == 0 || marks.len() >= 80 { continue }
+        if task.project != plan.project || task.id == 0 || marks.len() >= wire.OUTCOME_LIMIT { continue }
         let phase = task.state
         if !phases.contains(phase) { continue }
         highest = std.num.max(highest, task.id)
@@ -63,7 +63,8 @@ priv fn prepare(mut state: State, index: u64, note: Note) fails { Issue } {
 priv fn outgoing(plan: Plan, epoch: str) -> wire.Request fails { Issue } {
     let note = plan.pending
     if !plan.rule.enabled || !valid(plan.rule) || note.serial == 0 || !has_change(note) ||
-       note.failed > 80 || note.completed > 80 { fail .Storage }
+       note.failed > wire.OUTCOME_LIMIT || note.completed > wire.OUTCOME_LIMIT ||
+       note.failed + note.completed > wire.OUTCOME_LIMIT { fail .Storage }
     let serial = note.serial
     let q = wire.Request {
         op: "post", thread: plan.rule.thread, client: "bp-watch-$epoch-$serial",

@@ -45,8 +45,13 @@ allowed. A task notice counts completed, failed or expired jobs across the
 selected project. It never quotes prompts, replies, account names, paths
 or error text. Jobs started by these rules are excluded.
 
-The service samples the 80 most recently updated jobs across the profile.
-It can miss intermediate states and older events during heavy activity.
+Each pass reads up to 256 recent completions, failures and expirations
+per watched project. Queued jobs can fill the 80 visible Fleet rows without
+hiding those outcomes. Rules in the same project share the same sample.
+Cancelled tasks and archived threads are excluded. A task that finishes
+and retries between checks can lose its intermediate result. More than
+256 outcomes between checks can also leave older results out of the note.
+
 Each pass posts at most four notes. Each of at most 16 rules coalesces
 changes for 30 seconds after a post. A moved or replaced project is
 skipped until its owner reviews it.

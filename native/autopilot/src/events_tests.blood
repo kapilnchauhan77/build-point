@@ -85,3 +85,39 @@ test "manual context requires a bounded id and can only post plain text" {
     q.client = "../profile"
     assert (try owner_note(q)).is_err()
 }
+
+test "all watched threads can persist a full project outcome window and resume once" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-outcomes")?
+        defer tmp.close_quiet()
+        let plan = sample()
+        let jobs: Vec<wire.Job> = []
+        for i in 0..wire.OUTCOME_LIMIT {
+            jobs.push(wire.Job {
+                project: 42, id: i + 1, line: i + 1, started: 1_799_000_000_000 + i,
+                updated: 1_799_100_000_000 + i, state: if i < 104 { "complete" } else { "failed" },
+            })
+        }
+        let event = observe(mut plan, jobs, [], "", false)
+        assert event.completed == 104 && event.failed == 152
+        let state = load(tmp.path())?
+        for i in 0..MAX_RULES {
+            let other = plan.clone()
+            other.rule.thread = i + 1
+            state.plans.push(move other)
+            prepare(mut state, i, event)?
+        }
+        save(tmp.path(), state)?
+        let next = load(tmp.path())?
+        assert next.plans.len() == MAX_RULES
+        for i in 0..MAX_RULES {
+            let q = outgoing(next.plans[i], next.epoch)?
+            assert q.body == "Project update · 104 tasks finished. 152 tasks failed or expired."
+            assert q.agents.is_empty()
+            delivered(mut next, i, i + 1, 1_800_000_000_000)?
+            assert !has_change(observe(mut next.plans[i], jobs, [], "", false))
+        }
+        next.plans[0].pending = Note { serial: 1, completed: wire.OUTCOME_LIMIT, failed: 1 }
+        assert (try outgoing(next.plans[0], next.epoch)).is_err()
+    }
+}

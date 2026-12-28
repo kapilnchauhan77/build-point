@@ -69,6 +69,7 @@ priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str, schema
             result
         },
         "select_login" => select_login(db, q)?,
+        "task_events" => task_events(db, q, now)?,
         "post" => post(db, q, owner, now)?,
         "approve" => approve(db, q, now)?,
         "grant" => grant(db, q, now)?,
@@ -106,7 +107,7 @@ priv fn execute(q: wire.Request, home: str, guest: bool) -> wire.Response needs 
 
 priv fn transaction(db: u64, q: wire.Request, guest: bool, root: str, schema: Schema)
     -> wire.Response needs { Access } fails { Issue } {
-    let read = q.op == "list" || q.op == "read" || q.op == "fleet" || q.op == "archived"
+    let read = q.op == "list" || q.op == "read" || q.op == "fleet" || q.op == "archived" || q.op == "task_events"
     let start = if read { "BEGIN" } else { "BEGIN IMMEDIATE" }
     apply(db, start, [])?
     errdefer rollback(db)

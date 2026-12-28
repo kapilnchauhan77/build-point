@@ -23,6 +23,8 @@ Launch **Build Point Native** from the app menu or run `~/.local/bin/build-point
 
 Repeat the build and install commands to update. Installation uses the local build and verifies its checksums. The release name combines `native/VERSION` with a digest of those files. There is no background updater.
 
+**Event bots in preview 8.** Stop any running bot watcher and privately back up your profile before switching releases. The new watcher reads earlier checkpoints and can save up to 256 task outcomes per rule in `autopilot.json`. Earlier watchers reject checkpoints with more than 80. To roll back, run the previous release with a separate copy of your pre-upgrade profile. Keep your newer profile for subsequent work.
+
 **Upgrading from previews 1 through 5.** Let jobs finish and close the app and its background tools on the host. Make a private backup of your profile before switching versions. The first owner request [upgrades the database](engine/README.md) to preserve the selected login for each provider in each thread. Check **Accounts** before sending work. Previous versions refuse the upgraded database. For rollback, keep the upgraded profile intact and point `BUILD_POINT_HOME` at a separate copy of the pre-upgrade backup when starting the old version.
 
 - **Linux** installs under `~/.local/opt/build-point-native/releases/` and switches `current` atomically. Restart running windows to switch releases. Prior releases remain available there.

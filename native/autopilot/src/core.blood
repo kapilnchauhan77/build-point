@@ -13,7 +13,7 @@ priv fn executable() -> str needs { std.sys.Fs, std.sys.Process } fails { Issue 
 // The sibling core receives a single local owner request. Never read a
 // transcript or supply provider credentials to implement automation.
 priv fn call(core: str, q: wire.Request) -> wire.Response needs { std.sys.Process } fails { Issue } {
-    if q.op != "list" && q.op != "fleet" && q.op != "post" { fail .Invalid }
+    if q.op != "list" && q.op != "task_events" && q.op != "post" { fail .Invalid }
     if !q.agent.is_empty() || !q.account.is_empty() || !q.token.is_empty() || q.write ||
        !known(q.agents, ["review", "navigator"]) { fail .Invalid }
     let cmd = std.sys.command(core)

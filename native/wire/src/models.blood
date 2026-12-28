@@ -1,5 +1,8 @@
 namespace wire
 
+// Task outcome sampling is independent of the 80-row interactive Fleet view.
+pub const OUTCOME_LIMIT: u64 = 256
+
 @derive(std.Json)
 pub struct Request {
     pub op: str = ""

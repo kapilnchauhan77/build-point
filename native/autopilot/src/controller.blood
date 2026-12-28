@@ -1,13 +1,13 @@
 namespace autopilot
 
-priv fn task_feed(core: str, rules: State) -> Vec<wire.Job> needs { std.sys.Process } fails { Issue } {
-    for plan in rules.plans {
-        let rule = plan.rule
-        if rule.enabled && (rule.events.contains("failed") || rule.events.contains("completed")) {
-            return call(core, wire.Request { op: "fleet" })?.jobs
-        }
-    }
-    []
+priv fn watches_tasks(rule: Rule) -> bool {
+    rule.enabled && (rule.events.contains("failed") || rule.events.contains("completed"))
+}
+
+priv fn task_feed(core: str, project_id: u64) -> Vec<wire.Job> needs { std.sys.Process } fails { Issue } {
+    let reply = call(core, wire.Request { op: "task_events", project: project_id })?
+    if reply.project != project_id || reply.jobs.len() > wire.OUTCOME_LIMIT { fail .Core }
+    reply.jobs
 }
 
 priv fn configure(core: str, mut state: State, q: Request) needs { Access } fails { Issue } {
@@ -32,8 +32,8 @@ priv fn configure(core: str, mut state: State, q: Request) needs { Access } fail
     } else if state.plans.len() >= MAX_RULES { fail .Limit }
     let plan = Plan { rule: rule.clone(), project: target.id, device: dir.dev, inode: dir.inode }
     let head = if rule.events.contains("head") { git_head(target.path) } else { "" }
-    let jobs = if rule.events.contains("failed") || rule.events.contains("completed") {
-        call(core, wire.Request { op: "fleet" })?.jobs
+    let jobs = if watches_tasks(rule) {
+        task_feed(core, target.id)?
     } else {
         Vec.new<wire.Job>()
     }
@@ -56,7 +56,9 @@ priv fn pass(home: str, core: str, mut state: State) -> Response needs { Access 
     let report = summary(state)
     if !active(state) { return report }
     let catalog = call(core, wire.Request { op: "list" })?
-    let tasks = task_feed(core, state)?
+    // Fetch only for eligible rules. Threads in one project see the same
+    // snapshot even if a job changes state while this pass is posting.
+    let outcomes: Map<u64, Vec<wire.Job>> = Map.new()
     let cache: Map<u64, str> = Map.new()
     let changed = false
     for i in 0..state.plans.len() {
@@ -79,7 +81,14 @@ priv fn pass(home: str, core: str, mut state: State) -> Response needs { Access 
             }
             let before = std.json.encode(state.plans[i])
             let plan = state.plans[i].clone()
-            let event = observe(mut plan, tasks, state.own, head, false)
+            if watches_tasks(plan.rule) && !outcomes.contains(item.id) {
+                outcomes.insert(item.id, task_feed(core, item.id)?)
+            }
+            let event = if outcomes.lookup(item.id) is .Some(tasks) {
+                observe(mut plan, tasks, state.own, head, false)
+            } else {
+                observe(mut plan, [], state.own, head, false)
+            }
             if before != std.json.encode(plan) {
                 state.plans[i] = plan
                 changed = true

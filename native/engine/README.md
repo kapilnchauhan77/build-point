@@ -23,6 +23,10 @@ Optionally include the expected numeric `project` on archive or restore. A misma
 
 The ordinary `list` and `fleet` operations omit archived threads and Fleet omits their tasks. A stale client cannot read, post, invite, approve, retry or dispatch work in an archived thread. Restore first to reopen it. Revoked invitations remain revoked. Issue new invitations if needed.
 
+## Project task notifications
+
+The local owner can send `{"op":"task_events","project":1}` to sample up to 256 recent completions, failures and expirations in one project. A guest or a request carrying an invitation token cannot use this operation. The response supplies job IDs, line IDs, project IDs, status and timing for the [event bot](../autopilot/README.md). It omits task content, credentials, leases, errors and paths. Outcomes are ordered by most recent activity, then descending job ID. Expirations use the lease deadline when it is newer than the last heartbeat. Active tasks, cancellations and archived threads do not occupy a slot.
+
 ## Storage and compatibility
 
 Before upgrading, stop the app and its background services and back up the private profile. The first owner request upgrades the database to schema version 5 in a transaction. Version 4 added `archived_threads` for thread IDs and archive times. Version 5 adds `thread_logins` to remember the owner's login choices. Each provider starts with its most recently requested login on that thread, including a return to the default. These changes preserve thread, message, task, lease, session and receipt identities.
