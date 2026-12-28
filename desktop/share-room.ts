@@ -10,6 +10,17 @@ const linuxPort = isolated ? '16772' : '6772'
 const macPort = isolated ? '16773' : '6773'
 const peerPort = process.platform === 'darwin' ? linuxPort : macPort
 const localPort = process.platform === 'darwin' ? macPort : linuxPort
+// No grant, script, file or network dependency while the other computer signs in.
+const openingPage = 'data:text/html;charset=utf-8,' + encodeURIComponent(`
+  <!doctype html><html lang="en"><meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+  <title>Build Point · Shared room</title>
+  <style>
+    :root { color-scheme: light dark }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 15px system-ui }
+  </style>
+  <main role="status">Opening room…</main>
+`)
 
 type Connection = ReturnType<typeof createRoomConnection>
 const active = new Set<Connection>()
@@ -74,17 +85,17 @@ export async function joinSharedRoom(): Promise<void> {
   }
   try {
     const address = new URL(invitation)
-    if (remote) {
-      connection = createRoomConnection(host, address, isolated)
-      active.add(connection)
-      await connection.ready
-      if (!valid()) throw new Error('Disconnected')
-    }
     guest = session.fromPartition('build-point-room-' + randomUUID(), { cache: false })
+    if (remote) guest.setUserAgent(guest.getUserAgent() + ' BuildPointRoom/1')
     guest.setPermissionCheckHandler(() => false)
     guest.setPermissionRequestHandler((_sender, _permission, done) => done(false))
     guest.on('will-download', (event) => event.preventDefault())
     guest.webRequest.onBeforeRequest((details, done) => {
+      if (remote && !partitionConfigured) {
+        const opening = details.method === 'GET' && details.resourceType === 'mainFrame' &&
+          details.url === openingPage
+        return done({ cancel: !valid() || !opening })
+      }
       const url = URL.canParse(details.url) ? new URL(details.url) : null
       const allowed = valid() && url?.origin === address.origin &&
         (details.resourceType !== 'mainFrame' ||
@@ -92,10 +103,6 @@ export async function joinSharedRoom(): Promise<void> {
         (details.method === 'GET' || (details.method === 'POST' && url.pathname === '/api/room'))
       done({ cancel: !allowed })
     })
-    if (connection) {
-      configureRoomPartition(guest, address, connection.visit)
-      partitionConfigured = true
-    }
     await guest.setProxy({ mode: 'direct' })
     if (!valid()) throw new Error('Disconnected')
     room = new BrowserWindow({
@@ -111,6 +118,14 @@ export async function joinSharedRoom(): Promise<void> {
     room.webContents.on('will-navigate', (event) => event.preventDefault())
     room.webContents.on('will-redirect', (event) => event.preventDefault())
     room.once('closed', release)
+    if (remote) {
+      connection = createRoomConnection(host, address, isolated)
+      active.add(connection)
+      await Promise.all([connection.ready, room.loadURL(openingPage)])
+      if (!valid()) throw new Error('Disconnected')
+      configureRoomPartition(guest, address, connection.visit)
+      partitionConfigured = true
+    }
     await room.loadURL(invitation)
   } catch {
     if (released) return

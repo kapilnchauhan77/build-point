@@ -48,7 +48,11 @@ if (git("rev-parse", "FETCH_HEAD") !== revision) throw new Error("Unexpected sou
 git("checkout", "--quiet", "--detach", revision);
 
 const read = (file) => readFileSync(join(dest, file), "utf8");
-const write = (file, text) => writeFileSync(join(dest, file), text);
+const write = (file, text) => {
+  const path = join(dest, file);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+};
 function edit(file, replacements) {
   let text = read(file);
   for (const [before, after] of replacements) {

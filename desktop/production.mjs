@@ -1,6 +1,7 @@
 // Additions to the pinned development overlay. Every patch must match exactly once.
 import { readFileSync } from "node:fs";
 import { prepareCliBrand } from "./cli-brand.mjs";
+import { prepareThreadSharing } from "./threads/overlay.mjs";
 
 const main = "src/main/";
 const updateHint = "Quit Build Point on both computers and run build-point-update on Linux.";
@@ -298,7 +299,7 @@ import { joinSharedRoom } from './share-room'`],
       submenu: [
         {
           id: 'build-point-share-room',
-          label: 'Share Active Room…',
+          label: 'Share Active Thread or Group…',
           click: () => { focusedFullWindow()?.window.webContents.send('ui:shareBuildPointRoom') }
         },
         {
@@ -313,8 +314,8 @@ import { joinSharedRoom } from './share-room'`],
           click: () => {
             if (!isBackgroundLaunch()) {
               void dialog.showMessageBox({
-                message: 'Share a bot group or thread',
-                detail: 'Open a group or thread in Bots and click Share beside its title. Enter a guest name and keep the suggested address. Choose Contributor to let a trusted guest direct your agents, or Viewer for read-only access. Copy the link before closing. On a paired computer, use Rooms → Join Shared Room from Clipboard.'
+                message: 'Share a thread or group',
+                detail: 'Click Share on a thread in Projects or Bots. Enter a guest name and keep the suggested address. Viewers can read the conversation. Contributors can ask the agent to act on your computer. Only give that access to people you trust. Terminal transcripts are view-only. Copy the link before closing. On a paired computer, use Rooms → Join Shared Room from Clipboard.'
               })
             }
           }
@@ -335,7 +336,7 @@ import { joinSharedRoom } from './share-room'`],
       }
       const hint = document.createElement('div')
       hint.setAttribute('role', 'status')
-      hint.textContent = 'Open a bot group or thread in Bots and click Share beside its title.'
+      hint.textContent = 'Click Share beside a thread in Projects or Bots.'
       hint.style.cssText = 'position:fixed;top:56px;left:50%;transform:translateX(-50%);z-index:9999;padding:10px 15px;border:1px solid var(--border);border-radius:var(--radius);background:var(--popover);color:var(--popover-foreground)'
       document.body.append(hint)
       setTimeout(() => hint.remove(), 4500)
@@ -345,4 +346,5 @@ import { joinSharedRoom } from './share-room'`],
     ['<Button type="button" variant="chat-ghost" size="icon-xs" aria-label={label}>',
       '<Button type="button" data-build-point-share="" variant="chat-ghost" size="icon-xs" aria-label={label}>'],
   ]);
+  prepareThreadSharing({ edit, write });
 }

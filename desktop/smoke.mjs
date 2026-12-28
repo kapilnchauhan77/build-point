@@ -271,6 +271,7 @@ async function verifyRooms(platform, isolated) {
   const children = [], rooms = [], partitions = [], logs = [];
   const lifecycle = new EventEmitter();
   let clipboard = link(remotePort);
+  let background = true;
   const spawn = (file, args, options) => {
     assert.equal(file, "/usr/bin/ssh");
     assert(args.includes("StrictHostKeyChecking=yes") && args.includes("ClearAllForwardings=yes"));
@@ -299,6 +300,8 @@ async function verifyRooms(platform, isolated) {
       partitions.push(id);
       return Object.assign(new EventEmitter(), {
         async setProxy(proxy) { assert.equal(proxy.mode, "direct"); },
+        getUserAgent() { return "Desktop/1"; },
+        setUserAgent(value) { this.userAgent = value; },
         setPermissionCheckHandler(check) { assert.equal(check(), false); },
         setPermissionRequestHandler(send) { send(null, "camera", (value) => assert.equal(value, false)); },
         webRequest: { onBeforeRequest(handle) { this.handle = handle; } },
@@ -311,7 +314,7 @@ async function verifyRooms(platform, isolated) {
   class BrowserWindow extends EventEmitter {
     constructor({ show, webPreferences: prefs }) {
       super();
-      assert.equal(show, false);
+      assert.equal(show, !background);
       assert(prefs.sandbox && prefs.contextIsolation && prefs.webSecurity);
       assert(!prefs.preload && !prefs.nodeIntegration && !prefs.webviewTag && !prefs.devTools);
       this.session = prefs.session;
@@ -320,7 +323,11 @@ async function verifyRooms(platform, isolated) {
       });
       rooms.push(this);
     }
-    async loadURL(url) { this.url = url; }
+    async loadURL(url) {
+      const request = { url, method: "GET", resourceType: "mainFrame" };
+      this.session.webRequest.handle(request, ({ cancel }) => assert(!cancel));
+      this.url = url;
+    }
     isDestroyed() { return Boolean(this.destroyed); }
     destroy() { this.destroyed = true; this.emit("closed"); }
   }
@@ -337,7 +344,7 @@ async function verifyRooms(platform, isolated) {
       guest.visit = visit;
     } },
     "node:crypto": require("node:crypto"),
-    "../window/activation/foreground-activation-policy": { isBackgroundLaunch: () => true },
+    "../window/activation/foreground-activation-policy": { isBackgroundLaunch: () => background },
   }, { warn: (...args) => logs.push(args) });
 
   await joinSharedRoom(); // Missing SSH alias.
@@ -361,12 +368,28 @@ async function verifyRooms(platform, isolated) {
   await joinSharedRoom();
   assert.equal(children.length, 0);
   assert.equal(rooms[0].url, clipboard);
+  assert.equal(rooms[0].session.userAgent, undefined);
 
   clipboard = link(remotePort);
+  background = false;
   const joins = Promise.all([joinSharedRoom(), joinSharedRoom()]);
   await new Promise(setImmediate);
   assert.equal(children.length, 2);
-  assert.equal(rooms.length, 1, "No navigation before the paired client is ready");
+  assert.equal(rooms.length, 3, "Show a window immediately, even during a slow sign-in");
+  const opening = rooms[1].url;
+  for (const room of rooms.slice(1)) {
+    assert(room.url.startsWith("data:text/html"));
+    assert(decodeURIComponent(room.url).includes("Opening room…"));
+    assert(!room.url.includes("A".repeat(43)) && !room.url.includes("trusted-peer"));
+    assert.equal(room.session.userAgent, "Desktop/1 BuildPointRoom/1");
+    assert.equal(room.session.visit, undefined);
+    for (const [url, method, resourceType] of [
+      [clipboard, "GET", "mainFrame"], [new URL(clipboard).origin + "/api/room", "POST", "xhr"],
+      [room.url + "extra", "GET", "mainFrame"],
+    ]) {
+      room.session.webRequest.handle({ url, method, resourceType }, ({ cancel }) => assert(cancel));
+    }
+  }
   const [first, second] = children;
   for (const child of children) {
     assert.deepEqual(child.frames, [], "Never send an invitation before the helper is ready");
@@ -377,6 +400,7 @@ async function verifyRooms(platform, isolated) {
     ]);
   }
   await joins;
+  background = true;
   assert.equal(rooms.length, 3);
   assert.equal(partitions.length, 3);
   assert.equal(rooms[1].url, clipboard);
@@ -388,6 +412,7 @@ async function verifyRooms(platform, isolated) {
   };
   const origin = new URL(clipboard).origin;
   assert(allowed(clipboard, "GET", "mainFrame"));
+  assert(!allowed(opening, "GET", "mainFrame"));
   assert(allowed(origin + "/api/room", "POST", "xhr"));
   assert(!allowed(origin + "/api/unrelated", "POST", "xhr"));
   assert(!allowed(origin + "/other", "GET", "mainFrame"));
@@ -425,30 +450,48 @@ async function verifyRooms(platform, isolated) {
   await new Promise(setImmediate);
   children[2].emit("error", new Error("simulated login failure"));
   await failure;
-  assert.equal(rooms.length, 3);
+  assert.equal(rooms.length, 4);
+  assert(rooms[3].isDestroyed() && rooms[3].session.cleared && rooms[3].session.disconnected);
+  assert.equal(rooms[3].session.protocol.released, undefined);
   assert.deepEqual(children[2].frames, []);
   const recovery = joinSharedRoom();
   await new Promise(setImmediate);
   children[3].stdout.emit("data", '{"ready":1}\n');
   await recovery;
   first.emit("exit");
-  assert(!rooms[3].isDestroyed(), "A late exit cannot close the replacement");
-  const reader = rooms[3].session.visit('{"kind":"read"}', new AbortController().signal);
+  assert(!rooms[4].isDestroyed(), "A late exit cannot close the replacement");
+  const reader = rooms[4].session.visit('{"kind":"read"}', new AbortController().signal);
   await new Promise(setImmediate);
   children[3].emit("exit");
   assert.equal((await reader).status, 503);
-  assert(!rooms[3].isDestroyed(), "Keep the room open for reconnect");
-  rooms[3].destroy();
+  assert(!rooms[4].isDestroyed(), "Keep the room open for reconnect");
+  rooms[4].destroy();
+  const notices = logs.length;
+  const canceled = joinSharedRoom();
+  await new Promise(setImmediate);
+  assert.equal(rooms[5].url, opening);
+  rooms[5].destroy();
+  assert(children[4].killed && rooms[5].session.disconnected && rooms[5].session.cleared);
+  children[4].stdout.emit("data", '{"ready":1}\n');
+  await canceled;
+  assert.deepEqual(children[4].frames, []);
+  assert.equal(rooms[5].url, opening);
+  assert.equal(logs.length, notices, "Closing the opening window is not a login failure");
   assert(!rooms[0].isDestroyed());
   rooms[0].destroy();
   lifecycle.emit("before-quit");
   clipboard = link(localPort);
   await joinSharedRoom();
-  assert.equal(rooms.length, 5, "Join must still work after a canceled quit");
-  rooms[4].destroy();
+  assert.equal(rooms.length, 7, "Join must still work after a canceled quit");
+  rooms[6].destroy();
+  clipboard = link(remotePort);
+  const quitting = joinSharedRoom();
+  await new Promise(setImmediate);
   lifecycle.emit("will-quit");
+  await quitting;
+  assert(children[5].killed && rooms[7].isDestroyed());
   await joinSharedRoom();
-  assert.equal(rooms.length, 5);
+  assert.equal(rooms.length, 8);
   assert(!JSON.stringify(logs).includes("A".repeat(43)));
 }
 
@@ -458,6 +501,12 @@ if (app.buildPointProduction) {
   await verifyRoomService(isolatedModule);
   const { verifyRoomPartition } = await import("./verify-room-partition.mjs");
   await verifyRoomPartition(isolatedModule);
+  const { verifyNativeThread } = await import("./threads/verify-native-thread.mjs");
+  await verifyNativeThread(isolatedModule, stage);
+  const { verifyTerminalThread } = await import("./threads/verify-terminal-thread.mjs");
+  await verifyTerminalThread(isolatedModule, stage);
+  const { verifyThreadRooms } = await import("./threads/verify-thread-rooms.mjs");
+  await verifyThreadRooms(stage);
   verifyLockTemp();
   verifyProfile("linux", "/xdg", "/xdg");
   verifyProfile("linux", "relative", "/disposable/.config");

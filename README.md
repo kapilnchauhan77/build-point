@@ -11,9 +11,11 @@ The port targets the [message decoder](https://github.com/kapilnchauhan77/orca/b
 
 [Install on Linux and Mac](docs/install.md) · [Develop the desktop](docs/desktop.md) · [Two-machine checks](docs/verification.md) · [Measurements](docs/results/README.md) · [Contribute a case](CONTRIBUTING.md)
 
-## Share one room
+## Share a project thread
 
-Open **Bots** on the host, create a group with two agents and click **Share**. Make a separate link for each guest. Choose **Contributor** only for people you trust to direct the host’s agents. On the paired computer, copy the private link and choose **Rooms → Join Shared Room from Clipboard**. The [installation guide](docs/install.md) covers the Linux launcher, SSH setup, local Mac signing, upgrades, verification and rollback.
+Open a chat in **Projects** and click the Share icon beside its title. Choose **Viewer** to share recent messages and new replies. A **Contributor** can send messages to the same agent in the original thread. Invite only people you trust with the host’s tools and files. Supported local terminal transcripts are view-only. Group chats in **Bots** still let a guest address several agents.
+
+Create one private link per guest. On the same computer or a paired desktop, copy the link and choose **Rooms → Join Shared Room from Clipboard**. To end access, open **Share** on the original thread and revoke the link. See the [installation guide](docs/install.md) for a short test and instructions for SSH, updates and rollback.
 
 ## Try the decoder
 

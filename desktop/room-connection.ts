@@ -25,6 +25,7 @@ export function createRoomConnection(host: string, address: URL, isolated: boole
     ], { stdio: 'pipe', env: { ...process.env, LC_ALL: 'C', SSH_ASKPASS_REQUIRE: 'never' } })
     const pending = new Map<number, Pending>()
     let sequence = 0
+    let waiting = 0
     let finished = false
     let authorized = false
     let input = ''
@@ -55,6 +56,7 @@ export function createRoomConnection(host: string, address: URL, isolated: boole
         if (frame?.ready !== 1) return close()
         clearTimeout(timer)
         write(grant)
+        if (finished) return
         authorized = true
         accept()
         return
@@ -93,7 +95,23 @@ export function createRoomConnection(host: string, address: URL, isolated: boole
       }
     })
     async function request(body: string, signal: AbortSignal): Promise<Response> {
-      await ready
+      // A reconnect can be much slower than a visit. A cancelled poll or post must
+      // stop waiting immediately and must never be written when SSH finally opens.
+      if (!authorized) {
+        if (waiting >= 4 || signal.aborted) return unavailable()
+        waiting++
+        let cancel!: () => void
+        const aborted = new Promise<void>((resolve) => {
+          cancel = resolve
+          signal.addEventListener('abort', cancel, { once: true })
+        })
+        try {
+          await Promise.race([ready, aborted])
+        } finally {
+          signal.removeEventListener('abort', cancel)
+          waiting--
+        }
+      }
       if (finished || signal.aborted || pending.size >= 4) return unavailable()
       const visit = JSON.parse(body)
       const id = ++sequence

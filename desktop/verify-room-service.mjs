@@ -27,6 +27,7 @@ async function verify(platform, isolatedModule) {
   const token = "x".repeat(43);
   const address = new URL(origin + "/web-index.html?room=" + room + "#" + token);
   let stop, link, peer;
+  let holdGreeting = false;
   try {
     const { startRoomHost } = isolatedModule("runtime/rpc/server/build-point-room-host.ts", platform,
       { ORCA_BACKGROUND_LAUNCH: "1", BUILD_POINT_ISOLATED_ROOMS: "1" }, {
@@ -41,6 +42,7 @@ async function verify(platform, isolatedModule) {
             assert.equal(args.at(-2), "paired");
             assert(args.at(-1).endsWith('room_guest.py" --isolated'));
             peer = spawn("python3", ["-I", "-B", "-u", "-c", boot, home, platform, client, "--isolated"]);
+            if (holdGreeting) peer.stdout.pause();
             return peer;
           },
         },
@@ -83,9 +85,22 @@ async function verify(platform, isolatedModule) {
     original.kill();
     await exit;
     assert.equal((await visit()).status, 503);
+    assert.equal(peer, original, "Respect the reconnect cooldown");
     await delay(1550);
-    assert.equal((await visit()).status, 200);
+    holdGreeting = true;
+    const controller = new AbortController();
+    const message = { kind: "post", messageId: room, text: "canceled", targets: [] };
+    let canceled;
+    const pending = link.visit(JSON.stringify(message), controller.signal)
+      .then(response => { canceled = response.status; });
     assert.notEqual(peer, original);
+    controller.abort();
+    await new Promise(setImmediate);
+    assert.equal(canceled, 503, "An aborted post must not wait for a slow SSH greeting");
+    await pending;
+    const resumed = visit();
+    peer.stdout.resume();
+    assert.equal((await resumed).status, 200);
     assert.equal(calls, 4, "Never replay a post across a restart");
     link.close();
     assert.equal((await visit()).status, 503);

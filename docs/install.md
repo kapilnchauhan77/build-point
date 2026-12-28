@@ -1,15 +1,21 @@
 # Install Build Point
 
-Build Point 0.3 runs alongside Orca and Kapil Code. Look for a **purple B with a gold dot**. The Linux launcher is `build-point`. On macOS, open **Build Point** in your home Applications folder.
+Build Point 0.4 runs alongside Orca and Kapil Code. Look for a **purple B with a gold dot**. The Linux launcher is `build-point`. On macOS, open **Build Point** in your home Applications folder.
 
 The installer builds on x86-64 Linux. It can also install the same desktop payload on an Apple Silicon Mac over SSH. This is a local build for machines you control. The Mac signs its own copy with an ad hoc signature. A local signature does not provide Apple Developer ID verification or notarization. No system security settings need to change.
 
 ## Try a shared session
 
-1. Open Build Point on the computer hosting the project. For a first test, host on the Mac and use a disposable project. In **Bots**, create two local bots with an available provider and put them in a group chat.
-2. Click **Share** beside the group or thread title, or use **Rooms → Share Active Room**. Enter a unique guest name and keep the suggested address. Choose **Viewer** for read-only access or **Contributor** to send work to the host’s agents. Click **Create link** and copy it before you close the dialog. The link is only shown once. Create a separate link per person.
-3. Send the complete link privately to that person. On the other computer, copy it, then choose **Rooms → Join Shared Room from Clipboard**. The shortcut is **Ctrl+Alt+Shift+J** on Linux or **⌘⇧⌥J** on the Mac. For a same-computer test, use the same menu or open the link in a browser on the host.
-4. With a contributor link, send a note, address both agents and check that the conversation agrees on both screens. Quit and reopen the host, then send another request. Check whether the previous context is available. End the test in **Share** by revoking the link.
+1. Open a disposable project in **Build Point**. Start a local agent chat, send a short prompt and wait for the reply. Open a second thread in that project and give it a different message.
+2. In the first thread, click the **Share** icon beside the title. You can also hover over a thread row or use **Rooms → Share Active Thread or Group**. Choose **Viewer** for read-only access or **Contributor** to let a trusted guest message the agent. Enter a distinct guest name, choose a duration and click **Create link**. Copy the link before closing. Build Point shows the secret once.
+3. On this computer, use **Rooms → Join Shared Room from Clipboard** or paste the link into a private browser window. On a paired computer, transfer the complete link privately, copy it and use the same menu command. The shortcut is **Ctrl+Alt+Shift+J** on Linux or **⌘⇧⌥J** on the Mac.
+4. Check that the guest sees the first conversation and that the second stays private. With a contributor link, send a message and check for the reply in both windows. Keep the host running while sharing. Quit and reopen it to try reconnecting. To end access, open **Share** on the original thread and revoke the link.
+
+The same control works on local direct bot chats. In **Bots**, a group or its individual discussion can also share several agents. Group guests can send a note or select agents to answer. A project chat goes directly to its original agent. Share a group when several agents should reply to one message.
+
+**What guests can see.** Project links show recent human and assistant text and new replies. Long conversations have a history limit. System events, tool frames, attachments, and other threads are excluded. A message or response can still contain copied file contents or secrets. Review the conversation before sharing. Clearing the chat or changing the agent can invalidate the link.
+
+Terminal conversations need a verified transcript on the computer running the agent. They are view-only. The link never sends input to a terminal pane. If an agent has no supported transcript, the dialog explains what is missing. Open remote chats on their host to share them. External connector conversations cannot be shared this way.
 
 **Treat an invitation as a credential.** A contributor can ask the host’s agents to use the host’s tools, files and accounts. A separate profile does not restrict an agent’s filesystem permissions. Use trusted participants. Revoking a link cannot retract copies a participant already made. Do not put links or room data in issues, logs or screenshots.
 
