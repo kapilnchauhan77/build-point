@@ -1,5 +1,20 @@
 namespace studio
 
+test "the composer keeps the audience visible and flags an unavailable recipient before delivery" {
+    let s = State { project: 1, thread: 7, targets: ["review"] }
+    assert audience_label(s) == "Local agents" && account_issue(s).is_empty()
+    s.snapshot.grants = [wire.Grant { id: 11 }]
+    assert audience_label(s) == "Everyone in this thread"
+    s.targets = ["claude", "codex"]
+    s.codex = "retired"
+    assert account_issue(s) == "Codex login missing" && audience_label(s) == "Everyone in this thread"
+    s.accounts = ["codex/retired"]
+    assert account_issue(s).is_empty()
+    s.provider_check = true
+    s.providers = ["codex"]
+    assert account_issue(s) == "Claude CLI missing"
+}
+
 test "saved login choices are ready before posting, approvals or pairing and stay on the open draft" {
     let s = State { instance: "test", reload: false }
     switch_to(mut s, 4, 10)

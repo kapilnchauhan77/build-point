@@ -133,6 +133,8 @@ priv fn review_block(s: State) -> str {
     if r.buffer.doc.len() > wire.PROMPT_LIMIT { return "Message exceeds the 64 KiB limit." }
     if r.buffer.doc.text().trim().is_empty() { return "The message is empty." }
     for target in s.targets { if !can_run(s, target) { return "That agent is unavailable." } }
+    let problem = account_issue(s)
+    if !problem.is_empty() { return "$problem. Check Accounts." }
     if s.page == .Detail {
         if guest(s) || !s.live || r.kind != "guest" || s.project == 0 { return "Approval is unavailable." }
         if r.hidden_format { return "Hidden formatting prevents approval." }

@@ -47,9 +47,29 @@ priv fn message_hint(s: State) -> str {
     "Write a note, type @ for files or select agents below…"
 }
 
+priv fn account_issue(s: State) -> str {
+    if guest(s) { return "" }
+    for name in s.targets {
+        if name != "codex" && name != "claude" { continue }
+        if s.loading_logins { return "Loading logins…" }
+        if !available_login(s, name) { return "${agent_label(name)} login missing" }
+        if missing_cli(s, name) { return "${agent_label(name)} CLI missing" }
+    }
+    ""
+}
+
+priv fn audience_label(s: State) -> str {
+    let shared = guest(s) || !s.snapshot.grants.is_empty()
+    if shared { return "Everyone in this thread" }
+    if s.targets.is_empty() { return "Note only" }
+    if s.targets.contains("codex") || s.targets.contains("claude") { return "Selected agents" }
+    "Local agents"
+}
+
 priv fn send_button(s: State, mut v: ui.View<Msg>) {
     let sending = s.pending.op == "post" || s.busy == "post"
-    let disabled = draft_finding(s) || context_open(s) || s.draft.trim().is_empty() || sending || s.draft.len() > wire.PROMPT_LIMIT
+    let disabled = draft_finding(s) || context_open(s) || s.draft.trim().is_empty() || sending ||
+        s.draft.len() > wire.PROMPT_LIMIT || !account_issue(s).is_empty()
     let name = if sending { "Sending…" } else if s.targets.is_empty() { "Post note" }
         else { "Send to ${recipient_names(s)}" }
     let style = if disabled { fill(mut v, EDGE, 10.0) } else { button_style(mut v, .Primary, false, 10.0) }
@@ -68,16 +88,26 @@ priv fn login_choice(s: State, mut v: ui.View<Msg>, agent: str, width: f32) {
 
 priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
     let paid = !guest(s) && (s.targets.contains("claude") || s.targets.contains("codex"))
-    let aliases = std.num.min(137.0, std.num.max(55.0, (width - 390.0) * 0.5))
+    let aliases = std.num.min(137.0, std.num.max(55.0, (width - 486.0) * 0.5))
+    let shared = guest(s) || !s.snapshot.grants.is_empty()
+    let writable = approval_mode(s) == .Some(true)
     v.row("route", ui.Box { gap: 5.0, h: .Fixed(27.0), align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
         if paid {
-            login_choice(s, mut v, "claude", aliases)
-            login_choice(s, mut v, "codex", aliases)
+            let problem = account_issue(s)
+            if !problem.is_empty() {
+                command_button(mut v, "resolve", "circle-alert", "$problem · Accounts", .Show(.Accounts), .Plain, .Hug, 27.0)
+            } else {
+                login_choice(s, mut v, "claude", aliases)
+                login_choice(s, mut v, "codex", aliases)
+            }
+            if shared { label(mut v, "shared", audience_label(s), 12.0, MUTED) }
+            if writable {
+                icon(mut v, "write", "triangle-alert", 13.0, WARNING)
+                label(mut v, "scope", "Codex can edit", 12.0, WARNING, ui.FACE_MEDIUM)
+            }
         } else {
-            icon(mut v, "scope", if s.targets.is_empty() { "message-square" } else { "bot" }, 13.0, SUBTLE)
-            let where = if !s.targets.is_empty() { "Local agents" }
-                else if guest(s) || !s.snapshot.grants.is_empty() { "Everyone in this thread" } else { "Note only" }
-            label(mut v, "delivery", where, 12.0, SUBTLE)
+            icon(mut v, "scope", if shared { "users" } else if s.targets.is_empty() { "message-square" } else { "bot" }, 13.0, SUBTLE)
+            label(mut v, "delivery", audience_label(s), 12.0, SUBTLE)
         }
         gap(mut v, "gap")
         if !s.expanded_draft && !paid && width >= 652.0 {
@@ -87,7 +117,11 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
                 v.spacer("space", .Fixed(6.0), .Fixed(1.0))
             }
         }
-        if context_open(s) {
+        if paid && (shared || writable) && width < 923.0 {
+            let hint = if context_open(s) { "Esc to close" } else if draft_finding(s) { "Esc to edit" }
+                else if s.expanded_draft { shortcut("Enter") } else { "Enter" }
+            if width >= 700.0 || !shared || !writable { label(mut v, "key", hint, 12.0, SUBTLE) }
+        } else if context_open(s) {
             let hint = if s.context.kind == .Tools { "← → to select    Enter to open    Esc to close" }
                 else { "Enter to insert    Esc to keep typing" }
             label(mut v, "hint", hint, 12.0, SUBTLE)

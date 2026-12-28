@@ -30,12 +30,15 @@ Use a disposable project to try this preview. Keep backups of important work. Th
 
 Open a thread, focus the prompt and paste a multi-line request. **Expand** gives you more editing room. In the small editor, Enter sends and Shift+Enter adds a line. In the expanded editor, Enter adds a line and Ctrl+Enter sends. Use Command in place of Ctrl on macOS. Check the recipients in **Preview** before sending.
 
+Type **@** at a word boundary in a local project to find a file. Select a match with the arrow keys and press Tab to insert its relative path. Press Escape to keep the text as written. The menu leaves file contents and agent selections alone. Open **Preview** to search, wrap or copy the full draft.
+
 Select text in a reply or open a code block in the reader. **Add to draft** carries the selection back to your prompt with its source. For a local project, open **Files & changes** to read a file, inspect a staged or unstaged diff, or search across files. Open a search result to select the match in the source. Use Escape to go back.
 
 | Shortcut on Linux | Action |
 | --- | --- |
 | Ctrl+L, Ctrl+E, Ctrl+P | Focus the prompt, toggle the expanded editor, preview the message |
 | Ctrl+F | Find in the current thread, expanded draft or code reader |
+| Ctrl+/ | Open the context menu in a local prompt |
 | Ctrl+Shift+K | Search messages across all local threads |
 | Ctrl+J, Ctrl+Shift+F | Browse files or search the project |
 | Ctrl+G | Go to a line, column or range in the reader, or advance an open search |
