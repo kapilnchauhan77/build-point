@@ -1,5 +1,7 @@
 # Text and code fonts
 
+Point Text also draws arrows, mathematical operators and box drawing characters from Noto Sans Mono when the main faces omit them. This keeps symbols like → visible in a draft next to emoji and regular prose.
+
 Linux packages include Point Text and Point Mono. These are derived from the [Google Fonts source tree](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl) at commit `d50d12f162efc7bde4ce60f64b03949c56c9f317`.
 
 Point Text combines Noto Sans and monochrome Noto Emoji. Point Mono combines Noto Sans Mono, the Devanagari face and monochrome Noto Emoji. Both use regular weight. The code face aligns wide emoji advances with two code cells. Their license and notices travel with the Linux installation in [Point-Fonts-LICENSE](Point-Fonts-LICENSE). The app also uses the system Noto CJK fonts where installed. macOS uses the platform text and font fallback services.

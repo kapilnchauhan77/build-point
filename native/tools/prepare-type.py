@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 
+from fontTools import subset
 from fontTools.merge import Merger
 from fontTools.ttLib import TTFont
 from fontTools.ttLib.scaleUpem import scale_upem
@@ -51,16 +52,30 @@ def prepare(google_fonts, work):
                 del font[table]
         font.save(work / f"{key}.ttf")
 
+    # Keep common programming arrows, math operators and box drawing
+    # characters on the same text face as emoji and Latin prose.
+    symbols = TTFont(work / "notosansmono.ttf", recalcTimestamp=False)
+    existing = set(TTFont(work / "notosans.ttf").getBestCmap())
+    existing.update(TTFont(work / "notoemoji.ttf").getBestCmap())
+    wanted = [cp for cp in symbols.getBestCmap()
+              if 0x2190 <= cp <= 0x25ff and cp not in existing]
+    keep = subset.Subsetter(options=subset.Options(glyph_names=True))
+    keep.populate(unicodes=wanted)
+    keep.subset(symbols)
+    symbols.save(work / "symbols.ttf")
     # All source faces are distributed under OFL 1.1.
     credits = "\n".join(holders)
     terms = "\n".join(line.rstrip() for line in license_text.splitlines()[1:])
     (assets / "Point-Fonts-LICENSE").write_text(credits + "\n" + terms + "\n")
     for variant, paths in [
-        ("Text", ("notosans", "notoemoji")),
+        ("Text", ("notosans", "notoemoji", "symbols")),
         ("Mono", ("notosansmono", "notosansdevanagari", "notoemoji")),
     ]:
         merged = Merger().merge([str(work / f"{p}.ttf") for p in paths])
         merged.recalcTimestamp = False
+        stamp = max(TTFont(work / f"{p}.ttf")["head"].modified for p in paths)
+        merged["head"].created = stamp
+        merged["head"].modified = stamp
         # Emoji sequences share ZWJ with the text face. Connect the merged
         # ligatures to that glyph and shape them in mixed-script lines too.
         gsub = merged["GSUB"].table
@@ -97,7 +112,7 @@ def prepare(google_fonts, work):
         out = assets / f"point-{variant.lower()}.ttf"
         merged.save(out)
         cmap = TTFont(out).getBestCmap()
-        assert all(ord(c) in cmap for c in "ABCéλह🚦💻")
+        assert all(ord(c) in cmap for c in "ABCéλह🚦💻→←🚢")
 
 
 if __name__ == "__main__":
