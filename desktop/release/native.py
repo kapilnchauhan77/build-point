@@ -124,8 +124,9 @@ def runtime(stage, target, electron, companion):
         print("Extracting and authenticating Mac native helpers", flush=True)
         run("/usr/bin/ditto", "-x", "-k", companion, stage, timeout=1800)
         stock = stage / "Orca.app"
+        # A leading '=' tells codesign this is an inline requirement, not a filename.
         run("/usr/bin/codesign", "--verify", "--strict", "-R",
-            'anchor apple generic and identifier "com.stablyai.orca" and '
+            '=anchor apple generic and identifier "com.stablyai.orca" and '
             'certificate leaf[subject.OU] = "6CX3WHS9HZ"', stock, timeout=1200)
         print("Extracting Electron on the Mac", flush=True)
         run("/usr/bin/ditto", "-x", "-k", electron, stage, timeout=900)
@@ -223,6 +224,27 @@ def install_resources(stock, payload, target, meta):
         copy_item(launcher, launcher.with_name("build-point-cli"))
 
 
+def sign_mac_frameworks(frameworks):
+    # The standalone ARM64 Electron zip can contain partially signed frameworks.
+    # Seal their nested code in order before signing each framework and the app.
+    expected = ["Electron Framework", "Mantle", "ReactiveObjC", "Squirrel"]
+    bundles = [frameworks / (name + ".framework") for name in expected]
+    require(set(frameworks.glob("*.framework")) == set(bundles),
+            "Review the framework list for this Electron release")
+    electron = bundles[0] / "Versions/A"
+    leaves = [
+        electron / "Libraries/libffmpeg.dylib",
+        electron / "Libraries/libvk_swiftshader.dylib",
+        electron / "Helpers/app_shim_loader",
+        electron / "Helpers/chrome_crashpad_handler",
+        frameworks / "Squirrel.framework/Versions/A/Resources/ShipIt",
+    ]
+    for item in [*leaves, *bundles]:
+        require(not item.is_symlink() and item.resolve(strict=True) == item.absolute(),
+                "Unexpected link inside Electron frameworks")
+        run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", item, timeout=720)
+
+
 def sign_mac(target, payload, version, peer):
     def stamp(bundle, title, identifier):
         path = bundle / "Contents/Info.plist"
@@ -257,6 +279,7 @@ def sign_mac(target, payload, version, peer):
         dest = helper.with_name(title + ".app")
         helper.rename(dest)
         stamp(dest, title, APP_ID + ".helper" + suffix)
+    sign_mac_frameworks(target / "Contents/Frameworks")
     stamp(target, PRODUCT, APP_ID)
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", target, timeout=720)
 

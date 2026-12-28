@@ -31,6 +31,9 @@ chmod u+x "$stage/package/pnpm-native" "$stage/package/bin/pnpm.mjs"
 ln -s "$stage/package/bin/pnpm.mjs" "$stage/pnpm"
 export PATH="$stage:$PWD/node_modules/.bin:$PATH"
 test "$(timeout 95 pnpm --version)" = "$version"
+if [[ -n ${BUILD_POINT_REGISTRY_CACHE:-} ]]; then
+  export XDG_CACHE_HOME="$BUILD_POINT_REGISTRY_CACHE"
+fi
 install=(install --frozen-lockfile --ignore-scripts --prefer-offline --child-concurrency=2 --network-concurrency=6 --reporter=append-only)
 timeout 1500 pnpm "${install[@]}"
 (cd node_modules/bun && timeout 60 node install.js)

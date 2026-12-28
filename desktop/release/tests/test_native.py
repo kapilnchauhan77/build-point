@@ -111,6 +111,48 @@ class NativeTests(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     native.probe_cli(self.root, "2.3.4")
 
+    @patch.object(native, "MAC", True)
+    @patch.object(native, "run")
+    def test_mac_donor_uses_inline_identity_and_stops_at_invalid_signature(self, run):
+        def verify(*args, **kwargs):
+            if args[0] != "/usr/bin/codesign":
+                return
+            self.assertIn("--verify", args)
+            self.assertIn("--strict", args)
+            expression = args[args.index("-R") + 1]
+            self.assertEqual(expression,
+                             '=anchor apple generic and identifier "com.stablyai.orca" and '
+                             'certificate leaf[subject.OU] = "6CX3WHS9HZ"')
+            self.assertEqual(args[-1], self.root / "Orca.app")
+            raise subprocess.CalledProcessError(1, args)
+
+        run.side_effect = verify
+        with self.assertRaises(subprocess.CalledProcessError):
+            native.runtime(self.root, self.root / "Build Point.app", "electron.zip", "donor.zip")
+        self.assertEqual(run.call_count, 2)
+
+    @patch.object(native, "run")
+    def test_mac_frameworks_are_signed_inside_out_and_new_components_fail_closed(self, run):
+        frameworks = self.root.resolve() / "Build Point.app/Contents/Frameworks"
+        for name in ["Electron Framework", "Mantle", "ReactiveObjC", "Squirrel"]:
+            (frameworks / (name + ".framework/Versions/A")).mkdir(parents=True)
+        for relative in ["Libraries/libffmpeg.dylib", "Libraries/libvk_swiftshader.dylib",
+                         "Helpers/app_shim_loader", "Helpers/chrome_crashpad_handler",
+                         "Resources/ShipIt"]:
+            name = "Squirrel" if "ShipIt" in relative else "Electron Framework"
+            leaf = frameworks / (name + ".framework/Versions/A") / relative
+            leaf.parent.mkdir(exist_ok=True)
+            leaf.touch()
+        native.sign_mac_frameworks(frameworks)
+        signed = [call.args[-1] for call in run.call_args_list]
+        self.assertEqual(len(signed), 9)
+        for item in signed[:5]:
+            parent = next(p for p in item.parents if p.suffix == ".framework")
+            self.assertGreater(signed.index(parent), signed.index(item))
+        (frameworks / "New.framework").mkdir()
+        with self.assertRaisesRegex(ValueError, "framework list"):
+            native.sign_mac_frameworks(frameworks)
+
     def test_unpack_checks_digest_and_rejects_linked_archive_before_writing(self):
         archive, expected = self.archive(("app.asar", tarfile.REGTYPE, 0o644))
         target = self.root / "assets"

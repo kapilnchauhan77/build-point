@@ -105,6 +105,12 @@ def project_source(stage, revision, latest):
 
 def build(stage, project, args, revision):
     env = os.environ.copy()
+    # Keep pnpm's registry metadata between fresh source trees. It still
+    # enforces the pinned lockfiles, release-age rules and integrity hashes.
+    registry = stage.parent / "dependencies"
+    require(not registry.is_symlink(), "Unexpected registry cache link")
+    registry.mkdir(mode=0o700, exist_ok=True)
+    env["BUILD_POINT_REGISTRY_CACHE"] = str(registry)
     # Reuse a local compiler frontend where Clang is installed privately.
     tools = HERE.parents[1] / ".tools/blood-0.0.25-linux-x86_64"
     for variable, name in [("BLOOD_CC", "clang"), ("BLOOD_WASM_LD", "wasm-ld")]:
