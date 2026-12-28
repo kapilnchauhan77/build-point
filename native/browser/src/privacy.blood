@@ -1,0 +1,82 @@
+namespace browser
+
+// Navigation accepts local development URLs. Outbound references are stricter.
+// Keep just the origin for IP literals, intranet names and non-public paths.
+priv fn public_path(url: std.url.Url) -> str {
+    let host = url.host
+    if !host.contains(".") || host.starts_with("[") || std.text.is_ascii_digit(host.byte(host.len() - 1)) ||
+        url.path.len() > 512 || url.path.contains("//") { return "/" }
+    for suffix in [".localhost", ".lan", ".local", ".home", ".internal", ".home.arpa", ".corp", ".localdomain"] {
+        if host.ends_with(suffix) { return "/" }
+    }
+    let path = std.text.lower(url.path)
+    if reflected(path, url.query ?? "") || reflected(path, url.fragment ?? "") { return "/" }
+    for part in url.path.split("/") {
+        if part.len() > 40 || part.starts_with(".") { return "/" }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !(std.text.is_ascii_alnum(b) || b == '-' || b == '.' || b == '_') { return "/" }
+        }
+        let lower = std.text.lower(part)
+        if sensitive(lower) || lower == "users" || lower == "home" || lower == "tmp" ||
+            lower == "files" || lower == "var" || lower == "etc" || lower == "private" ||
+            lower == "root" || lower == "share" || lower == "accounts" || lower == "callback" ||
+            lower == "login" || lower == "download" || lower == "reset" || lower == "join" ||
+            lower == "invite" || lower == "auth" || lower == "oauth" || lower == "profile" ||
+            lower == "documents" || lower == "downloads" || lower == "desktop" ||
+            lower == "appdata" || lower == "settings" || lower == "account" ||
+            lower == "signin" || lower == "magic" || lower == "redeem" || opaque(part) ||
+            (part.len() >= 20 && !part.contains("-")) { return "/" }
+    }
+    url.path.clone()
+}
+
+priv fn sensitive(lower: str) -> bool {
+    if lower.starts_with("sk-") || lower.contains(" sk-") { return true }
+    for marker in ["password", "passwd", "secret", "bearer", "token", "credential", "session",
+                   "api-key", "api_key", "apikey", "access-key", "signature", "ghp-", "ghp_",
+                   "private key", "private-key", "access_key", "github_pat_", "xoxb-", "xoxp-"] {
+        if lower.contains(marker) { return true }
+    }
+    false
+}
+
+priv fn opaque(word: str) -> bool {
+    if word.len() < 18 { return false }
+    let digits: u64 = 0
+    for i in 0..word.len() {
+        if std.text.is_ascii_digit(word.byte(i)) { digits += 1 }
+    }
+    digits >= 4
+}
+
+priv fn reflected(lower: str, component: str) -> bool {
+    if component.is_empty() { return false }
+    for field in component.split("&") {
+        let part = if (try field.split_once("=")) is .Ok(pair) { pair.after.clone() } else { field.clone() }
+        if part.len() >= 3 && lower.contains(std.text.lower(part)) { return true }
+        if part.contains("%") || part.contains("+") {
+            let value = ""
+            if (try std.url.decode_component(part, mut value)).is_err() { return true }
+            if value.len() >= 3 && lower.contains(std.text.lower(value)) { return true }
+        }
+    }
+    false
+}
+
+priv fn clean_title(url: std.url.Url, title: str) -> str {
+    if title.is_empty() || title.len() > TITLE_LIMIT { return "" }
+    let lower = std.text.lower(title)
+    if sensitive(lower) || reflected(lower, url.query ?? "") || reflected(lower, url.fragment ?? "") { return "" }
+    for symbol in ["/", "\\", "?", "#", "@", "=", "%", "://"] {
+        if title.contains(symbol) { return "" }
+    }
+    for u in std.utf16.utf8_to_utf16(title) {
+        if u < 32 || (u >= 127 && u <= 159) || (u >= 0x2028 && u <= 0x202e) ||
+            (u >= 0x2066 && u <= 0x2069) || u == 0x200e || u == 0x200f || u == 0xfeff { return "" }
+    }
+    for word in title.split(" ") {
+        if word.len() > 44 || opaque(word) { return "" }
+    }
+    title.trim()
+}

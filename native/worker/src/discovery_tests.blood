@@ -1,0 +1,47 @@
+namespace worker
+
+priv fn fake_bin(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 0o700)?
+    std.sys.Fs.close(move fd)?
+}
+
+test "provider discovery uses normal resolution and excludes project executables" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-discovery")?
+        defer tmp.close_quiet()
+        let dir = tmp.join("bin")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        std.sys.Fs.create_dir_mode(repo, 0o700)?
+        fake_bin("$dir/claude")?
+        fake_bin("$repo/codex")?
+        std.sys.Fs.symlink("$repo/codex", "$dir/codex")?
+        std.sys.Fs.symlink(repo, tmp.join("indirect")?)?
+        std.sys.Fs.symlink(dir, "$repo/shadow")?
+        let path = "$repo:$dir"
+        let all = discover(path, "{\"path\":\"\"}")?
+        assert all.ok && all.available.len() == 2
+        assert all.available[0] == "claude" && all.available[1] == "codex"
+        assert !std.json.encode(all).contains(tmp.path())
+        let query = std.json.encode(Discovery { path: tmp.join("indirect")? })
+        let safe = discover(path, query)?
+        assert safe.ok && safe.available.len() == 1 && safe.available[0] == "claude"
+        assert discover("$repo:$repo/shadow", query)?.available.is_empty()
+        assert !std.json.encode(safe).contains(tmp.path())
+        assert (try discover(path, "{}")).is_err()
+        assert (try discover(path, "{\"path\":\".\"}")).is_err()
+        assert (try discover(path, std.json.encode(Discovery { path: "$dir/claude" }))).is_err()
+        assert (try discover(path, std.json.encode(Discovery { path: tmp.join("missing")? }))).is_err()
+    }
+}
+
+test "provider lookup puts private bin last and never appends paths for an explicit profile" {
+    let path = "/opt/first"
+    let user = "/private/example"
+    let default = search_path(path, user, false)
+    assert default.starts_with("$path:")
+    assert default.ends_with("/usr/bin:/bin:$user/.local/share/build-point-native/providers/bin")
+    assert search_path(path, user, true) == path
+    assert search_path("", user, true).is_empty()
+    assert !search_path(path, "$user:/bad", false).contains(user)
+}

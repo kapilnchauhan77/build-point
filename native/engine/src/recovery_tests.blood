@@ -1,0 +1,98 @@
+namespace point
+
+test "Point a blocked queue wakes only a distinct compatible session and never repeats an interrupted command" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-recovery")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let p = project(db, wire.Request { path: tmp.path() })?
+        let t = thread(db, wire.Request { project: p.project, title: "Work" }, 1)?
+        let who = Principal { thread: t.thread }
+        let _ = post(db, wire.Request { client: "initial", body: "First", agent: "codex", account: "one" }, who, 1)?
+        let initial = claim(db, 2)?.job
+        let session = "01234567-89ab-4def-8123-456789abcdef"
+        let _ = finish_job(db, wire.Request {
+            op: "complete", job: initial.id, body: "Answer", lease: initial.lease.clone(), session: session.clone(),
+        }, 3)?
+        let _ = post(db, wire.Request { client: "next", body: "Interrupt", agent: "codex", account: "one" }, who, 4)?
+        let _ = post(db, wire.Request { client: "later", body: "Follow-up", agent: "codex", account: "one" }, who, 5)?
+        let _ = post(db, wire.Request { client: "peer", body: "Independent", agent: "codex", account: "two" }, who, 6)?
+        let picked = claim(db, 7)?
+        assert picked.job.body == "Interrupt" && picked.job.session == session
+        assert picked.jobs.len() == 1 && picked.jobs[0].state == "queued"
+        assert picked.jobs[0].body.is_empty() && picked.jobs[0].session.is_empty() && picked.jobs[0].lease.is_empty()
+        let peer = claim(db, 8)?
+        assert peer.job.body == "Independent" && peer.job.id == picked.jobs[0].id
+        assert peer.job.session.is_empty() && peer.jobs.is_empty()
+        let waiting = claim(db, 9)?
+        assert waiting.job.id == 0 && waiting.job.state == "waiting"
+        let next = claim(db, 7 + LEASE_MS)?
+        assert next.job.body == "Follow-up" && next.job.id != picked.job.id && next.job.session == session
+        assert next.job.account == "one" && next.job.lease != picked.job.lease
+        let old = wire.Request {
+            op: "complete", job: picked.job.id, lease: picked.job.lease.clone(), session: session.clone(), body: "Late",
+        }
+        assert (try finish_job(db, old, 8 + LEASE_MS)).is_err()
+        assert scalar(db, "SELECT state FROM jobs WHERE id=?", ["${picked.job.id}"])? == "expired"
+        let idle = claim(db, 9 + LEASE_MS)?
+        assert idle.job.id == 0 && idle.job.state.is_empty()
+    }
+}
+
+test "Point a moved project cannot strand queued jobs in intact projects" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-moved")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let root = tmp.join("projects")?
+        std.sys.Fs.create_dir(root)?
+        for i in 0..33 {
+            let path = if i == 32 { tmp.join("safe")? } else { "$root/$i" }
+            std.sys.Fs.create_dir(path)?
+            let p = project(db, wire.Request { path })?
+            let t = thread(db, wire.Request { project: p.project, title: "Work" }, 1)?
+            let _ = post(db, wire.Request {
+                client: "same", body: "Project $i", agent: "review",
+            }, Principal { thread: t.thread }, 2)?
+        }
+        std.sys.Fs.rename(root, tmp.join("other")?)?
+        let skipped = claim(db, 3)?
+        assert skipped.job.id == 0 && skipped.job.state == "scan"
+        let ready = claim(db, 4)?
+        assert ready.job.body == "Project 32"
+        assert scalar(db, "SELECT count(*) FROM jobs WHERE state='failed'", [])? == "32"
+        std.sys.Fs.rename(tmp.join("safe")?, tmp.join("original")?)?
+        std.sys.Fs.create_dir(tmp.join("safe")?)?
+        let beat = wire.Request { op: "heartbeat", job: ready.job.id, lease: ready.job.lease.clone() }
+        assert !finish_job(db, beat, 5)?.ok
+        assert (try finish_job(db, beat, 6)).is_err()
+        assert scalar(db, "SELECT count(*) FROM jobs WHERE state='failed'", [])? == "33"
+    }
+}
+
+test "Point running jobs stay visible for cancellation during a burst of new tasks" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-burst")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let p = project(db, wire.Request { path: tmp.path(), write: true })?
+        let t = thread(db, wire.Request { project: p.project, title: "Work" }, 1)?
+        let who = Principal { thread: t.thread }
+        let _ = post(db, wire.Request { client: "write", body: "Working", agent: "codex" }, who, 1)?
+        let first = claim(db, 2)?.job
+        for i in 0..85 {
+            let _ = post(db, wire.Request { client: "q$i", body: "More", agent: "review" }, who, i + 3)?
+        }
+        for id in [0u64, t.thread] {
+            let jobs = statuses(db, id, 100)?
+            assert jobs.len() == 80 && jobs[79].id == first.id && jobs[79].state == "running"
+            assert jobs[79].body.is_empty() && jobs[79].lease.is_empty()
+        }
+    }
+}

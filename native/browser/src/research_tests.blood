@@ -1,0 +1,62 @@
+namespace browser
+
+test "Multiple kept pages produce one ToolReply and only reviewed text" {
+    let first = change("", 0, "https://docs.example.org/intro?key=abc#private", "Introduction", "One selected line")?
+    let second = change(std.json.encode(first), 0, "https://docs.example.org/help", "More help", "")?
+    let third = change(std.json.encode(second), 0, "https://docs.example.org/finish", "Finish", "Last note")?
+    let edited = change(std.json.encode(third), 2, "", "", "")?
+    let line = packet(edited)?
+    let reply = std.json.decode<Capture>(line)?
+    assert reply.url == "https://docs.example.org/intro" && reply.title == "Introduction"
+    assert reply.selection == "One selected line\n\nBrowser reference\nFinish\nhttps://docs.example.org/finish\nLast note"
+    assert !line.contains("More help") && !line.contains("abc") && !line.contains("private")
+    assert !line.contains("\n") && preview(edited).contains("2. Finish")
+    let clear = change(std.json.encode(edited), -1, "", "", "")?
+    assert (try packet(clear)).is_err()
+    assert (try change(std.json.encode(first), 2, "", "", "")).is_err()
+    assert (try change(std.json.encode(first), 0, reply.url, reply.title, "One selected line")) is .Err(.Duplicate)
+}
+
+test "Five references maximum and JSON payload cannot exceed 8 KiB" {
+    let state = ""
+    for n in 1..6 {
+        let saved = change(state, 0, "https://example.org/$n", "Example", "")?
+        state = std.json.encode(saved)
+    }
+    assert (try change(state, 0, "https://example.org/6", "Too many", "")) is .Err(.Full)
+    let text = "a"
+    for _ in 0..12 { text.push(text.clone()) }
+    let first = change("", 0, "https://example.org/", "A", text)?
+    assert (try change(std.json.encode(first), 0, "https://example.org/", "B", text)) is .Err(.Long)
+    assert (try packet(first)).is_ok()
+    let quotes = "\""
+    for _ in 0..12 { quotes.push(quotes.clone()) }
+    assert capture("https://example.org/", "A", quotes, true).is_none()
+}
+
+test "Private or credential-like paths and titles are omitted before saving" {
+    for raw in ["http://localhost:3200/home/Zoey", "https://internal/project", "http://127.0.0.1:8080/local",
+                "https://[::1]/private", "https://service.lan/a", "https://example.org/files/demo",
+                "https://example.org/session/abcdef", "https://example.org/join/code",
+                "https://example.org/some%20path", "https://example.org/.config/private",
+                "https://example.org/abcdefghijklmnopqrstu", "https://example.org/login/123"] {
+        let item = reference(raw, "Reading /home/test/demo", "", false) ?? Capture { url: "", title: "" }
+        let .Some(url) = address(item.url) else { assert false; return }
+        assert url.path == "/" && item.title.is_empty()
+    }
+    let item = change("", 0, "https://example.org/docs/start?code=qwerty#secret", "qwerty", "")?
+    let payload = packet(item)?
+    assert !payload.contains("qwerty") && !payload.contains("secret")
+    assert payload.contains("example.org/docs/start")
+    assert (try change("", 0, "https://name@example.org/", "No", "")).is_err()
+}
+
+test "Mirrored parameters and credential-like identifiers are not references" {
+    let reflected = change("", 0, "https://example.org/alpine?key=al%70ine", "alpine", "")?
+    assert !packet(reflected)?.contains("alpine")
+    let id = "de305d54-75b4-431b-adb2-eb6b9e546014"
+    let opaque = change("", 0, "https://example.org/$id", "User $id", "")?
+    assert !packet(opaque)?.contains(id)
+    let public = change("", 0, "https://example.org/task-list", "My task-list", "")?
+    assert packet(public)?.contains("My task-list")
+}

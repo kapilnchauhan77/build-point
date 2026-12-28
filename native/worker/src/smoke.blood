@@ -71,7 +71,29 @@ priv fn smoke(core: std.sys.Command, root: str, slow: bool)
     check_turn(core, id, wire.Request { client: "f", body: "BP-MISMATCH", agent: "claude", account: "one" }, "")?
     check_turn(core, id, wire.Request { client: "g", body: "BP-FAIL", agent: "codex", account: "" }, "")?
     check_turn(core, id, wire.Request { client: "h", body: "absent profile", agent: "claude", account: "none" }, "")?
+    // A duplicate provider session can never attach to a different thread.
+    // The rejected reply becomes a visible failure and releases its lease.
+    let left = request(core, wire.Request { op: "thread", project: p.project, title: "First" })?
+    let right = request(core, wire.Request { op: "thread", project: p.project, title: "Second" })?
+    let collision = wire.Request { client: "conflict", body: "BP-COLLISION", agent: "codex" }
+    check_turn(core, left.thread, collision, "Fixture codex, new session, read-only.")?
+    check_turn(core, right.thread, collision, "")?
+    check_turn(core, right.thread, wire.Request { client: "fresh", body: "Next", agent: "codex" },
+        "Fixture codex, new session, read-only.")?
     if slow {
+        let _ = request(core, wire.Request {
+            op: "post", thread: right.thread, client: "pair", body: "BP-OVERLAP",
+            agents: ["claude", "codex"], claude_account: "one",
+        })?
+        let start = std.sys.Clock.now()
+        loop {
+            let active = request(core, wire.Request { op: "read", thread: right.thread })?
+            if active.jobs.len() >= 2 && active.jobs[0].state == "running" && active.jobs[1].state == "running" { break }
+            if std.sys.Clock.now() - start > 6_000_000_000 { fail .TimedOut }
+            std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+        }
+        let pair = settled(core, right.thread, false)?
+        if pair.jobs[0].state != "complete" || pair.jobs[1].state != "complete" { fail .Failed }
         let slow_job = wire.Request {
             op: "post", thread: id, client: "slow", body: "BP-SLOW", agent: "claude", account: "two",
         }

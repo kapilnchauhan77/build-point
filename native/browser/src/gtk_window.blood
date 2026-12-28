@@ -103,10 +103,7 @@ priv fn widgets(win: u64, view: u64, start: std.ffi.CStr, agent: bool) needs { G
     Gtk.add(footer, notice)
     Gtk.put(win, c"notice", notice)
     if agent {
-        let controls = row(column)
-        let _ = button(win, controls, c"send", c"Send URL and title")
-        let _ = field(win, controls, c"selection", c"Paste selected page text to include with the URL and title")
-        let _ = button(win, controls, c"send_text", c"Send selection")
+        research_controls(win, column)
         ready(win, false)
     }
 }
@@ -137,6 +134,7 @@ priv fn linux(start: std.ffi.CStr, agent: bool) -> u8 needs { Gtk } {
     defer Gtk.release(events)
     let win = Gtk.window()
     defer Gtk.destroy(win)
+    defer Gtk.free(Gtk.get(win, c"saved"))
     Gtk.put(win, c"events", events)
     widgets(win, view, start, agent)
     if !signals(win, view) { return 2 }

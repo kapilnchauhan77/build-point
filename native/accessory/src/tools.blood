@@ -6,6 +6,8 @@ priv struct Tools {
     screen: str = ""
     keys: str = ""
     speech: str = ""
+    speech_data: str = ""
+    multilingual: bool = false
     recorder: str = ""
     recognizer: str = ""
     model: str = ""
@@ -44,8 +46,14 @@ priv fn discover() -> Tools needs { std.sys.Fs, std.sys.Env, Native } {
     if model.starts_with("/") && model.len() <= 4096 && !model.contains("\n") {
         if (try std.sys.Fs.stat(model)) is .Ok(meta) && meta.kind == .File {
             tools.model = model.clone()
-            tools.recognizer = installed("whisper-cli")
         }
+    }
+    if (try profile_root()) is .Ok(home) {
+        add_voice(mut tools, "$home/voice", model.is_empty())
+    }
+    if !tools.model.is_empty() {
+        let cli = installed("whisper-cli")
+        if !cli.is_empty() { tools.recognizer = cli.clone() }
     }
     tools
 }

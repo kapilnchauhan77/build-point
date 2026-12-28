@@ -38,17 +38,24 @@ priv struct Capture {
     @std.Json(omit_empty) selection: str = ""
 }
 
-priv fn capture(raw: str, title: str, selection: str, include_text: bool) -> Option<str> {
+priv fn reference(raw: str, title: str, selection: str, include_text: bool) -> Option<Capture> {
     let .Some(parsed) = address(raw) else { return .None }
     // Query strings and fragments can contain credentials. Never return them.
     let port = if parsed.port is .Some(n) { ":$n" } else { "" }
-    let page = "${parsed.scheme}://${parsed.host}$port${parsed.path}"
-    let summary = if title.len() <= TITLE_LIMIT { title.clone() } else { "" }
+    let page = "${parsed.scheme}://${parsed.host}$port${public_path(parsed)}"
+    let summary = clean_title(parsed, title)
     let snippet = if include_text {
         if selection.len() > SELECTION_LIMIT || selection.trim().is_empty() { return .None }
         selection.clone()
     } else { "" }
-    .Some(std.json.encode(Capture { url: move page, title: move summary, selection: move snippet }))
+    .Some(Capture { url: move page, title: move summary, selection: move snippet })
+}
+
+priv fn capture(raw: str, title: str, selection: str, include_text: bool) -> Option<str> {
+    let .Some(item) = reference(raw, title, selection, include_text) else { return .None }
+    let line = std.json.encode(item)
+    if line.len() + 1 > REFERENCE_LIMIT { return .None }
+    .Some(move line)
 }
 
 priv fn send_capture(raw: str, title: str, selection: str, include_text: bool) -> bool needs { std.os.Libc } {

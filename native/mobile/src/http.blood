@@ -10,7 +10,10 @@ priv const ROOT: str = "/mobile/"
 priv const KEY: str = "bp_mobile"
 
 @derive(Copy, Eq, Show)
-priv enum Route { Home, Health, Style, Feed, Paused, Older, Compose, Join, Post, Leave }
+priv enum Route {
+    Home, Health, Style, Feed, Paused, Older, Compose, Join, Post, Leave,
+    Tasks, TaskPaused, Send, Review, Cancel, Confirm, Discard,
+}
 
 @derive(Copy, Eq, Show)
 priv enum Problem { Bad, Forbidden, Size, Missing, Unavailable }
@@ -28,6 +31,11 @@ priv struct Form {
     body: str = ""
     client: str = ""
     agents: Vec<str> = []
+    line: u64 = 0
+    job: u64 = 0
+    action: str = ""
+    confirmed: bool = false
+    write: bool = false
 }
 
 priv struct Page {
@@ -40,7 +48,8 @@ priv struct Page {
 }
 
 priv fn is_post(route: Route) -> bool {
-    route == .Join || route == .Post || route == .Leave || route == .Older
+    route == .Join || route == .Post || route == .Leave || route == .Older ||
+        route == .Send || route == .Review || route == .Cancel || route == .Confirm || route == .Discard
 }
 
 priv fn opaque(text: str) -> bool {
@@ -70,10 +79,17 @@ priv fn parse_head(text: str) -> Head fails { Problem } {
         "GET /mobile/ HTTP/1.1" => .Feed,
         "GET /mobile/paused HTTP/1.1" => .Paused,
         "GET /mobile/compose HTTP/1.1" => .Compose,
+        "GET /mobile/tasks HTTP/1.1" => .Tasks,
+        "GET /mobile/tasks/paused HTTP/1.1" => .TaskPaused,
         "POST /mobile/join HTTP/1.1" => .Join,
         "POST /mobile/older HTTP/1.1" => .Older,
         "POST /mobile/post HTTP/1.1" => .Post,
         "POST /mobile/leave HTTP/1.1" => .Leave,
+        "POST /mobile/send HTTP/1.1" => .Send,
+        "POST /mobile/review HTTP/1.1" => .Review,
+        "POST /mobile/cancel HTTP/1.1" => .Cancel,
+        "POST /mobile/confirm HTTP/1.1" => .Confirm,
+        "POST /mobile/discard HTTP/1.1" => .Discard,
         _ => fail .Missing,
     }
     let head = Head { route }
@@ -126,7 +142,7 @@ priv fn parse_form(head: Head, body: str) -> Form fails { Problem } {
     let form = Form {}
     if !is_post(head.route) { return form }
     let fields = body.split("&")
-    if fields.len() > 5 { fail .Bad }
+    if fields.len() > 7 { fail .Bad }
     let seen: Vec<str> = []
     for field in fields {
         let pair = std.text.split_once(field, "=") catch { _ => fail .Bad }
@@ -136,26 +152,39 @@ priv fn parse_form(head: Head, body: str) -> Form fails { Problem } {
         if value.contains("\0") { fail .Bad }
         match pair.before {
             "csrf" => { form.csrf = move value },
-            "before" => {
-                if head.route != .Older { fail .Bad }
-                form.before = std.num.parse_u64(value) catch { _ => fail .Bad }
-                if value != "${form.before}" { fail .Bad }
+            "before" | "line" | "job" => {
+                let id = std.num.parse_u64(value) catch { _ => fail .Bad }
+                if id == 0 || id > 9_223_372_036_854_775_807 || value != "$id" { fail .Bad }
+                if pair.before == "before" && head.route == .Older { form.before = id }
+                else if pair.before == "line" && head.route == .Review { form.line = id }
+                else if pair.before == "job" && head.route == .Cancel { form.job = id }
+                else { fail .Bad }
             },
             "token" => {
                 if head.route != .Join { fail .Bad }
                 form.token = value.trim()
             },
             "body" => {
-                if head.route != .Post { fail .Bad }
+                if head.route != .Post && head.route != .Send { fail .Bad }
                 form.body = value.replace("\r\n", "\n")
             },
             "client" => {
-                if head.route != .Post || !opaque(value) { fail .Bad }
+                if (head.route != .Post && head.route != .Send) || !opaque(value) { fail .Bad }
                 form.client = move value
             },
-            "review" | "navigator" => {
-                if head.route != .Post || value != "1" { fail .Bad }
+            "review" | "navigator" | "claude" | "codex" => {
+                let local = pair.before == "review" || pair.before == "navigator"
+                if head.route != .Review && head.route != .Send && !(head.route == .Post && local) { fail .Bad }
+                if value != "1" { fail .Bad }
                 form.agents.push(pair.before.clone())
+            },
+            "action" => {
+                if (head.route != .Confirm && head.route != .Discard) || !opaque(value) { fail .Bad }
+                form.action = move value
+            },
+            "confirm" | "write" => {
+                if head.route != .Confirm || value != "1" { fail .Bad }
+                if pair.before == "confirm" { form.confirmed = true } else { form.write = true }
             },
             _ => fail .Bad,
         }
@@ -163,7 +192,10 @@ priv fn parse_form(head: Head, body: str) -> Form fails { Problem } {
     }
     if !opaque(form.csrf) { fail .Forbidden }
     if head.route == .Older && form.before == 0 { fail .Bad }
-    if head.route == .Post && (form.client.is_empty() || !seen.contains("body")) { fail .Bad }
+    if (head.route == .Post || head.route == .Send) && (form.client.is_empty() || !seen.contains("body")) { fail .Bad }
+    if head.route == .Review && form.line == 0 { fail .Bad }
+    if head.route == .Cancel && form.job == 0 { fail .Bad }
+    if (head.route == .Confirm || head.route == .Discard) && form.action.is_empty() { fail .Bad }
     form
 }
 
@@ -171,7 +203,18 @@ priv fn reject(problem: Problem) -> Page {
     let status: u16 = match problem {
         .Bad => 400, .Forbidden => 403, .Missing => 404, .Size => 413, .Unavailable => 503,
     }
-    Page { status, body: r#"<a href="/mobile/">Return to Build Point</a>"# }
+    let note = match problem {
+        .Forbidden => "Access changed or this form expired. Return to the thread to check your session.",
+        .Unavailable => "The workspace is temporarily unavailable. Try again shortly.",
+        .Missing => "This page is unavailable.",
+        .Size => "The request is too large.",
+        .Bad => "Check the form and try again.",
+    }
+    let body = frame("""
+        ${bar("")}<section class="login"><h1>Unable to continue</h1><p>$note</p>
+        <a class="quiet" href="/mobile/">Return to Build Point →</a></section>
+        """)
+    Page { status, body }
 }
 
 priv fn packed(page: Page) -> std.bytes.Bytes {

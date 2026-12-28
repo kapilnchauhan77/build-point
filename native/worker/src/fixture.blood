@@ -31,9 +31,12 @@ pub fn fixture_entry() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio
         return 3
     }
     if prompt == "BP-SLOW" { std.sys.Clock.sleep(std.time.Duration { ns: 13_000_000_000 }) }
+    if prompt == "BP-OVERLAP" { std.sys.Clock.sleep(std.time.Duration { ns: 3_000_000_000 }) }
     let state = if session.is_empty() { "new" } else { "resumed" }
     let mode = if write { "workspace-write" } else { "read-only" }
-    if session.is_empty() || prompt == "BP-MISMATCH" {
+    if prompt == "BP-COLLISION" {
+        session = "aaaaaaaa-1234-4321-8123-123456789012"
+    } else if session.is_empty() || prompt == "BP-MISMATCH" {
         let uuid = std.Uuid.v4() catch { std.os.Errno { .. } => return 2 }
         session = uuid.text()
     }

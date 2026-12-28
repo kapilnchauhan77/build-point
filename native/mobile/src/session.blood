@@ -11,11 +11,14 @@ priv struct Session {
     csrf: str
     issued: u64
     token: str = ""
+    owner: Owner = Owner {}
+    pending: Pending = Pending {}
     notice: str = ""
 }
 
 priv struct State {
     home: str
+    pairing: Pairing = Pairing {}
     sessions: Vec<Session> = []
     failures: u64 = 0
     window: u64 = 0
@@ -27,6 +30,9 @@ priv fn random_id() -> str needs { std.sys.Random } fails { Problem } {
 }
 
 priv fn clean(mut state: State, now: u64) {
+    if state.pairing.issued > now || now - state.pairing.issued >= PAIR_MS {
+        state.pairing = Pairing {}
+    }
     if state.window > now || now - state.window >= WINDOW_MS {
         state.window = now
         state.failures = 0
@@ -37,6 +43,9 @@ priv fn clean(mut state: State, now: u64) {
         let issued = state.sessions[n].issued
         if issued > now || now - issued >= LIFETIME_MS {
             if (try state.sessions.swap_remove(n)) is .Err(_) { return }
+        } else {
+            let opened = state.sessions[n].pending.issued
+            if opened > now || now - opened >= REVIEW_MS { state.sessions[n].pending = Pending {} }
         }
     }
 }
@@ -53,7 +62,7 @@ priv fn start(mut state: State, now: u64, notice: str) -> Page needs { std.sys.R
         // Never evict a signed-in visitor to serve a fresh login form.
         let oldest = MAX_SESSIONS
         for i in 0..state.sessions.len() {
-            if state.sessions[i].token.is_empty() &&
+            if state.sessions[i].token.is_empty() && state.sessions[i].owner.thread == 0 &&
                 (oldest == MAX_SESSIONS || state.sessions[i].issued < state.sessions[oldest].issued) {
                 oldest = i
             }
@@ -73,9 +82,16 @@ priv fn read_guest(home: str, token: str, before: u64 = 0) -> wire.Response need
 
 priv fn sign_in(mut state: State, i: u64, form: Form, now: u64) -> Page
     needs { point.Access } fails { Problem } {
-    if !state.sessions[i].token.is_empty() { fail .Forbidden }
+    if !state.sessions[i].token.is_empty() || state.sessions[i].owner.thread != 0 { fail .Forbidden }
     if state.failures >= 8 {
         return Page { status: 429, body: login(state.sessions[i].csrf, "Try again in one minute.") }
+    }
+    if !state.pairing.code.is_empty() && state.pairing.code == form.token {
+        state.sessions[i] = Session {
+            id: random_id()?, csrf: random_id()?, issued: now, owner: state.pairing.scope.clone(),
+        }
+        state.pairing = Pairing {}
+        return Page { status: 303, cookie: state.sessions[i].id.clone() }
     }
     let valid = false
     if opaque(form.token) {
@@ -86,7 +102,7 @@ priv fn sign_in(mut state: State, i: u64, form: Form, now: u64) -> Page
     if !valid {
         state.failures += 1
         state.sessions[i].csrf = random_id()?
-        return Page { status: 403, body: login(state.sessions[i].csrf, "This invitation is invalid or has expired.") }
+        return Page { status: 403, body: login(state.sessions[i].csrf, "This invitation or pairing code is invalid or expired.") }
     }
     // Rotate both secrets across the authentication boundary.
     state.sessions[i] = Session {
@@ -104,7 +120,7 @@ priv fn respond(mut state: State, head: Head, form: Form, now: u64) -> Page
     let i = locate(state, head.cookie)
     if i == state.sessions.len() {
         if is_post(head.route) { fail .Forbidden }
-        let notice = if head.cookie.is_empty() { "" } else { "Your session ended. Enter the invitation again." }
+        let notice = if head.cookie.is_empty() { "" } else { "Your session ended. Enter an invitation or a fresh owner code." }
         return start(mut state, now, notice)?
     }
     if is_post(head.route) {
@@ -115,10 +131,15 @@ priv fn respond(mut state: State, head: Head, form: Form, now: u64) -> Page
         }
         if head.route == .Join { return sign_in(mut state, i, form, now)? }
     }
+    if state.sessions[i].owner.thread != 0 {
+        return owner_page(state.home, mut state.sessions[i], head.route, form, now)?
+    }
     if state.sessions[i].token.is_empty() {
         if is_post(head.route) { fail .Forbidden }
         return Page { body: login(state.sessions[i].csrf, "") }
     }
+    if head.route != .Feed && head.route != .Paused && head.route != .Older &&
+        head.route != .Post && head.route != .Compose { fail .Forbidden }
     // Always revalidate the grant. No role, thread id or dispatch permissions
     // are accepted from the browser, cached in a cookie, or retained here.
     let token = state.sessions[i].token.clone()

@@ -28,6 +28,7 @@ priv fn next_request(mut s: State, now: u64) -> wire.Request {
 
 priv fn apply_catalog(mut s: State, move r: wire.Response) {
     s.catalog = move r
+    s.probe = true
     if s.project == 0 {
         if !s.catalog.threads.is_empty() {
             let project = s.catalog.threads[0].project

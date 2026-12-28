@@ -1,0 +1,116 @@
+namespace mobile
+
+test "Mobile pairing accepts only local thread and alias options" {
+    let both = command(["--pair","7","--claude-account","team","--codex-account","code-1"])?
+    assert both.op == "pair" && both.thread == 7
+    assert both.claude_account == "team" && both.codex_account == "code-1"
+    assert command(["--pair", "3"])?.codex_account.is_empty()
+    assert command(["--unpair"])?.op == "unpair"
+    assert (try command(["--pair", "01"])).is_err()
+    assert (try command(["--unpair", "1"])).is_err()
+    assert (try command(["--pair", "2", "--codex-account", "../lab"])).is_err()
+    assert (try command(["--pair", "2", "--claude-account", "a", "--claude-account", "b"])).is_err()
+    assert (try command(["--pair", "2", "--write", "true"])).is_err()
+    let nonce = std.text.repeat("c", 64)
+    let fields = "csrf=$nonce&action=$nonce&confirm=1"
+    let base = Head { route: .Confirm, size: fields.len() }
+    assert parse_form(base, fields)?.confirmed
+    for extra in ["thread=1", "body=other", "job=1", "account=team", "confirm=1", "role=owner",
+                  "token=secret", "client=$nonce", "action=$nonce", "codex=1", "write=true"] {
+        let injected = "$fields&$extra"
+        let head = Head { route: .Confirm, size: injected.len() }
+        assert (try parse_form(head, injected)).is_err()
+    }
+}
+
+test "Mobile owner expires a one-use code, pending reviews and the entire session independently" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-pair-clock")?
+        defer tmp.close_quiet()
+        let state = State { home: tmp.join("profile")? }
+        let repo = tmp.join("project")?
+        std.sys.Fs.create_dir(repo)?
+        let grant = grant_for(state.home, repo, "contributor")
+        let q = Control { op: "pair", thread: grant.thread, codex_account: "solo" }
+        let now = 1_000_000u64
+        let first = issue(mut state, q, now)
+        assert first.ok && first.token.starts_with("owner-") && first.token.len() == 70
+        let login = respond(mut state, Head { route: .Feed }, Form {}, now)?
+        let attempt = Form { csrf: state.sessions[0].csrf.clone(), token: first.token.clone() }
+        let head = Head { route: .Join, cookie: login.cookie.clone() }
+        let denied = respond(mut state, head, attempt, now + PAIR_MS)?
+        assert denied.status == 403 && !denied.body.contains(first.token) && state.pairing.code.is_empty()
+        let next = issue(mut state, q, now + PAIR_MS)
+        let signed = now + 2 * PAIR_MS - 1
+        let auth = Form { csrf: state.sessions[0].csrf.clone(), token: next.token.clone() }
+        let owner = respond(mut state, head, auth, signed)?
+        assert owner.status == 303 && state.pairing.code.is_empty()
+        assert state.sessions[0].owner.thread == grant.thread && state.sessions[0].token.is_empty()
+        let send = Head { route: .Send, cookie: owner.cookie.clone() }
+        let msg = Form {
+            csrf: state.sessions[0].csrf.clone(), body: "Read only", client: random_id()?, agents: ["codex"],
+        }
+        let review = respond(mut state, send, msg, signed)?
+        assert review.body.contains("solo") && !review.body.contains("name=\"write\"")
+        let confirm = Head { route: .Confirm, cookie: owner.cookie.clone() }
+        let approve = Form {
+            csrf: state.sessions[0].csrf.clone(), action: state.sessions[0].pending.id.clone(), confirmed: true,
+        }
+        assert (try respond(mut state, confirm, approve, signed + REVIEW_MS)).is_err()
+        assert state.sessions[0].pending.id.is_empty()
+        assert owner_read(state.home, state.sessions[0].owner, 0)?.jobs.is_empty()
+        let feed = Head { route: .Feed, cookie: owner.cookie.clone() }
+        let still = respond(mut state, feed, Form {}, signed + LIFETIME_MS - 1)?
+        assert still.body.contains("Paired owner")
+        let expired = respond(mut state, feed, Form {}, signed + LIFETIME_MS)?
+        assert expired.body.contains("Invitation token") && !expired.body.contains("Paired owner")
+        assert state.sessions[0].owner.thread == 0
+        let _ = issue(mut state, q, signed + LIFETIME_MS)
+        clean(mut state, signed + LIFETIME_MS - 1)
+        assert state.pairing.code.is_empty()
+    }
+}
+
+test "Mobile refuses a superseded or stale cancellation and pins the paired database" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-phone-fence")?
+        defer tmp.close_quiet()
+        let state = State { home: tmp.join("profile")? }
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let grant = grant_for(state.home, repo, "viewer")
+        let q = Control { op: "pair", thread: grant.thread }
+        let first = issue(mut state, q, 100)
+        let cookie = sign_in_for(mut state, wire.Response { token: first.token.clone() }, 101)?
+        let sent = point.request(wire.Request {
+            op: "post", thread: grant.thread, body: "Queued", client: "queued", agent: "review",
+        }, state.home, false)
+        assert sent.ok
+        let scope = state.sessions[0].owner.clone()
+        let job = owner_read(state.home, scope, 0)?.jobs[0]
+        let ask = Head { route: .Cancel, cookie: cookie.clone() }
+        let input = Form { csrf: state.sessions[0].csrf.clone(), job: job.id }
+        let _ = respond(mut state, ask, input, 102)?
+        let discard = Head { route: .Discard, cookie: cookie.clone() }
+        let confirm = Head { route: .Confirm, cookie: cookie.clone() }
+        let form = Form { csrf: state.sessions[0].csrf.clone(), action: state.sessions[0].pending.id.clone() }
+        assert respond(mut state, discard, form, 103)?.status == 303
+        form.confirmed = true
+        assert (try respond(mut state, confirm, form, 104)).is_err()
+        input.csrf = state.sessions[0].csrf.clone()
+        let _ = respond(mut state, ask, input, 105)?
+        form.csrf = state.sessions[0].csrf.clone()
+        form.action = state.sessions[0].pending.id.clone()
+        let claimed = point.request(wire.Request { op: "claim" }, state.home, false)
+        assert claimed.job.id == job.id
+        assert (try respond(mut state, confirm, form, 106)).is_err()
+        assert owner_read(state.home, scope, 0)?.jobs[0].state == "running"
+        let db = std.path.join(state.home, "point.sqlite3")
+        let prior = tmp.join("prior")?
+        std.sys.Fs.rename(db, prior)?
+        let _ = std.sys.Fs.copy_file_with(prior, db, std.sys.CopyOptions {})?
+        assert (try owner_read(state.home, scope, 0)).is_err()
+        unpair(mut state)
+        assert state.sessions.is_empty()
+    }
+}

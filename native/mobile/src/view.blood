@@ -39,15 +39,15 @@ priv fn login(csrf: str, notice: str) -> str {
     frame("""
         ${bar("")}
         <section class="login">
-        <small>Private invitation</small>
+        <small>Private access</small>
         <h1>Open a thread</h1>
-        <p>Paste the invitation token from your host. You can stay signed in for up to 15 minutes.</p>
+        <p>Paste your invitation or the one-time owner code from your desktop. Access lasts up to 15 minutes.</p>
         ${flash(notice)}
         <form method="post" action="/mobile/join" autocomplete="off">
         <input type="hidden" name="csrf" value="$csrf">
-        <label for="token">Invitation token</label>
+        <label for="token">Invitation token or owner code</label>
         <input type="password" name="token" id="token" autocomplete="off" autocapitalize="none"
-            autocorrect="off" spellcheck="false" maxlength="64" minlength="64" required>
+            autocorrect="off" spellcheck="false" maxlength="70" minlength="64" required>
         <button class="button" type="submit">Open thread <span aria-hidden="true">→</span></button></form>
         </section>
         """)
@@ -56,6 +56,12 @@ priv fn login(csrf: str, notice: str) -> str {
 priv fn heading(view: wire.Response) -> str {
     let name = html(view.name)
     let title = html(view.title)
+    if view.role == "owner" {
+        return """
+        <section class="heading"><small>Paired owner · Thread #${view.thread}</small>
+        <h1 dir="auto">$title</h1><p>Messages and agent replies are visible to everyone in this thread.</p></section>
+        """
+    }
     let role = if view.role == "contributor" { "Contributor" } else { "Viewer" }
     """
     <section class="heading"><small>$role</small><h1 dir="auto">$title</h1>
@@ -82,7 +88,7 @@ priv fn entry(line: wire.Line, now: u64) -> str {
     """
 }
 
-priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route) -> str {
+priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route, scope: Owner = Owner {}) -> str {
     let live = route == .Feed
     let section = if route == .Older { "Earlier messages" } else { "Latest messages" }
     let toggle = if live {
@@ -90,8 +96,9 @@ priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route
     } else {
         r#"<a class="quiet" href="/mobile/">Resume live</a>"#
     }
+    let summary = if scope.thread == 0 { "" } else { task_summary(view) }
     let content = """
-        ${bar(csrf)}${heading(view)}${flash(notice)}
+        ${bar(csrf)}${heading(view)}${flash(notice)}$summary
         <nav><h2>$section</h2>$toggle</nav>
         """
     if view.lines.is_empty() {
@@ -101,6 +108,14 @@ priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route
     while n > 0 {
         n -= 1
         content.push(entry(view.lines[n], now))
+        if scope.thread != 0 && view.lines[n].kind == "guest" {
+            content.push("""
+                <form method="post" action="/mobile/review" class="assign">
+                <input type="hidden" name="csrf" value="$csrf">
+                <input type="hidden" name="line" value="${view.lines[n].id}">
+                <button type="submit" class="quiet">Review &amp; assign →</button></form>
+                """)
+        }
     }
     if view.before > 0 {
         content.push("""
@@ -110,7 +125,7 @@ priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route
             <button type="submit" class="quiet">Show older messages ↓</button></form>
             """)
     }
-    if view.role == "contributor" {
+    if scope.thread != 0 || view.role == "contributor" {
         content.push(r#"<footer><a class="button" href="/mobile/compose">Write a message <span aria-hidden="true">↗</span></a></footer>"#)
     } else {
         content.push(r#"<footer><p>View only</p><a class="quiet" href="/mobile/">Refresh</a></footer>"#)
@@ -118,7 +133,7 @@ priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route
     frame(content, live)
 }
 
-priv fn compose(view: wire.Response, csrf: str, draft: Form, error: str) -> str {
+priv fn compose(view: wire.Response, csrf: str, draft: Form, error: str, scope: Owner = Owner {}) -> str {
     let agents = ""
     for agent in ["review", "navigator"] {
         if !view.agents.contains(agent) { continue }
@@ -134,15 +149,21 @@ priv fn compose(view: wire.Response, csrf: str, draft: Form, error: str) -> str 
             <div class="options">$agents</div></fieldset>
             """
     }
+    let path = if scope.thread != 0 { "/mobile/send" } else { "/mobile/post" }
+    let submit = if scope.thread != 0 { "Continue" } else { "Send message" }
+    if scope.thread != 0 {
+        agents = owner_choices(scope, draft.agents)
+        agents.push("<p>Leave agents unchecked to send the message now. You will review agent requests first.</p><br>")
+    }
     frame("""
         ${bar(csrf)}${heading(view)}${flash(error)}
-        <form method="post" action="/mobile/post" autocomplete="off" class="compose">
+        <form method="post" action="$path" autocomplete="off" class="compose">
         <input type="hidden" name="csrf" value="$csrf">
         <input type="hidden" name="client" value="${draft.client}">
         <label for="message">New message</label>
         <textarea id="message" name="body" dir="auto" rows="7" maxlength="16384" required
             placeholder="Share a note with the thread…">${html(draft.body)}</textarea>
-        $agents<button class="button" type="submit">Send message <span aria-hidden="true">↑</span></button>
+        $agents<button class="button" type="submit">$submit <span aria-hidden="true">↑</span></button>
         <a class="quiet" href="/mobile/">Cancel</a></form>
         """)
 }

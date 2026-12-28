@@ -16,10 +16,10 @@ priv fn status(win: u64, text: std.ffi.CStr) needs { Gtk } {
 
 priv fn show_title(win: u64, view: u64) needs { Gtk } {
     let title = read_text(Gtk.title(view), TITLE_LIMIT)
-    let prefix = if Gtk.get(win, c"send") == 0 { "Private" }
-        else { "Private · Query and fragment omitted from URL" }
+    let metadata = if Gtk.get(win, c"send") == 0 { "Private   $title" }
+        else { outbound(read_text(Gtk.uri(view), ADDRESS_LIMIT), title) }
     provide { std.mem.Arena } {
-        let .Ok(text) = try std.ffi.CStr.from_str("$prefix   $title") else { return }
+        let .Ok(text) = try std.ffi.CStr.from_str(metadata) else { return }
         status(win, text)
     }
 }
@@ -29,6 +29,7 @@ priv fn ready(win: u64, allowed: bool) needs { Gtk } {
     if send != 0 {
         let enabled: i32 = if allowed { 1 } else { 0 }
         Gtk.enable(send, enabled)
+        Gtk.enable(Gtk.get(win, c"keep"), enabled)
         Gtk.enable(Gtk.get(win, c"send_text"), enabled)
     }
     Gtk.put(win, c"ready", if allowed { 1 } else { 0 })
@@ -50,6 +51,7 @@ priv fn show_address(win: u64, view: u64) needs { Gtk } {
 priv fn share(win: u64, include_text: bool) needs { Gtk, std.os.Libc } {
     let view = Gtk.get(win, c"view")
     let field = Gtk.get(win, c"selection")
+    if Gtk.get(win, c"count") != 0 { return }
     if field == 0 || Gtk.get(win, c"ready") == 0 || Gtk.loading(view) != 0 { return }
     let uri = read_text(Gtk.uri(view), ADDRESS_LIMIT)
     if uri != read_text(Gtk.value(Gtk.get(win, c"address")), ADDRESS_LIMIT) {
@@ -98,6 +100,10 @@ pub fn click(source: u64, win: u64) needs { Gtk, std.os.Libc } {
         if source == Gtk.get(win, c"back") { Gtk.previous(view) }
         else if source == Gtk.get(win, c"next") { Gtk.next(view) }
         else if source == Gtk.get(win, c"reload") { Gtk.reload(view) }
+        else if source == Gtk.get(win, c"keep") { edit_research(win, 0) }
+        else if source == Gtk.get(win, c"clear") { edit_research(win, -1) }
+        else if source == Gtk.get(win, c"finish") { finish_research(win) }
+        else if Gtk.get(source, c"remove") != 0 { edit_research(win, Gtk.get(source, c"remove").to_i32()) }
         else if source == Gtk.get(win, c"send") { share(win, false) }
         else if source == Gtk.get(win, c"send_text") { share(win, true) }
         else { navigate(win) }

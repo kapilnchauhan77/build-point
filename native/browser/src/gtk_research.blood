@@ -1,0 +1,132 @@
+namespace browser
+
+priv fn research_controls(win: u64, column: u64) needs { Gtk } {
+    let pane = Gtk.scroll()
+    let list = Gtk.box(1, 0)
+    Gtk.scroll_policy(pane, 2, 1)
+    Gtk.scroll_child(pane, list)
+    Gtk.put(win, c"review", pane)
+    Gtk.put(win, c"list", list)
+    Gtk.visible(pane, 0)
+    Gtk.add(column, pane)
+    for index in 1..(REFERENCE_COUNT + 1) {
+        let line = row(list)
+        let item = Gtk.label(c"")
+        Gtk.wrap(item, 1)
+        Gtk.wrap_mode(item, 2)
+        Gtk.align(item, 0.0)
+        Gtk.wide(item, 1)
+        Gtk.add(line, item)
+        Gtk.put(line, c"item", item)
+        let remove = Gtk.button(c"Remove")
+        Gtk.valign(remove, 3)
+        Gtk.put(remove, c"remove", index)
+        let _ = Gtk.connect(remove, c"clicked", Gtk.clicked().raw(), win, 0)
+        Gtk.add(line, remove)
+    }
+    let controls = row(column)
+    let _ = button(win, controls, c"send", c"Send URL and title")
+    let label = Gtk.label(c"")
+    Gtk.put(win, c"count_text", label)
+    Gtk.visible(label, 0)
+    Gtk.add(controls, label)
+    let _ = field(win, controls, c"selection", c"Paste optional selected text for this page")
+    let keep = button(win, controls, c"keep", c"Keep page")
+    Gtk.tooltip(keep, c"Keep this reference and any pasted text, then browse another page.")
+    let _ = button(win, controls, c"send_text", c"Send selection")
+    Gtk.visible(button(win, controls, c"clear", c"Clear all"), 0)
+    let finish = button(win, controls, c"finish", c"Add to draft")
+    Gtk.style(finish, c"suggested-action")
+    Gtk.tooltip(finish, c"Return only the kept references. Nothing is posted.")
+    Gtk.visible(finish, 0)
+}
+
+priv fn show_research(win: u64, saved: Research) needs { Gtk } {
+    let count = saved.items.len()
+    let showing: i32 = if count == 0 { 0 } else { 1 }
+    let pane = Gtk.get(win, c"review")
+    Gtk.visible(pane, showing)
+    Gtk.scroll_height(pane, if count > 1 { 144 } else { 78 })
+    Gtk.visible(Gtk.get(win, c"send"), 1 - showing)
+    Gtk.visible(Gtk.get(win, c"send_text"), 1 - showing)
+    Gtk.visible(Gtk.get(win, c"finish"), showing)
+    Gtk.visible(Gtk.get(win, c"clear"), showing)
+    let label = Gtk.get(win, c"count_text")
+    Gtk.visible(label, showing)
+    Gtk.put(win, c"count", count)
+    provide { std.mem.Arena } {
+        let .Ok(counter) = try std.ffi.CStr.from_str("$count of 5 kept") else { return }
+        Gtk.label_text(label, counter)
+        let child = Gtk.first(Gtk.get(win, c"list"))
+        for i in 0..REFERENCE_COUNT {
+            if child == 0 { break }
+            let node = Gtk.get(child, c"item")
+            if i < count {
+                let line = "${i + 1}. ${describe(saved.items[i])}"
+                let .Ok(text) = try std.ffi.CStr.from_str(line) else { return }
+                Gtk.label_text(node, text)
+                Gtk.visible(child, 1)
+            } else {
+                Gtk.visible(child, 0)
+                Gtk.label_text(node, c"")
+            }
+            child = Gtk.sibling(child)
+        }
+    }
+}
+
+priv fn edit_research(win: u64, action: i32) needs { Gtk } {
+    let field = Gtk.get(win, c"selection")
+    if field == 0 { return }
+    let uri = ""
+    let title = ""
+    let text = ""
+    if action == 0 {
+        let view = Gtk.get(win, c"view")
+        if Gtk.get(win, c"ready") == 0 || Gtk.loading(view) != 0 { return }
+        uri = read_text(Gtk.uri(view), ADDRESS_LIMIT)
+        if uri != read_text(Gtk.value(Gtk.get(win, c"address")), ADDRESS_LIMIT) {
+            status(win, c"Open the edited address before keeping it.")
+            return
+        }
+        title = read_text(Gtk.title(view), TITLE_LIMIT)
+        let value = Gtk.value(field)
+        if Gtk.bounded_len(value, SELECTION_LIMIT + 1) > SELECTION_LIMIT {
+            status(win, c"Paste up to 4096 bytes of selected text.")
+            return
+        }
+        text = read_text(value, SELECTION_LIMIT)
+    }
+    let old = Gtk.get(win, c"saved")
+    let raw = read_text(old, STATE_LIMIT)
+    let saved = change(raw, action, uri, title, text) catch {
+        issue => {
+            provide { std.mem.Arena } {
+                let .Ok(message) = try std.ffi.CStr.from_str(issue_text(issue)) else { return }
+                status(win, message)
+            }
+            return
+        },
+    }
+    provide { std.mem.Arena } {
+        let .Ok(encoded) = try std.ffi.CStr.from_str(std.json.encode(saved)) else { return }
+        Gtk.put(win, c"saved", Gtk.duplicate(encoded))
+    }
+    Gtk.free(old)
+    show_research(win, saved)
+    if action <= 0 { Gtk.set(field, c"") }
+    if saved.items.is_empty() { show_title(win, Gtk.get(win, c"view")) }
+    else { status(win, c"Review the kept references below. Add to draft returns only these pages.") }
+}
+
+priv fn finish_research(win: u64) needs { Gtk, std.os.Libc } {
+    if Gtk.get(win, c"count") == 0 || Gtk.get(win, c"sent") != 0 { return }
+    if Gtk.bounded_len(Gtk.value(Gtk.get(win, c"selection")), 1) != 0 {
+        status(win, c"Keep the current page to include the pasted text, or clear the text first.")
+        return
+    }
+    if submit(read_text(Gtk.get(win, c"saved"), STATE_LIMIT)) {
+        Gtk.put(win, c"sent", 1)
+        Gtk.quit(Gtk.get(win, c"events"))
+    } else { status(win, c"Could not return the references. Try again.") }
+}

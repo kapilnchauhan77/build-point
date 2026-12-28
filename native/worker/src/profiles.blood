@@ -6,7 +6,7 @@ priv fn absolute(path: str) -> bool {
 }
 
 priv fn beneath(path: str, root: str) -> bool {
-    path == root || path.starts_with("$root/")
+    !root.is_empty() && (path == root || path.starts_with("$root/"))
 }
 
 priv fn data_home() -> str needs { std.sys.Env } fails { Problem } {
@@ -81,7 +81,8 @@ priv fn clean_path(path: str, project: str) -> Vec<str> needs { std.sys.Fs } {
     for entry in path.split(":") {
         if !absolute(entry) { continue }
         let dir = std.sys.Fs.resolve(entry) catch { std.sys.IoError { .. } => continue }
-        if absolute(dir) && !beneath(dir, project) && !dirs.contains(dir) {
+        if absolute(dir) && !dir.contains(":") && !beneath(entry, project) &&
+            !beneath(dir, project) && !dirs.contains(dir) {
             dirs.push(dir)
         }
     }
@@ -91,6 +92,7 @@ priv fn clean_path(path: str, project: str) -> Vec<str> needs { std.sys.Fs } {
 priv fn executable(dirs: Vec<str>, agent: str, project: str) -> str needs { std.sys.Fs } fails { Problem } {
     if agent != "codex" && agent != "claude" { fail .InvalidJob }
     for dir in dirs {
+        if !absolute(dir) || beneath(dir, project) { continue }
         let bin = std.path.join(dir, agent)
         let real = std.sys.Fs.resolve(bin) catch { std.sys.IoError { .. } => continue }
         if beneath(real, project) { continue }
@@ -121,17 +123,7 @@ priv fn provider_command(home: str, job: wire.Job) -> std.sys.Command
     let args = provider_args(job) catch { _ => fail .InvalidJob }
     let profile = profile_dir(home, job)?
     if !profile.is_empty() && (beneath(profile, job.path) || beneath(job.path, profile)) { fail .Profile }
-    let paths = std.sys.Env.var("PATH") ?? ""
-    // Finder and desktop launchers often omit user-level CLI installs. An
-    // explicit profile remains hermetic and uses only its supplied PATH.
-    if std.sys.Env.var("BUILD_POINT_HOME").is_none() {
-        let user = std.sys.Env.var("HOME") ?? ""
-        if absolute(user) && !user.contains(":") {
-            paths = "$paths:$user/.local/bin:$user/.local/state/omarchy/agent-accounts/bin"
-        }
-        paths = "$paths:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-    }
-    let dirs = clean_path(paths, job.path)
+    let dirs = clean_path(provider_path(), job.path)
     let cmd = std.sys.command(executable(dirs, job.agent, job.path)?)
     cmd.args = args
     cmd.cwd = job.path.clone()

@@ -55,7 +55,8 @@ priv fn wrap(value: str, cols: u64, limit: u64) -> Vec<str> {
 priv fn chip(s: State, mut v: ui.View<Msg>, name: str, w: f32) {
     if !can_run(s, name) { return }
     let active = s.targets.contains(name)
-    action(mut v, name, agent_label(name), .Fixed(w), .Agent(name.clone()), if active { .Active } else { .Plain }, 29.0)
+    let style: Tone = if missing_cli(s, name) { .Subtle } else if active { .Active } else { .Plain }
+    action(mut v, name, agent_label(name), .Fixed(w), .Agent(name.clone()), style, 29.0)
 }
 
 priv fn composer(s: State, mut v: ui.View<Msg>) {

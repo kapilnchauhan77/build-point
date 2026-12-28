@@ -4,6 +4,9 @@ namespace studio
 priv struct DeviceCall { op: str, text: str = "", confirmed: bool = false }
 
 @derive(std.Json)
+priv struct ProviderCheck { path: str = "" }
+
+@derive(std.Json)
 priv struct AccountCall {
     op: str
     provider: str = ""
@@ -35,6 +38,7 @@ priv struct BotCall {
 @derive(std.Json)
 priv struct ToolReply {
     ok: bool = false
+    token: str = ""
     error: str = ""
     title: str = ""
     url: str = ""
@@ -71,6 +75,26 @@ priv struct Auxiliary {
 
 priv fn provider(s: State) -> str { if s.aux.claude { "claude" } else { "codex" } }
 
+priv fn phone_ready(s: State) -> bool {
+    s.page == .Mobile && s.server && s.server_live && !guest(s)
+}
+
+priv fn phone_accounts(s: State) -> bool {
+    (s.claude.is_empty() || s.accounts.contains("claude/${s.claude}")) &&
+        (s.codex.is_empty() || s.accounts.contains("codex/${s.codex}"))
+}
+
+// A pairing code never enters the transcript, a page field or the invite list.
+priv fn owner_code(mut s: State, token: str) {
+    if !phone_ready(s) || s.thread == 0 { return }
+    let .Ok(code) = try token.split_once("-") else { s.notice = "No owner code was issued."; return }
+    if code.before != "owner" || code.after.len() != 64 || !std.enc.is_lower_hex(code.after) {
+        s.notice = "Invalid owner code. Try again."
+        return
+    }
+    s.copy_now = token.clone()
+}
+
 priv fn tool(mut s: State, op: str) {
     if guest(s) { return }
     if s.aux.running || !s.aux.queued.is_empty() {
@@ -78,6 +102,13 @@ priv fn tool(mut s: State, op: str) {
         return
     }
     if op == "agent" && s.thread == 0 { s.notice = "Open a thread first."; return }
+    if op == "pair" || op == "unpair" {
+        if !phone_ready(s) { s.notice = "Start mobile access first."; return }
+        if op == "pair" {
+            if s.thread == 0 { s.notice = "Open a thread first."; return }
+            if !phone_accounts(s) { s.notice = "Choose active accounts for this thread."; return }
+        }
+    }
     if op == "open" || op == "agent" {
         let url = s.url.trim()
         if url.len() > 4096 || url.contains("\n") || url.contains("\r") || url.contains("\0") {
@@ -130,6 +161,25 @@ priv struct Task {
 priv fn configure(s: State, op: str) -> Task {
     let task = Task { op: op.clone(), name: "", input: "", page: s.page, thread: s.thread }
     match op {
+        "pair" | "unpair" => {
+            if phone_ready(s) {
+                if op == "unpair" {
+                    task.name = "mobile"
+                    task.args = ["--unpair"]
+                } else if s.thread > 0 && phone_accounts(s) {
+                    task.name = "mobile"
+                    task.args = ["--pair", "${s.thread}"]
+                    if !s.claude.is_empty() {
+                        task.args.push("--claude-account")
+                        task.args.push(s.claude.clone())
+                    }
+                    if !s.codex.is_empty() {
+                        task.args.push("--codex-account")
+                        task.args.push(s.codex.clone())
+                    }
+                }
+            }
+        },
         "skill" | "plugin" | "inventory" => {
             task.name = "extensions"
             let call = ExtensionCall { op: if op == "inventory" { "list" } else { op.clone() } }
@@ -147,6 +197,13 @@ priv fn configure(s: State, op: str) -> Task {
                 if s.aux.bots && s.aux.events.contains("head") { call.agents = ["review", "navigator"] }
             }
             task.input = std.json.encode(call)
+        },
+        "providers" => {
+            task.name = "worker"
+            task.args = ["--providers"]
+            let request = ProviderCheck {}
+            for p in s.catalog.projects { if p.id == s.project { request.path = p.path.clone(); break } }
+            task.input = std.json.encode(request)
         },
         "accounts" | "attach" | "unlink" => {
             task.name = "profiles"
@@ -208,12 +265,20 @@ priv fn consume(mut s: State, task: Task, raw: str) needs { std.sys.Process, std
         s.aux.preview = "Browser reference\n${reply.title}\n${reply.url}"
         if !reply.selection.is_empty() { s.aux.preview = "${s.aux.preview}\n${reply.selection}" }
         append_context(mut s)
-        s.notice = "Browser context added to your draft. Review before sending."
+        if s.page == .Chat { s.notice = "Browser context added to your draft. Review before sending." }
+        return
+    }
+    if task.op == "providers" {
+        s.provider_check = reply.ok
+        s.providers = move reply.available
+        if s.page == .Accounts && !reply.ok { s.notice = "Could not check CLI availability." }
         return
     }
     if !reply.ok { s.notice = reply.error.clone(); return }
     s.notice = ""
     match task.op {
+        "pair" => owner_code(mut s, reply.token),
+        "unpair" => s.notice = "Owner phone access ended. Guest invitations are unchanged.",
         "folder" => s.path = move reply.path,
         "devices" => s.aux.devices = move reply.available,
         "capture" => {

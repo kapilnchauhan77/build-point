@@ -4,18 +4,33 @@ namespace point
 // travel only on a successful worker claim.
 priv fn statuses(db: u64, thread_id: u64, now: u64) -> Vec<wire.Job> needs { Native } fails { Issue } {
     // A zero thread is reserved for the owner fleet. Omit free-form error
-    // details there, as they can include local paths.
+    // details there, as they can include local paths. Keep running tasks
+    // cancellable even behind a burst of newer queued or completed jobs.
     let rows = if thread_id == 0 {
         query(db, """
+        WITH recent AS (
+            SELECT id,state,updated FROM jobs ORDER BY updated DESC,id DESC LIMIT 80
+        ), active AS (
+            SELECT id,state,updated FROM jobs WHERE state='running' ORDER BY updated DESC,id DESC LIMIT 80
+        ), candidates AS (SELECT * FROM recent UNION SELECT * FROM active)
         SELECT id,line,agent,account,started,updated,writable,'',project,thread,
                CASE WHEN state='running' AND deadline<=? THEN 'expired' ELSE state END
-        FROM jobs ORDER BY updated DESC,id DESC LIMIT 80
+        FROM jobs WHERE id IN (
+            SELECT id FROM candidates ORDER BY state='running' DESC,updated DESC,id DESC LIMIT 80
+        ) ORDER BY updated DESC,id DESC
         """, ["$now"])?
     } else {
         query(db, """
+        WITH recent AS (
+            SELECT id,state FROM jobs WHERE thread=?2 ORDER BY id DESC LIMIT 80
+        ), active AS (
+            SELECT id,state FROM jobs WHERE thread=?2 AND state='running' ORDER BY id DESC LIMIT 80
+        ), candidates AS (SELECT * FROM recent UNION SELECT * FROM active)
         SELECT id,line,agent,account,started,updated,writable,error,project,thread,
-               CASE WHEN state='running' AND deadline<=? THEN 'expired' ELSE state END
-        FROM jobs WHERE thread=? ORDER BY id DESC LIMIT 80
+               CASE WHEN state='running' AND deadline<=?1 THEN 'expired' ELSE state END
+        FROM jobs WHERE id IN (
+            SELECT id FROM candidates ORDER BY state='running' DESC,id DESC LIMIT 80
+        ) ORDER BY id DESC
         """, ["$now", "$thread_id"])?
     }
     let jobs: Vec<wire.Job> = []

@@ -12,7 +12,7 @@ priv fn tool_link(mut v: ui.View<Msg>, key: str, caption: str, hint: str, page: 
 }
 
 priv fn toolbox(s: State, mut v: ui.View<Msg>) {
-    tool_link(mut v, "mobile", "Mobile control", "Read, post and run local agents from a phone.", .Mobile)
+    tool_link(mut v, "mobile", "Mobile control", "Pair your phone or give a guest access to a thread.", .Mobile)
     tool_link(mut v, "events", "Event bots", "Add project and task updates to a thread.", .Events)
     tool_link(mut v, "extensions", "Skills & plugins", "Review local instructions and run trusted plugins.", .Extensions)
     tool_link(mut v, "device", "Computer & voice", "Capture a region, type, speak or dictate locally.", .Computer)
@@ -58,14 +58,32 @@ priv fn mobile_view(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
-    kicker(mut v, "instructions", "CONNECT A PHONE")
-    help(mut v, "one", "1. In your phone’s SSH app, forward local port 6779 to this computer’s")
-    label(mut v, "forward", "    127.0.0.1:6779", 14.0, BLUE, ui.FACE_MONO)
-    help(mut v, "two", "2. Open this address on the phone through the tunnel.")
-    label(mut v, "address", "    http://127.0.0.1:6779/mobile/", 14.0, BLUE, ui.FACE_MONO)
-    help(mut v, "three", "3. Share a thread and send its mobile code privately. Paste it on the phone.")
-    help(mut v, "revoke", "Revoke the invitation in Share to end access. Sessions last 15 minutes.")
+    kicker(mut v, "instructions", "CONNECT THROUGH SSH")
+    help(mut v, "one", "Forward port 6779 on your phone to 127.0.0.1:6779 on this computer.")
+    label(mut v, "address", "http://127.0.0.1:6779/mobile/", 14.0, BLUE, ui.FACE_MONO)
+    if s.server_live {
+        kicker(mut v, "owner", "MY PHONE")
+        if s.thread != 0 {
+            let who = short(thread_name(s, s.thread), 40)
+            label(mut v, "owner-thread", who, 16.0, TEXT, ui.FACE_MEDIUM)
+            let a = short(active_alias(s, "claude"), 18)
+            let b = short(active_alias(s, "codex"), 18)
+            help(mut v, "owner-accounts", "Claude  ·  $a      Codex  ·  $b")
+            help(mut v, "power", "Approve provider tasks and cancel work in this thread for 15 minutes.")
+            help(mut v, "warning", "Keep this code private. A new code ends previous owner access.")
+        } else {
+            help(mut v, "need", "Open a thread before pairing your phone.")
+        }
+        v.row("pair", row()) { mut v =>
+            if s.thread != 0 {
+                action(mut v, "issue", "Copy owner code", .Fixed(175.0), .Tool("pair"), .Primary)
+            }
+            action(mut v, "unpair", "End owner access", .Fixed(177.0), .Tool("unpair"), .Danger)
+        }
+    }
     if s.thread != 0 {
+        kicker(mut v, "guests", "GUEST ACCESS")
+        help(mut v, "invite", "Use a separate invitation for each guest. Revoke it in Share.")
         v.row("share", row()) { mut v =>
             action(mut v, "go", "Share this thread", .Fixed(158.0), .Show(.Share), .Active)
         }

@@ -1,0 +1,95 @@
+namespace browser
+
+// Only native controls can add a page. A navigation, script or redirect never
+// changes a saved snapshot. Native windows retain this small payload in memory.
+priv const REFERENCE_COUNT: u64 = 5
+priv const REFERENCE_LIMIT: u64 = 8192
+priv const STATE_LIMIT: u64 = 16384
+
+@derive(std.Json)
+priv struct Research {
+    items: Vec<Capture> = []
+}
+
+@derive(Copy)
+priv enum ClipIssue { Invalid, Duplicate, Full, Long }
+
+priv fn issue_text(problem: ClipIssue) -> str {
+    match problem {
+        .Invalid => "Open a page first, or shorten the pasted text.",
+        .Duplicate => "Already kept. Paste a different excerpt to add another reference.",
+        .Full => "Five references kept. Remove one before adding another.",
+        .Long => "These references exceed 8 KiB. Shorten the text or remove an item.",
+    }
+}
+
+priv fn restore(raw: str) -> Research fails { ClipIssue } {
+    if raw.is_empty() { return Research {} }
+    if raw.len() > STATE_LIMIT { fail .Invalid }
+    let saved = std.json.decode<Research>(raw) catch { _ => fail .Invalid }
+    if saved.items.len() > REFERENCE_COUNT { fail .Invalid }
+    saved
+}
+
+priv fn describe(item: Capture) -> str {
+    let note = if item.selection.is_empty() { "" } else { "\n${item.selection}" }
+    "${item.title}\n${item.url}$note"
+}
+
+priv fn preview(saved: Research) -> str {
+    let lines: Vec<str> = []
+    for index in 0..saved.items.len() {
+        lines.push("${index + 1}. ${describe(saved.items[index])}")
+    }
+    std.text.join(lines, "\n\n")
+}
+
+// The existing desktop adds title, URL and selection to an unsent draft.
+// The first item remains a normal reference and subsequent items are labeled.
+priv fn packet(saved: Research) -> str fails { ClipIssue } {
+    if saved.items.is_empty() || saved.items.len() > REFERENCE_COUNT { fail .Invalid }
+    let result = saved.items[0].clone()
+    for index in 1..saved.items.len() {
+        if !result.selection.is_empty() { result.selection.push("\n\n") }
+        result.selection.push("Browser reference\n${describe(saved.items[index])}")
+    }
+    let line = std.json.encode(result)
+    if line.len() + 1 > REFERENCE_LIMIT { fail .Long }
+    line
+}
+
+// 0 keeps a page, positive values remove the corresponding one-based entry,
+// and -1 clears the list. Only a separate final action writes to stdout.
+priv fn change(raw: str, action: i32, url: str, title: str, text: str) -> Research fails { ClipIssue } {
+    if action == -1 { return Research {} }
+    let saved = restore(raw)?
+    if action > 0 {
+        if action.to_u64() > saved.items.len() { fail .Invalid }
+        let remaining = Research {}
+        for index in 0..saved.items.len() {
+            if index + 1 != action.to_u64() { remaining.items.push(saved.items[index].clone()) }
+        }
+        return remaining
+    }
+    if action != 0 { fail .Invalid }
+    if saved.items.len() == REFERENCE_COUNT { fail .Full }
+    let .Some(item) = reference(url, title, text, !text.is_empty()) else { fail .Invalid }
+    for kept in saved.items {
+        if kept.url == item.url && kept.title == item.title && kept.selection == item.selection { fail .Duplicate }
+    }
+    saved.items.push(move item)
+    let _ = packet(saved)?
+    saved
+}
+
+priv fn submit(raw: str) -> bool needs { std.os.Libc } {
+    let .Ok(saved) = try restore(raw) else { return false }
+    let .Ok(line) = try packet(saved) else { return false }
+    (try std.os.print("$line\n")).is_ok()
+}
+
+priv fn outbound(url: str, title: str) -> str {
+    let .Some(item) = reference(url, title, "", false) else { return "This page cannot be shared." }
+    if item.title.is_empty() { return "Reference · ${item.url}" }
+    "Reference · ${item.url}   ${item.title}"
+}

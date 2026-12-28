@@ -14,7 +14,7 @@ priv fn directory(path: str) needs { Native, std.sys.Fs } fails { Issue } {
     if info.kind != .Dir || (info.mode & 0o777) != 0o700 || !owned(path) { fail .Profile }
 }
 
-priv fn destination(extension: str) -> str needs { Access } fails { Issue } {
+priv fn profile_root() -> str needs { std.sys.Env, std.sys.Fs, Native } fails { Issue } {
     let home = if std.sys.Env.var("BUILD_POINT_HOME") is .Some(value) {
         value.clone()
     } else {
@@ -25,7 +25,11 @@ priv fn destination(extension: str) -> str needs { Access } fails { Issue } {
     if !home.starts_with("/") || home.ends_with("/") || home.ends_with("/.") || home.ends_with("/..") ||
         home.contains("\n") || home.contains("\r") || home.contains("\0") { fail .Profile }
     directory(home)?
-    let base = std.sys.Fs.resolve(home) catch { _ => fail .Profile }
+    std.sys.Fs.resolve(home) catch { _ => fail .Profile }
+}
+
+priv fn destination(extension: str) -> str needs { Access } fails { Issue } {
+    let base = profile_root()?
     let folder = std.path.join(base, "captures")
     std.sys.Fs.create_dir_mode(folder, 0o700) catch {
         std.sys.IoError { kind: .Exists, .. } => directory(folder)?,

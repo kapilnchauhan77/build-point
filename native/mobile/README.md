@@ -1,25 +1,49 @@
 # Build Point on a phone
 
-The optional `build-point-mobile` process serves one invited thread per browser session. The pages use HTML forms and CSS. The server and guest permission checks run in Blood on the computer that owns the project.
+The optional `build-point-mobile` process serves one thread per browser session. **Pair your own phone** to send messages, run agents, approve guest requests and monitor or cancel tasks. **Share an invitation** to let someone else read or contribute under the permissions you choose. An invitation never grants owner controls.
 
-## Open an invitation
+The server and permission checks run in Blood on the computer that owns the project. The phone uses HTML forms and CSS without JavaScript.
 
-1. In Build Point on the host, create a named Viewer or Contributor invitation for the thread you want to share. Send its **64-character token** privately to the intended guest.
-2. Start `build-point-mobile` in the foreground on that computer, using the same local account and app profile as Build Point. Leave it running while the guest is connected.
-3. On the phone, use a trusted SSH client and an existing authorized account on the host. Verify the host key. Configure a local TCP forward from `127.0.0.1:6779` on the phone to `127.0.0.1:6779` on the host. An OpenSSH client can use the following command with its existing host alias in place of `YOUR_HOST`.
+## Connect the phone
+
+1. On the host, open the thread in Build Point. In **Mobile control**, start mobile access. Alternatively, run `build-point-mobile` in the foreground as the same local account with the same app profile. Keep the service running while the phone is connected.
+2. On the phone, use a trusted SSH client and an existing authorized account on the host. Verify the host key. Configure a local TCP forward from `127.0.0.1:6779` on the phone to `127.0.0.1:6779` on the host. An OpenSSH client can use the following command with its existing host alias in place of `YOUR_HOST`.
 
    ```sh
    ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:6779:127.0.0.1:6779 YOUR_HOST
    ```
 
-4. Keep the tunnel open. In the phone browser, open [Build Point](http://127.0.0.1:6779/mobile/) and paste the token into the invitation field. Keep tokens out of addresses, command arguments and screenshots.
-5. Use **Sign out** when finished and close the SSH tunnel. On the host, press Ctrl+C to stop the server. Revoke the invitation in Build Point when access should end.
+3. Keep the tunnel open and visit [Build Point](http://127.0.0.1:6779/mobile/) in the phone browser. Paste either an owner code or a guest token. Keep both out of addresses, command arguments and screenshots.
+4. Use **Sign out** when finished and close the SSH tunnel. Stop mobile access on the desktop, or press Ctrl+C if you started the server from a terminal.
 
 The mobile service listens only on IPv4 loopback. Both addresses and both port numbers must match the example. HTTP is local to each endpoint and SSH protects the traffic between the two devices. Use only trusted devices and local services. Keep the port private and avoid public proxies, LAN listeners, gateway forwarding and router port mappings.
 
 SSH account permissions and thread permissions are separate. A normal shell login can provide broader access to the host. Only give a guest an SSH route you already trust them to use. A dedicated account restricted to this single local forward can keep the scope narrower.
 
-## Read and reply
+## Pair your own phone
+
+Choose the Claude and Codex accounts you want on the desktop. Open **Mobile control** and check the thread and both logins. Select **Copy owner code** and paste it on your own phone within two minutes. This code works once. Generating a new code ends any earlier owner session or unused code. The phone cannot change the paired thread, provider accounts or the project's write setting.
+
+- **Write a message** to post a note or select agents. Review the exact text, providers and logins before starting agents. Only Codex can edit a writable project, and you must check the write permission on each confirmation.
+- Under a guest message, choose **Review & assign**. Select agents and check the full original request. Approving schedules work on that message without adding a copy. A repeated approval for the same message, agent and login cannot restart a previous task.
+- **Tasks** shows recent provider activity for this thread. Pause the live view to inspect it. Use **Review cancellation** on a queued or running task, then confirm. A running provider may take a few seconds to stop. Existing filesystem changes remain. Check the workspace and retry failed or interrupted tasks from the desktop.
+
+Owner sessions last 15 minutes. Review screens expire after two minutes. **Sign out** on the phone or **End owner access** on the desktop invalidates pending confirmations. Existing guest invitations continue to work. Pairing does not grant access to account management, other projects, other threads, sharing controls or a shell.
+
+### Local command interface
+
+With the server running, a local owner can request a code for an existing numeric thread ID. The account flags are optional. Omitting a flag uses that provider's default login. Handle the returned code privately.
+
+```sh
+build-point-mobile --pair 7 --claude-account reading --codex-account coding
+build-point-mobile --unpair
+```
+
+The commands return a JSON line with `ok`, `error` and `token`. Only a successful pairing returns a nonempty code. The commands use a private Unix socket in the app profile and check the OS identity of the other process. Owner codes, sessions and unconfirmed actions stay in the running service's memory. Restarting the service clears them.
+
+## Share an invitation
+
+Create a named Viewer or Contributor invitation in the thread's **Share** view. Send its **64-character token** privately to the guest. Revoke the invitation in Build Point when access should end. Never give a guest your phone's owner code.
 
 The newest messages appear first. The live view refreshes every 12 seconds. **Pause** holds the page still. **Show older messages** opens the preceding page. **Resume live** returns to the latest messages.
 
@@ -52,4 +76,4 @@ To check an installed trio of binaries, stop any existing mobile process on port
 python3 -I -B mobile/tests/smoke.py /absolute/path/to/bin
 ```
 
-This test starts and stops its own loopback server. It creates two temporary invitations, reads and posts through separate sessions, verifies offline replies from Review and Navigator, and checks replay handling, revocation and sign-out. Python is only used by this test.
+The test starts and stops disposable loopback servers. It checks real guest grants, local agent replies, one-time owner pairing, exact approvals, account selection, queued and running cancellation, cross-thread rejection, replay, sign-out and revocation. For owner dispatch it uses a private copy of the core and mobile binaries and simulates a worker through the core lease API. No external provider is launched. Python is only used by this test.

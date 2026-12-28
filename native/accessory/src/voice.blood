@@ -1,0 +1,52 @@
+namespace accessory
+
+// Supplemental binaries and libraries live beneath an owner-only profile.
+// A missing or unsafe component disables only that capability. System tools and
+// an explicit BUILD_POINT_WHISPER_MODEL continue to take precedence.
+priv fn local_file(path: str, executable: bool) -> bool needs { std.sys.Fs, Native } {
+    let .Ok(info) = try std.sys.Fs.lstat(path) else { return false }
+    let need: u16 = if executable { 0o500 } else { 0o400 }
+    info.kind == .File && info.len > 0 && info.nlink == 1 && (info.mode & 0o7077) == 0 &&
+        (info.mode & need) == need && owned(path)
+}
+
+priv fn private_synth(root: str) -> bool needs { std.sys.Fs, Native } {
+    let data = "$root/share/espeak-ng-data"
+    if !(try directory("$root/lib")).is_ok() || !(try directory("$root/share")).is_ok() ||
+        !(try directory(data)).is_ok() || !local_file("$root/bin/espeak-ng", true) { return false }
+    for library in ["libespeak-ng.so.1", "libpcaudio.so.0", "libsonic.so"] {
+        if !local_file("$root/lib/$library", false) { return false }
+    }
+    for file in ["phontab", "phonindex", "phondata", "en_dict"] {
+        if !local_file("$data/$file", false) { return false }
+    }
+    true
+}
+
+priv fn add_voice(mut tools: Tools, root: str, fallback: bool) needs { std.sys.Fs, Native } {
+    if !(try directory(root)).is_ok() { return }
+    if fallback && (try directory("$root/models")).is_ok() {
+        let model = "$root/models/ggml-tiny-q5_1.bin"
+        // Installation verifies the upstream digest. Only inspect metadata
+        // and magic here so a capability check doesn't load the whole model.
+        if (try std.sys.Fs.lstat(model)) is .Ok(info) && info.len == 32_152_673 &&
+            (try file_header(model, "lmgg", 32_152_673)).is_ok() {
+            tools.model = model.clone()
+            tools.multilingual = true
+        }
+    }
+    if !(try directory("$root/bin")).is_ok() { return }
+    if !tools.model.is_empty() && local_file("$root/bin/whisper-cli", true) {
+        tools.recognizer = "$root/bin/whisper-cli"
+    }
+    if std.os.target() is .MacOs {
+        if tools.recorder.is_empty() && local_file("$root/bin/ffmpeg", true) {
+            tools.recorder = "$root/bin/ffmpeg"
+        }
+    } else if std.os.target() is .Linux {
+        if tools.speech.is_empty() && private_synth(root) {
+            tools.speech = "$root/bin/espeak-ng"
+            tools.speech_data = "$root/share"
+        }
+    }
+}

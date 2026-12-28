@@ -19,7 +19,8 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, Gtk, Mac } {
     if !agent && args.len() != 1 || args.len() == 1 && args[0] == "--help" {
         std.sys.Stdio.eprintln("Usage: build-point-browser [--agent] <http(s) URL | --stdin>")
         std.sys.Stdio.eprintln("Use --stdin for a single URL up to 4096 bytes followed by EOF.")
-        std.sys.Stdio.eprintln("Agent mode waits for approval before opening. Send returns one JSON line with url, title and optional pasted selection. Closing cancels.")
+        std.sys.Stdio.eprintln("Agent mode waits for your approval before opening. Send a single reference or use Keep page to collect up to five, then Add to draft.")
+        std.sys.Stdio.eprintln("Returns one JSON line with url, title and optional pasted selection or additional references. Closing cancels.")
         return if args.len() == 1 { 0 } else { 1 }
     }
     let .Some(page) = page_argument(args[args.len() - 1]) else {
@@ -32,7 +33,7 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, Gtk, Mac } {
             return linux(url, agent)
         }
         if std.os.target() is .MacOs {
-            return Mac.open(url, if agent { 1 } else { 0 }, Mac.allowed().raw(), Mac.capture().raw()).to_u8()
+            return Mac.open(url, if agent { 1 } else { 0 }, Mac.allowed().raw(), Mac.capture().raw(), Mac.research().raw()).to_u8()
         }
         2
     }

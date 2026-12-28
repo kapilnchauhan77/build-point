@@ -1,0 +1,156 @@
+namespace mobile
+
+// Each confirmation refers to one immutable proposal in the paired session.
+// The browser does not send the reviewed message, account names or permissions
+// back to the dispatch step. A new proposal supersedes the old one.
+priv const REVIEW_MS: u64 = 120_000
+
+priv struct Pending {
+    id: str = ""
+    issued: u64 = 0
+    request: wire.Request = wire.Request {}
+    job: wire.Job = wire.Job {}
+    author: str = ""
+}
+
+priv fn owner_read(home: str, scope: Owner, before: u64) -> wire.Response
+    needs { point.Access } fails { Problem } {
+    if scope.thread == 0 || scope.project == 0 { fail .Forbidden }
+    let file = std.sys.Fs.lstat(std.path.join(home, "point.sqlite3")) catch { _ => fail .Unavailable }
+    if file.inode == 0 || scope.device != file.dev || scope.inode != file.inode { fail .Forbidden }
+    let view = point.request(wire.Request { op: "read", thread: scope.thread, before }, home, false)
+    if !view.ok { fail .Unavailable }
+    if view.thread != scope.thread || view.project != scope.project || view.role != "owner" { fail .Forbidden }
+    view
+}
+
+priv fn agent_request(scope: Owner, form: Form) -> wire.Request fails { Problem } {
+    let q = wire.Request { op: "post", thread: scope.thread }
+    for agent in form.agents {
+        if q.agents.contains(agent) { fail .Bad }
+        if agent == "codex" {
+            q.codex_account = scope.codex.clone()
+            q.write = scope.write
+        } else if agent == "claude" {
+            q.claude_account = scope.claude.clone()
+        } else if agent != "review" && agent != "navigator" { fail .Forbidden }
+        q.agents.push(agent.clone())
+    }
+    q
+}
+
+priv fn task_for(view: wire.Response, id: u64) -> wire.Job fails { Problem } {
+    for job in view.jobs {
+        if job.id == id && job.thread == view.thread && job.project == view.project &&
+            (job.state == "queued" || job.state == "running") { return job.clone() }
+    }
+    fail .Forbidden
+}
+
+priv fn proposal(scope: Owner, view: wire.Response, route: Route, form: Form, now: u64)
+    -> Pending needs { std.sys.Random } fails { Problem } {
+    let pending = Pending { id: random_id()?, issued: now }
+    if route == .Cancel {
+        pending.job = task_for(view, form.job)?
+        pending.request = wire.Request { op: "cancel", thread: scope.thread, job: form.job }
+        return pending
+    }
+    let q = agent_request(scope, form)?
+    if route == .Review {
+        if form.line == 0 || q.agents.is_empty() { fail .Bad }
+        for line in view.lines {
+            if line.id != form.line || line.kind != "guest" { continue }
+            q.op = "approve"
+            q.line = line.id
+            q.body = line.body.clone()
+            pending.author = line.author.clone()
+            pending.request = move q
+            return pending
+        }
+        fail .Forbidden
+    }
+    if route != .Send || !opaque(form.client) { fail .Forbidden }
+    q.body = form.body.clone()
+    q.client = "phone-owner-${form.client}"
+    pending.request = move q
+    pending
+}
+
+priv fn confirm(home: str, view: wire.Response, mut session: Session, form: Form, route: Route, now: u64)
+    -> Page needs { point.Access } fails { Problem } {
+    let pending = session.pending.clone()
+    session.pending = Pending {}
+    if pending.id.is_empty() || pending.id != form.action || pending.issued > now ||
+        now - pending.issued >= REVIEW_MS { fail .Forbidden }
+    if route == .Discard { return Page { status: 303 } }
+    let q = pending.request
+    if !form.confirmed || q.write != form.write || q.thread != session.owner.thread { fail .Forbidden }
+    if q.op == "cancel" {
+        let current = task_for(view, q.job)?
+        let old = pending.job
+        if current.state != old.state || current.started != old.started || current.line != old.line ||
+            (old.state == "queued" && old.updated != current.updated) { fail .Forbidden }
+    } else if q.op != "approve" && q.op != "post" { fail .Forbidden }
+    let result = point.request(q, home, false)
+    if !result.ok {
+        session.notice = result.error.clone()
+        return Page { status: 303 }
+    }
+    session.notice = match q.op {
+        "cancel" => "Task cancelled. A running provider may take a few seconds to stop.",
+        "approve" => "Approval saved. Check Tasks for progress.",
+        _ => "Message sent. Check Tasks for progress.",
+    }
+    Page { status: 303, wake: q.op != "cancel" }
+}
+
+priv fn owner_page(home: str, mut session: Session, route: Route, form: Form, now: u64)
+    -> Page needs { point.Access } fails { Problem } {
+    let scope = session.owner.clone()
+    if !session.token.is_empty() || scope.thread == 0 { fail .Forbidden }
+    let before = if route == .Review { form.line + 1 } else { form.before }
+    let view = owner_read(home, scope, before)?
+    match route {
+        .Feed | .Paused | .Older => {
+            let body = feed(view, session.csrf, session.notice, now, route, scope)
+            session.notice = ""
+            return Page { body }
+        },
+        .Tasks | .TaskPaused => {
+            return Page { body: tasks(view, session.csrf, now, route == .Tasks) }
+        },
+        .Compose => {
+            return Page { body: compose(view, session.csrf, Form { client: random_id()? }, "", scope) }
+        },
+        .Confirm | .Discard => {
+            session.csrf = random_id()?
+            return confirm(home, view, mut session, form, route, now)?
+        },
+        .Send | .Review | .Cancel => {},
+        _ => fail .Forbidden,
+    }
+    session.csrf = random_id()?
+    session.pending = Pending {}
+    if route == .Send && (form.body.len() > 16_384 || form.body.trim().is_empty()) {
+        let warning = "Enter a message of up to 16 KiB."
+        return Page { status: 400, body: compose(view, session.csrf, form, warning, scope) }
+    }
+    if route == .Review && form.agents.is_empty() {
+        for line in view.lines {
+            if line.kind == "guest" && line.id == form.line {
+                return Page { body: choose(view, session.csrf, line, scope) }
+            }
+        }
+        fail .Forbidden
+    }
+    let prepared = proposal(scope, view, route, form, now)?
+    if route == .Send && prepared.request.agents.is_empty() {
+        let result = point.request(prepared.request, home, false)
+        if !result.ok {
+            return Page { status: 400, body: compose(view, session.csrf, form, result.error, scope) }
+        }
+        return Page { status: 303 }
+    }
+    session.pending = move prepared
+    Page { body: confirmation(view, session.csrf, session.pending) }
+}

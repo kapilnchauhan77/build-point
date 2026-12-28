@@ -1,0 +1,59 @@
+namespace worker
+
+@derive(std.Json)
+priv struct Discovery {
+    path: str
+}
+
+@derive(std.Json)
+priv struct Availability {
+    ok: bool = false
+    available: Vec<str> = []
+    error: str = ""
+}
+
+// Finder and desktop launchers can omit user-level installs. Keep the optional
+// app-specific directory last and an explicit BUILD_POINT_HOME hermetic.
+priv fn search_path(path: str, home: str, custom: bool) -> str {
+    if custom { return path.clone() }
+    let valid = absolute(home) && !home.contains(":")
+    let paths = path.clone()
+    if valid { paths.push(":$home/.local/bin:$home/.local/state/omarchy/agent-accounts/bin") }
+    paths.push(":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    if valid { paths.push(":$home/.local/share/build-point-native/providers/bin") }
+    paths
+}
+
+priv fn provider_path() -> str needs { std.sys.Env } {
+    search_path(std.sys.Env.var("PATH") ?? "", std.sys.Env.var("HOME") ?? "",
+        std.sys.Env.var("BUILD_POINT_HOME").is_some())
+}
+
+priv fn discover(path: str, input: str) -> Availability needs { std.sys.Fs } fails { Problem } {
+    let q = std.json.decode<Discovery>(input) catch { _ => fail .InvalidJob }
+    let project = ""
+    if !q.path.is_empty() {
+        if !absolute(q.path) { fail .Project }
+        project = std.sys.Fs.resolve(q.path) catch { _ => fail .Project }
+        let info = std.sys.Fs.lstat(project) catch { _ => fail .Project }
+        if !absolute(project) || info.kind != .Dir { fail .Project }
+    }
+    let dirs = clean_path(path, project)
+    let result = Availability { ok: true }
+    for agent in ["claude", "codex"] {
+        if (try executable(dirs, agent, project)).is_ok() { result.available.push(agent.clone()) }
+    }
+    result
+}
+
+// No provider or core process is launched, no profile or credential files
+// are opened, and the selected project and executable paths stay private.
+priv fn report_providers() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let reader = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 32_768 })
+    let decoded: Option<Option<str>> = try reader.next_line()
+    let contents = (decoded ?? .None) ?? ""
+    let reply = discover(provider_path(), contents) ?? Availability { error: "Cannot check local providers." }
+    let line = "${std.json.encode(reply)}\n"
+    if (try std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str(line).view_of())) is .Err(_) { return 1 }
+    0
+}

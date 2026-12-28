@@ -6,6 +6,7 @@
 
 typedef int32_t (*BPAllowed)(const char *);
 typedef int32_t (*BPSend)(const char *, const char *, const char *, int32_t);
+typedef int32_t (*BPResearch)(void *, const char *, int32_t, const char *, const char *, const char *);
 
 static const char *utf8(NSString *s) {
     const char *p = [s UTF8String];
@@ -16,11 +17,18 @@ static const char *utf8(NSString *s) {
 @interface BPBrowser : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate>
 @property(nonatomic) BPAllowed allowed;
 @property(nonatomic) BPSend capture;
+@property(nonatomic) BPResearch research;
 @property(nonatomic) BOOL agent, opened, sent;
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) WKWebView *web;
 @property(nonatomic, strong) NSTextField *address, *notice, *selection;
 @property(nonatomic, strong) NSButton *back, *forward, *reload, *sendURL, *sendText;
+@property(nonatomic, strong) NSButton *keep, *clear, *finish;
+@property(nonatomic, strong) NSPopUpButton *remove;
+@property(nonatomic, strong) NSScrollView *review;
+@property(nonatomic, strong) NSLayoutConstraint *reviewHeight;
+@property(nonatomic, copy) NSString *saved;
+@property(nonatomic) int32_t count;
 @end
 
 @implementation BPBrowser
@@ -93,10 +101,30 @@ static const char *utf8(NSString *s) {
         [self button:@"Open" action:@selector(open:)]]];
     NSMutableArray<NSView *> *rows = [@[header, self.web, self.notice] mutableCopy];
     if (self.agent) {
+        self.saved = @"";
+        self.review = [NSTextView scrollableTextView];
+        NSTextView *list = (NSTextView *)self.review.documentView;
+        list.editable = NO;
+        list.richText = NO;
+        list.font = [NSFont systemFontOfSize:NSFont.systemFontSize];
+        list.textContainerInset = NSMakeSize(6, 6);
+        [list setAccessibilityLabel:@"Kept references"];
+        self.reviewHeight = [self.review.heightAnchor constraintEqualToConstant:0];
+        self.reviewHeight.active = YES;
+        self.review.hidden = YES;
+        [rows addObject:self.review];
         self.sendURL = [self button:@"Send URL and title" action:@selector(send:)];
-        self.selection = [self entry:@"Paste selected page text to include with the URL and title"];
+        self.selection = [self entry:@"Paste optional selected text for this page"];
         self.sendText = [self button:@"Send selection" action:@selector(send:)];
-        [rows addObject:[NSStackView stackViewWithViews:@[self.sendURL, self.selection, self.sendText]]];
+        self.keep = [self button:@"Keep page" action:@selector(keepPage:)];
+        self.keep.toolTip = @"Keep this reference and any pasted text, then browse another page.";
+        self.remove = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
+        self.clear = [self button:@"Clear all" action:@selector(clearPages:)];
+        self.finish = [self button:@"Add to draft" action:@selector(finishPages:)];
+        self.finish.toolTip = @"Return only the kept references. Nothing is posted.";
+        self.remove.hidden = self.clear.hidden = self.finish.hidden = YES;
+        [rows addObject:[NSStackView stackViewWithViews:@[self.sendURL, self.selection, self.keep,
+            self.sendText, self.remove, self.clear, self.finish]]];
     }
     NSView *content = self.window.contentView;
     NSLayoutYAxisAnchor *last = content.topAnchor;
@@ -130,13 +158,14 @@ static const char *utf8(NSString *s) {
     self.reload.enabled = self.opened;
     self.sendURL.enabled = ready;
     self.sendText.enabled = ready;
+    self.keep.enabled = ready;
 }
 
 - (void)showTitle {
     NSString *title = self.web.title ?: @"";
-    self.notice.stringValue = self.agent ?
-        [@"Private · Query and fragment omitted   " stringByAppendingString:title] :
-        [@"Private   " stringByAppendingString:title];
+    if (self.agent) {
+        self.research((__bridge void *)self, utf8(self.saved), -3, utf8(self.web.URL.absoluteString), utf8(title), "");
+    } else self.notice.stringValue = [@"Private   " stringByAppendingString:title];
 }
 
 - (void)observeValueForKeyPath:(NSString *)key ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
@@ -167,7 +196,7 @@ static const char *utf8(NSString *s) {
 }
 
 - (void)send:(NSButton *)sender {
-    if (!self.agent || !self.sendURL.enabled || self.sent || self.web.loading) return;
+    if (!self.agent || self.count || !self.sendURL.enabled || self.sent || self.web.loading) return;
     NSString *url = self.web.URL.absoluteString;
     if (![url isEqualToString:self.address.stringValue]) {
         self.notice.stringValue = @"Open the edited address before sending.";
@@ -176,6 +205,64 @@ static const char *utf8(NSString *s) {
     BOOL text = sender == self.sendText;
     if (!self.capture(utf8(url), utf8(self.web.title), text ? utf8(self.selection.stringValue) : "", text)) {
         self.notice.stringValue = @"Paste up to 4096 bytes of selected text, then try again.";
+        return;
+    }
+    self.sent = YES;
+    [self.window close];
+}
+
+- (void)displaySaved:(NSString *)saved preview:(NSString *)preview count:(int32_t)count {
+    self.saved = saved;
+    self.count = count;
+    self.sendURL.hidden = self.sendText.hidden = count != 0;
+    self.remove.hidden = self.clear.hidden = self.finish.hidden = self.review.hidden = count == 0;
+    self.reviewHeight.constant = count > 1 ? 144 : count ? 78 : 0;
+    NSTextView *list = (NSTextView *)self.review.documentView;
+    list.string = preview;
+    [list scrollRangeToVisible:NSMakeRange(preview.length, 0)];
+    [self.remove removeAllItems];
+    if (!count) { [self showTitle]; return; }
+    [self.remove addItemWithTitle:@"Remove"];
+    for (int32_t i = 1; i <= count; ++i) {
+        NSString *title = [NSString stringWithFormat:@"Remove reference %d", i];
+        NSMenuItem *item = [self.remove.menu addItemWithTitle:title action:@selector(removePage:) keyEquivalent:@""];
+        item.target = self;
+        item.tag = i;
+    }
+    self.finish.title = [NSString stringWithFormat:@"Add %d to draft", count];
+    self.notice.stringValue = [NSString stringWithFormat:@"%d of 5 kept. Only these references will be added to your draft.", count];
+}
+
+- (void)keepPage:(id)sender {
+    if (!self.agent || !self.keep.enabled || self.sent || self.web.loading) return;
+    NSString *url = self.web.URL.absoluteString;
+    if (![url isEqualToString:self.address.stringValue]) {
+        self.notice.stringValue = @"Open the edited address before keeping it.";
+        return;
+    }
+    if (self.research((__bridge void *)self, utf8(self.saved), 0, utf8(url), utf8(self.web.title), utf8(self.selection.stringValue)))
+        self.selection.stringValue = @"";
+}
+
+- (void)removePage:(NSMenuItem *)item {
+    if (!self.agent || self.sent || item.tag < 1 || item.tag > self.count) return;
+    self.research((__bridge void *)self, utf8(self.saved), (int32_t)item.tag, "", "", "");
+}
+
+- (void)clearPages:(id)sender {
+    if (!self.agent || self.sent || !self.count) return;
+    if (self.research((__bridge void *)self, utf8(self.saved), -1, "", "", ""))
+        self.selection.stringValue = @"";
+}
+
+- (void)finishPages:(id)sender {
+    if (!self.agent || self.sent || !self.count) return;
+    if (self.selection.stringValue.length) {
+        self.notice.stringValue = @"Keep the current page to include the pasted text, or clear the text first.";
+        return;
+    }
+    if (!self.research((__bridge void *)self, utf8(self.saved), -2, "", "", "")) {
+        self.notice.stringValue = @"Could not return the references. Try again.";
         return;
     }
     self.sent = YES;
@@ -250,7 +337,17 @@ static const char *utf8(NSString *s) {
 }
 @end
 
-int32_t bp_browser_open(const char *url, int32_t agent, BPAllowed allowed, BPSend send) {
+void bp_browser_report(void *owner, const char *message) {
+    BPBrowser *host = (__bridge BPBrowser *)owner;
+    host.notice.stringValue = [NSString stringWithUTF8String:message];
+}
+
+void bp_browser_review(void *owner, const char *saved, const char *preview, int32_t count) {
+    BPBrowser *host = (__bridge BPBrowser *)owner;
+    [host displaySaved:[NSString stringWithUTF8String:saved] preview:[NSString stringWithUTF8String:preview] count:count];
+}
+
+int32_t bp_browser_open(const char *url, int32_t agent, BPAllowed allowed, BPSend send, BPResearch research) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -258,6 +355,7 @@ int32_t bp_browser_open(const char *url, int32_t agent, BPAllowed allowed, BPSen
         host.agent = agent != 0;
         host.allowed = allowed;
         host.capture = send;
+        host.research = research;
         [host present:[NSString stringWithUTF8String:url]];
         [NSApp run];
         return host.agent && !host.sent ? 3 : 0;

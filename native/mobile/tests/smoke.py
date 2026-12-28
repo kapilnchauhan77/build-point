@@ -8,6 +8,7 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 import secrets
 import selectors
+import shutil
 import subprocess
 import tempfile
 import time
@@ -168,15 +169,178 @@ def run(binaries, temp):
         check(not output and not errors, "unexpected mobile logging")
 
 
+def paired(binaries, temp):
+    # Exercise the dispatcher deterministically. This private installation has
+    # no worker or provider CLI. The test acts as a worker only through the
+    # core's normal lease protocol, with no credential files or shell commands.
+    fixture = temp / "private-bin"
+    fixture.mkdir()
+    for name in ("build-point-mobile", "build-point-core"):
+        shutil.copy(binaries / name, fixture / name)
+    mobile = fixture / "build-point-mobile"
+    profile = temp / "owner"
+    env = {"BUILD_POINT_HOME": str(profile), "HOME": str(temp), "PATH": str(fixture)}
+    common = dict(env=env, cwd=temp, timeout=10, capture_output=True, text=True, check=True)
+
+    def control(*args, ok=True):
+        proc = subprocess.run([mobile, *args], stdin=subprocess.DEVNULL, **common)
+        reply = json.loads(proc.stdout)
+        check(not proc.stderr and reply["ok"] == ok, "unexpected owner control result")
+        check(bool(reply["error"]) != ok, "unexpected pairing error")
+        if not ok or args[0] == "--unpair":
+            check(not reply["token"], "a failed or cleared pairing returned a code")
+        return reply["token"]
+
+    def core(op, ok=True, **params):
+        q = json.dumps(dict(op=op, **params)) + "\n"
+        response = subprocess.run([fixture / "build-point-core"], input=q, **common)
+        answer = json.loads(response.stdout)
+        check(answer["ok"] == ok, f"unexpected fixture core response to {op}")
+        return answer
+
+    project = temp / "owner-project"
+    project.mkdir()
+    p = core("project", path=str(project), title="Owner test", write=True)["project"]
+    thread = core("thread", project=p, title="Only <this> thread")["thread"]
+    sibling = core("thread", project=p, title="Sibling private")["thread"]
+    core("post", thread=sibling, body="Outside the pairing", client="a", agent="review")
+    sibling_job = core("read", thread=sibling)["jobs"][0]
+    guest = core("grant", thread=thread, role="contributor", name="Phone guest")
+    args = ("--pair", str(thread), "--claude-account", "blue", "--codex-account", "red")
+    control(*args, ok=False)
+    server = subprocess.Popen([mobile], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env=env, cwd=temp)
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(server.stderr, selectors.EVENT_READ)
+            check(selector.select(8), "owner server did not start")
+        check(server.stderr.readline().startswith(b"Build Point mobile at "), "owner service unavailable")
+        check((profile / "phone.sock").stat().st_mode & 0o777 == 0o600, "control socket permissions")
+        visitor, owner, another = Browser(server), Browser(server), Browser(server)
+        visitor.join(guest["token"])
+        message = "Check <first> & keep this\nline exactly ★  "
+        visitor.send(ROOT + "post", visitor.draft(message), 303)
+        line = core("read", thread=thread)["lines"][0]["id"]
+        control("--pair", "0", ok=False)
+        control("--pair", "999999", ok=False)
+        control("--pair", str(thread), "--codex-account", "../bad", ok=False)
+        old = control(*args)
+        token = control(*args)
+        check(old != token and len(token) == 70 and token.startswith("owner-"), "owner code format")
+        for entry in profile.rglob("*"):
+            if entry.is_file():
+                contents = entry.read_bytes()
+                check(token.encode() not in contents and old.encode() not in contents, "owner code persisted")
+        for route in ("tasks", "tasks/paused"):
+            visitor.send(ROOT + route, status=403)
+        visitor_feed = visitor.send()
+        hidden = Forms(visitor_feed).forms[ROOT + "leave"]
+        check("Only &lt;this&gt;" not in visitor_feed and token not in visitor_feed, "owner details in guest feed")
+        for route, changes in (
+            ("review", dict(line=line, codex=1)),
+            ("cancel", dict(job=sibling_job["id"])),
+            ("send", dict(client=secrets.token_hex(32), body="attempt", claude=1)),
+            ("confirm", dict(action=secrets.token_hex(32), confirm=1, write=1)),
+            ("join", dict(token=token)),
+        ):
+            visitor.send(ROOT + route, dict(hidden, **changes), 403)
+        invalid = Forms(another.send()).forms[ROOT + "join"]
+        another.send(ROOT + "join", dict(invalid, token=old), 403)
+        view = owner.join(token)
+        check("Paired owner" in view and "Only &lt;this&gt;" in view and "Outside the pairing" not in view,
+              "pairing escaped the selected thread")
+        invalid = Forms(another.send()).forms[ROOT + "join"]
+        another.send(ROOT + "join", dict(invalid, token=token), 403)
+        review = Forms(view).forms[ROOT + "review"]
+        check(int(review["line"]) == line, "wrong guest line")
+        owner.send(ROOT + "review", dict(review, line=sibling_job["line"], codex=1), 403)
+        owner.send(ROOT + "cancel", dict(Forms(owner.send()).forms[ROOT + "leave"], job=sibling_job["id"]), 403)
+
+        def plan():
+            form = Forms(owner.send()).forms[ROOT + "review"]
+            choose = owner.send(ROOT + "review", form)
+            check("blue" in choose and "red" in choose and "http-equiv" not in choose, "paired providers")
+            dispatch = Forms(choose).forms[ROOT + "review"]
+            preview = owner.send(ROOT + "review", dict(dispatch, claude=1, codex=1))
+            check("Check &lt;first&gt; &amp; keep this\nline exactly ★  " in preview and
+                  'name="write"' in preview and "http-equiv" not in preview, "exact review and consent")
+            return Forms(preview).forms[ROOT + "confirm"]
+
+        first = plan()
+        for changes in (dict(account="red"), dict(body="rewritten"), dict(thread=sibling),
+                        dict(codex=1), dict(job=1), dict(line=1), dict(op="retry")):
+            owner.send(ROOT + "confirm", dict(first, confirm=1, write=1, **changes), 400)
+        owner.send(ROOT + "confirm", dict(first, confirm=1), 403)
+        owner.send(ROOT + "confirm", dict(first, confirm=1, write=1), 403)
+        check(not core("read", thread=thread)["jobs"], "unconfirmed work was queued")
+        approved = dict(plan(), confirm=1, write=1)
+        owner.send(ROOT + "confirm", approved, 303)
+        owner.send(ROOT + "confirm", approved, 403)
+        jobs = core("read", thread=thread)
+        check(len(jobs["lines"]) == 1 and len(jobs["jobs"]) == 2, "guest approval duplicated work")
+        check(all(j["line"] == line for j in jobs["jobs"]), "jobs refer to the wrong message")
+        tasks = owner.send(ROOT + "tasks")
+        check("queued" in tasks and "blue" in tasks and "red" in tasks and "http-equiv" in tasks,
+              "task monitoring")
+        check("http-equiv" not in owner.send(ROOT + "tasks/paused"), "paused tasks refresh")
+        # Remove the unrelated earlier job with local authority only.
+        check(core("read", thread=sibling)["jobs"][0]["state"] == "queued", "cross-thread cancellation")
+        core("cancel", thread=sibling, job=sibling_job["id"])
+        read = core("claim")["job"]
+        check(read["agent"] == "claude" and read["body"] == message and read["account"] == "blue"
+              and not read["write"], "Claude did not receive the reviewed message and bound account")
+        session = "01234567-89ab-4def-8123-456789abcdef"
+        core("complete", job=read["id"], lease=read["lease"], body="Synthetic read", session=session)
+        active = core("claim")["job"]
+        check(active["agent"] == "codex" and active["body"] == message and active["account"] == "red"
+              and active["write"], "Codex write confirmation or bound login was lost")
+        tasks = owner.send(ROOT + "tasks")
+        check("running" in tasks and "complete" in tasks, "active jobs are missing")
+        for value in (session, active["lease"], token, str(project), "Sibling private"):
+            check(value not in tasks, "task metadata leaked")
+        cancel = Forms(tasks).forms[ROOT + "cancel"]
+        confirm = Forms(owner.send(ROOT + "cancel", cancel)).forms[ROOT + "confirm"]
+        check(core("read", thread=thread)["jobs"][0]["state"] == "running", "cancelled before confirmation")
+        owner.send(ROOT + "confirm", dict(confirm, confirm=1), 303)
+        core("heartbeat", ok=False, job=active["id"], lease=active["lease"])
+        check("cancelled" in owner.send(ROOT + "tasks"), "cancellation was not recorded")
+        posted = Forms(owner.send(ROOT + "compose")).forms[ROOT + "send"]
+        outgoing = owner.send(ROOT + "send", dict(posted, body="Owner task", claude=1))
+        consent = Forms(outgoing).forms[ROOT + "confirm"]
+        owner.send(ROOT + "confirm", dict(consent, confirm=1), 303)
+        tasks = owner.send(ROOT + "tasks")
+        queued = Forms(tasks).forms[ROOT + "cancel"]
+        confirm = Forms(owner.send(ROOT + "cancel", queued)).forms[ROOT + "confirm"]
+        owner.send(ROOT + "confirm", dict(confirm, confirm=1), 303)
+        check(core("read", thread=thread)["jobs"][0]["state"] == "cancelled", "queued cancel failed")
+        pending = dict(plan(), confirm=1, write=1)
+        prior = owner.cookie
+        owner.send(ROOT + "leave", {"csrf": pending["csrf"]}, 303)
+        owner.cookie = prior
+        owner.send(ROOT + "confirm", pending, 403)
+        owner.join(control(*args))
+        pending = dict(plan(), confirm=1, write=1)
+        control("--unpair")
+        owner.send(ROOT + "confirm", pending, 403)
+        check("Invitation token" in owner.send() and "Synthetic read" in visitor.send(), "selective unpair")
+        check(len(core("read", thread=thread)["jobs"]) == 3, "stale action changed a job")
+    finally:
+        server.terminate()
+        output, errors = server.communicate(timeout=5)
+        check(not output and not errors, "unexpected output from pairing server")
+    control(*args, ok=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path)
     binaries = parser.parse_args().binaries.resolve(strict=True)
     for name in ("core", "worker", "mobile"):
         check(os.access(binaries / f"build-point-{name}", os.X_OK), f"missing executable for {name}")
-    with tempfile.TemporaryDirectory(prefix="bp-mobile-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="bp-mobile-", dir="/tmp") as temporary:
         run(binaries, Path(temporary).resolve())
-    print("Mobile smoke passed with two real grants, two local replies, replay protection and revocation.")
+        paired(binaries, Path(temporary).resolve())
+    print("Mobile smoke passed for guest grants, owner pairing, exact approvals, task controls and revocation.")
 
 
 if __name__ == "__main__":

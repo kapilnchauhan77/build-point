@@ -30,8 +30,14 @@ priv fn ticket(job: wire.Job, op: str) -> wire.Request {
 }
 
 priv fn alive(core: std.sys.Command, job: wire.Job) -> bool needs { ProcessAccess } {
-    let response = request(core, ticket(job, "heartbeat")) ?? wire.Response {}
-    response.ok && response.thread == job.thread
+    // A short-lived core or database failure must not kill a healthy turn.
+    // Renew only this exact lease. An unconfirmed renewal still stops it.
+    for attempt in 0..2 {
+        if attempt > 0 { std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 }) }
+        let response = request(core, ticket(job, "heartbeat")) ?? wire.Response {}
+        if response.ok { return response.thread == job.thread }
+    }
+    false
 }
 
 priv fn valid_job(job: wire.Job) -> bool {
@@ -155,33 +161,86 @@ priv fn completion(job: wire.Job, result: Result<Answer, Problem>) -> wire.Reque
     }
 }
 
+// Retry persistence of the exact same result, never the provider command.
+// A lost acknowledgment after commit is harmless because that lease is dead.
+priv fn publish(core: std.sys.Command, job: wire.Job, action: wire.Request)
+    needs { ProcessAccess } fails { Problem } {
+    for attempt in 0..3 {
+        if attempt > 0 { std.sys.Clock.sleep(std.time.Duration { ns: 150_000_000 }) }
+        if (try request(core, action)).is_ok() { return }
+        if !alive(core, job) { return }
+    }
+    if action.op != "complete" { fail .Core }
+    // A permanently rejected result (for example a duplicate provider
+    // session) must not strand the rest of the queue behind a live lease.
+    let failed = ticket(job, "fail")
+    failed.error = "Could not save this provider session or reply. Check the workspace before retrying."
+    let _ = request(core, failed)?
+}
+
+priv fn take(core: std.sys.Command) -> wire.Response needs { ProcessAccess } fails { Problem } {
+    for attempt in 0..3 {
+        if attempt > 0 { std.sys.Clock.sleep(std.time.Duration { ns: 150_000_000 }) }
+        if (try request(core, wire.Request { op: "claim" })) is .Ok(result) { return result }
+    }
+    fail .Core
+}
+
+// A crash can leave a valid lease blocking the next queued job. Elect only
+// one waiter across simultaneous wakeups. The interrupted command itself
+// remains expired and can never be retried by this loop.
+priv fn next_job(core: std.sys.Command, home: str) -> wire.Response needs { WorkerAccess } fails { Problem } {
+    let result = take(core)?
+    if result.job.state != "waiting" { return result }
+    let lock = std.sys.Fs.try_lock_path(std.path.join(home, "queue-wait")) catch { _ => fail .Profile }
+    let .Some(held) = move lock else { return wire.Response { ok: true } }
+    defer held.release()
+    let path = std.path.join(home, "point.sqlite3")
+    let file = std.sys.Fs.lstat(path) catch { _ => fail .Profile }
+    loop {
+        std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000_000 })
+        let .Ok(current) = try std.sys.Fs.lstat(path) else { return wire.Response { ok: true } }
+        if current.file_id() != file.file_id() { return wire.Response { ok: true } }
+        let ready = take(core)?
+        if ready.job.state != "waiting" { return ready }
+    }
+}
+
 priv fn drain() needs { WorkerAccess } fails { Problem } {
     let core = core_command()?
     let profile = data_home()?
+    let exists = std.sys.Fs.exists(profile) catch { _ => fail .Profile }
+    if !exists { return }
+    let home = private_dir(profile)?
     loop {
-        let job = request(core, wire.Request { op: "claim" })?.job
-        if job.id == 0 { return }
-        let home = private_dir(profile)?
+        let picked = next_job(core, home)?
+        let job = picked.job
+        if job.id == 0 {
+            if job.state == "scan" { continue }
+            return
+        }
+        if !picked.jobs.is_empty() {
+            // The core saw another compatible job after reserving ours.
+            // A failed wake leaves it available for this worker's next pass.
+            let wake = core.clone()
+            wake.args = ["--wake"]
+            let _ = exchange(wake, "", 64, HEARTBEAT) { true } ?? ""
+        }
         let result = try perform(core, home, job)
         let action = completion(job, result) catch {
             Problem.LostLease => continue,
             other => fail other,
         }
-        // Cancellation may race a final event. The core still fences every
-        // completion. Never repeat a command or publish a stale reply.
-        let _ = request(core, action) catch {
-            Problem.Core => {
-                if !alive(core, job) { continue }
-                fail .Core
-            },
-            other => fail other,
-        }
+        publish(core, job, action)?
     }
 }
 
 // A failed provider turn does not strand unrelated queued work.
 pub fn main() -> u8 {
     provide { std.sys.Host } {
+        if std.sys.Env.arg(0) == .Some("--providers") && std.sys.Env.arg(1).is_none() {
+            return report_providers()
+        }
         if std.sys.Env.arg(0).is_some() { return 2 }
         drain() catch {
             _ => {

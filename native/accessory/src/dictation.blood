@@ -14,8 +14,9 @@ priv fn dictate(tools: Tools) -> str needs { Access } fails { Issue } {
     }
     let _ = run(command(tools.recorder, args, 15), 1024, .Transcription)?
     file_header(audio, "RIFF", 524_288)?
-    let transcript = run(command(tools.recognizer,
-        ["-m", tools.model.clone(), "-f", audio.clone(), "-nt", "-np", "-t", "2"], 90), 4096, .Transcription)?
+    let flags: Vec<str> = ["-m", tools.model.clone(), "-f", audio.clone(), "-nt", "-np", "-t", "2"]
+    if tools.multilingual { flags.push("-l"); flags.push("auto") }
+    let transcript = run(command(tools.recognizer, flags, 90), 4096, .Transcription)?
     let draft = transcript.trim()
     if !printable(draft, true) { fail .Transcription }
     draft

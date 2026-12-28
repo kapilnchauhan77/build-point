@@ -1,0 +1,158 @@
+namespace mobile
+
+priv fn display_agent(agent: str) -> str {
+    match agent {
+        "codex" => "Codex", "claude" => "Claude",
+        "review" => "Review", "navigator" => "Navigator", _ => "Agent",
+    }
+}
+
+priv fn agent_details(agent: str, account: str, write: bool) -> str {
+    if agent == "navigator" || agent == "review" { return "Local · Read only" }
+    let user = if account.is_empty() { "Default login" } else { html(account) }
+    let mode = if write && agent == "codex" { "Can edit files" } else { "Read only" }
+    "$user · $mode"
+}
+
+priv fn task_summary(view: wire.Response) -> str {
+    let active: u64 = 0
+    let failed: u64 = 0
+    for job in view.jobs {
+        if job.state == "running" || job.state == "queued" { active += 1 }
+        if job.state == "failed" || job.state == "expired" { failed += 1 }
+    }
+    let summary = if active > 0 || failed > 0 {
+        "$active active · $failed need attention"
+    } else { "View recent activity" }
+    """
+    <a class="tasks" href="/mobile/tasks"><strong>Tasks</strong>
+    <span>$summary</span><b aria-hidden="true">→</b></a>
+    """
+}
+
+priv fn assignment(agent: str, claude: str, codex: str, write: bool) -> str {
+    if agent == "codex" { agent_details(agent, codex, write) }
+    else { agent_details(agent, claude, false) }
+}
+
+priv fn tasks(view: wire.Response, csrf: str, now: u64, live: bool) -> str {
+    let toggle = if live {
+        r#"<a class="live" href="/mobile/tasks/paused">Live · Pause</a>"#
+    } else { r#"<a class="quiet" href="/mobile/tasks">Resume live</a>"# }
+    let content = """
+        ${bar(csrf)}${heading(view)}
+        <nav><h2>Recent tasks</h2>$toggle</nav>
+        """
+    if view.jobs.is_empty() { content.push(r#"<p class="empty">No agent tasks yet.</p>"#) }
+    for job in view.jobs {
+        let active = job.state == "queued" || job.state == "running"
+        let problem = job.state == "expired" || job.state == "failed"
+        let style = if active { "working" } else if problem { "failed" } else { "done" }
+        let status = if job.state == "expired" { "interrupted" } else { html(job.state) }
+        content.push("""
+            <article class="task"><div class="by"><strong>${display_agent(job.agent)}</strong>
+            <span class="$style">$status</span><time>${age(job.updated, now)}</time></div>
+            <p>${agent_details(job.agent, job.account, job.write)}</p>
+            <p>Task #${job.id} · Message #${job.line}</p>
+            """)
+        if active {
+            content.push("""
+                <form method="post" action="/mobile/cancel">
+                <input type="hidden" name="csrf" value="$csrf">
+                <input type="hidden" name="job" value="${job.id}">
+                <button type="submit" class="quiet danger">Review cancellation →</button></form>
+                """)
+        } else if problem {
+            content.push("<p>Check the workspace on your desktop before retrying.</p>")
+        }
+        content.push("</article>")
+    }
+    content.push(r#"<footer><a class="button" href="/mobile/">Back to thread <span aria-hidden="true">↖</span></a></footer>"#)
+    frame(content, live)
+}
+
+priv fn owner_choices(scope: Owner, selected: Vec<str>) -> str {
+    let result = """
+        <fieldset><legend>Agents</legend>
+        <p>Claude and Codex may send project data to their providers. Review and Navigator run locally.</p>
+        <div class="agents">
+        """
+    for agent in ["codex", "claude", "review", "navigator"] {
+        let checked = if selected.contains(agent) { " checked" } else { "" }
+        result.push("""
+            <label class="choice"><input type="checkbox" name="$agent" value="1"$checked>
+            <span>${display_agent(agent)}<em>${assignment(agent, scope.claude, scope.codex, scope.write)}</em></span></label>
+            """)
+    }
+    result.push("</div></fieldset>")
+    result
+}
+
+priv fn preview(name: str, body: str) -> str {
+    """
+    <article class="review"><div class="by"><strong><bdi>${html(name)}</bdi></strong>
+    <time>${body.len()} bytes</time></div><div class="text" dir="auto">${html(body)}</div></article>
+    """
+}
+
+priv fn choose(view: wire.Response, csrf: str, line: wire.Line, scope: Owner) -> str {
+    frame("""
+        ${bar(csrf)}${heading(view)}<h2 class="section">Guest message #${line.id}</h2>
+        ${preview(line.author, line.body)}
+        <form method="post" class="compose" action="/mobile/review">
+        <input type="hidden" name="csrf" value="$csrf"><input type="hidden" name="line" value="${line.id}">
+        ${owner_choices(scope, [])}<button type="submit" class="button">Review approval →</button>
+        <a class="quiet" href="/mobile/">Back to thread</a></form>
+        """)
+}
+
+priv fn confirmation(view: wire.Response, csrf: str, pending: Pending) -> str {
+    let q = pending.request
+    let token = """
+        <input type="hidden" name="csrf" value="$csrf">
+        <input type="hidden" name="action" value="${pending.id}">
+        """
+    let content = "${bar(csrf)}${heading(view)}"
+    let submit = ""
+    if q.op == "cancel" {
+        let job = pending.job
+        submit = "Cancel task"
+        content.push("""
+            <h2 class="section">Cancel task #${job.id}?</h2>
+            <article><strong>${display_agent(job.agent)} · ${html(job.state)}</strong>
+            <p>${agent_details(job.agent, job.account, job.write)}</p>
+            <p>Message #${job.line}</p></article>
+            <p>Cancellation blocks new results. A running provider may take a few seconds to stop.
+            Changes already made to files will remain.</p>
+            """)
+    } else {
+        let guest = q.op == "approve"
+        let title = if guest { "Approve guest message #${q.line}?" } else { "Send to agents?" }
+        let name = if guest { pending.author.clone() } else { "You" }
+        submit = if guest { "Approve and run" } else { "Send and run" }
+        content.push("<h2 class=\"section\">$title</h2>${preview(name, q.body)}")
+        for agent in q.agents {
+            content.push("""
+                <p class="selection"><strong>${display_agent(agent)}</strong>
+                <span>${assignment(agent, q.claude_account, q.codex_account, q.write)}</span></p>
+                """)
+        }
+        if q.agents.contains("claude") || q.agents.contains("codex") {
+            content.push("<p>Selected providers may receive project data.</p>")
+        }
+    }
+    let consent = if q.write {
+        """
+        <label class="choice consent"><input type="checkbox" name="write" value="1" required>
+        Allow Codex to edit files in this project</label>
+        """
+    } else { "" }
+    let kind = if q.op == "cancel" { "button stop" } else { "button" }
+    content.push("""
+        <form method="post" action="/mobile/confirm" class="compose">$token$consent
+        <button class="$kind" name="confirm" value="1" type="submit">$submit</button></form>
+        <form method="post" action="/mobile/discard" class="discard">$token
+        <button class="quiet" type="submit">Go back without changes</button></form>
+        """)
+    frame(content)
+}

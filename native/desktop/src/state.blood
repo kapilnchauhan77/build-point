@@ -55,6 +55,9 @@ priv struct State {
     counter: u64 = 0
     url: str = "https://"
     accounts: Vec<str> = []
+    providers: Vec<str> = []
+    probe: bool = false
+    provider_check: bool = false
     targets: Vec<str> = []
     notice: str = ""
     me: str = "here"
@@ -104,6 +107,20 @@ priv fn can_post(s: State) -> bool {
 priv fn can_run(s: State, name: str) -> bool {
     if guest(s) { return s.snapshot.role == "contributor" && s.snapshot.agents.contains(name) }
     name == "codex" || name == "claude" || name == "review" || name == "navigator"
+}
+
+priv fn missing_cli(s: State, name: str) -> bool {
+    !guest(s) && s.provider_check && (name == "claude" || name == "codex") && !s.providers.contains(name)
+}
+
+priv fn check_tools(mut s: State) -> bool {
+    for target in s.targets {
+        if missing_cli(s, target) {
+            s.notice = "${agent_label(target)} CLI not found. Install it, then refresh Accounts."
+            return false
+        }
+    }
+    true
 }
 
 priv fn toggle(mut items: Vec<str>, name: str) {
@@ -169,7 +186,7 @@ priv fn show(mut s: State, page: Page) {
         if page == .Events { tool(mut s, "rules") }
         if page == .Computer { tool(mut s, "devices") }
         if page == .Extensions { tool(mut s, "inventory") }
-        if page == .Accounts { tool(mut s, "accounts") }
+        if page == .Accounts { tool(mut s, "accounts"); s.probe = true }
     }
     s.next_poll = 0
 }
@@ -209,6 +226,7 @@ priv fn restore_draft(mut s: State) {
 
 priv fn switch_to(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
+        if s.project != project { s.probe = true; s.provider_check = false }
         save_draft(mut s)
         s.thread = thread_id
         s.project = project
@@ -274,6 +292,7 @@ priv fn join(mut s: State) {
 
 priv fn post(mut s: State) {
     if !can_post(s) || s.draft.trim().is_empty() { return }
+    if !check_tools(mut s) { return }
     if s.targets.contains("codex") && s.codex != "" && !s.accounts.contains("codex/${s.codex}") {
         s.notice = "Select an available Codex login in Accounts."
         return
@@ -365,7 +384,11 @@ priv fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .CopyText { id } => for line in s.snapshot.lines {
             if line.id == id { s.copy_now = line.body.clone(); break }
         },
-        .Agent { name } => if can_run(s, name) { toggle(mut s.targets, name); s.client = "" },
+        .Agent { name } => if can_run(s, name) {
+            if missing_cli(s, name) && !s.targets.contains(name) {
+                s.notice = "${agent_label(name)} CLI not found. Install it, then refresh Accounts."
+            } else { toggle(mut s.targets, name); s.client = "" }
+        },
         .Show { page } => if !locked(s) { show(mut s, page) },
         .ToggleWrite => s.writable = !s.writable,
         .ToggleRole => if !locked(s) { forget_code(mut s); s.contributor = !s.contributor; s.offline = false },
@@ -376,6 +399,7 @@ priv fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .Send => if !locked(s) { post(mut s) },
         .Approve { id, write } => if !guest(s) && !locked(s) && s.page == .Detail && !s.targets.is_empty() {
             if approval_mode(s) != .Some(write) || id != s.detail { return }
+            if !check_tools(mut s) { return }
             for line in s.snapshot.lines {
                 if line.id == s.detail && line.kind == "guest" {
                     s.pending = wire.Request { op: "approve", thread: s.thread, line: line.id, write,

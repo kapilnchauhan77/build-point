@@ -1,0 +1,70 @@
+namespace accessory
+
+priv fn fixture_file(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "fixture")?
+}
+
+test "Optional model discovery is private, bounded, and does not replace explicit choices" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-voice-test")?
+        defer tmp.close_quiet()
+        let root = tmp.join("private voice")?
+        let model = "$root/models/ggml-tiny-q5_1.bin"
+        let cli = "$root/bin/whisper-cli"
+        for path in [root.clone(), "$root/bin", "$root/models"] { std.sys.Fs.create_dir_mode(path, 0o700)? }
+        fixture_file(cli, 0o700)?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(model), .CreateNew, 0o600)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, "lmgg")?
+        let missing = Tools { recorder: "recorder" }
+        add_voice(mut missing, root, true)
+        assert !capabilities(missing).contains("dictate")
+        // A sparse header-only fixture. No microphone, model or child runs.
+        std.sys.Fs.write_at(fd, 32_152_672, "x")?
+        let picked = Tools { recorder: "recorder" }
+        add_voice(mut picked, root, true)
+        assert picked.model == model && picked.recognizer == cli && picked.multilingual
+        assert capabilities(picked).contains("dictate")
+        let custom = Tools { model: "/local/model", speech: "/usr/bin/say" }
+        add_voice(mut custom, root, false)
+        assert custom.model == "/local/model" && custom.speech == "/usr/bin/say"
+        assert custom.speech_data.is_empty() && !custom.multilingual
+        std.sys.Fs.remove(cli)?
+        std.sys.Fs.symlink(model, cli)?
+        let linked = Tools { recorder: "recorder" }
+        add_voice(mut linked, root, true)
+        assert !capabilities(linked).contains("dictate")
+        let alt = tmp.join("redirected")?
+        std.sys.Fs.symlink(root, alt)?
+        let redirect = Tools {}
+        add_voice(mut redirect, alt, true)
+        assert redirect.model.is_empty()
+    }
+}
+
+test "Private speech requires the local voice data and all runtime libraries" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-speech-test")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        for name in ["lib", "bin", "share", "share/espeak-ng-data"] {
+            std.sys.Fs.create_dir_mode("$root/$name", 0o700)?
+        }
+        for name in ["phontab", "phonindex", "phondata", "en_dict"] {
+            fixture_file("$root/share/espeak-ng-data/$name", 0o600)?
+        }
+        for name in ["libespeak-ng.so.1", "libpcaudio.so.0", "libsonic.so"] {
+            fixture_file("$root/lib/$name", 0o600)?
+        }
+        let exe = "$root/bin/espeak-ng"
+        fixture_file(exe, 0o600)?
+        assert !private_synth(root)
+        std.sys.Fs.remove(exe)?
+        fixture_file(exe, 0o700)?
+        assert private_synth(root)
+        std.sys.Fs.remove("$root/lib/libpcaudio.so.0")?
+        assert !private_synth(root)
+    }
+}

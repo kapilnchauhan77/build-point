@@ -1,6 +1,7 @@
 namespace point
 
 const LEASE_MS: u64 = 60_000
+const MOVED: str = "The original project directory was moved or replaced."
 
 // Expiration removes write authority irrevocably. Only an explicit owner retry
 // can put the interrupted job back in the queue, with a fresh random lease.
@@ -20,10 +21,8 @@ priv fn same_directory(path: str, device: str, inode: str) -> bool needs { std.s
 
 // Separate read-only sessions can run concurrently. A waiting writer fences
 // later readers in that project, leaving unrelated projects free to progress.
-priv fn claim(db: u64, now: u64) -> wire.Response needs { Native, std.sys.Fs, std.sys.Random } fails { Issue } {
-    expire(db, now)?
-    for _ in 0..32 {
-        let rows = query(db, """
+priv fn ready(db: u64) -> Vec<Vec<str>> needs { Native } fails { Issue } {
+    query(db, """
             SELECT j.id,j.project,j.thread,j.line,j.agent,j.account,j.writable,p.path,
                    p.device,p.inode,l.body,coalesce(s.session,'')
             FROM jobs j JOIN projects p ON j.project=p.id
@@ -37,13 +36,25 @@ priv fn claim(db: u64, now: u64) -> wire.Response needs { Native, std.sys.Fs, st
                 )
             ) ORDER BY j.id LIMIT 1
             """, [])?
-        if rows.is_empty() { break }
+}
+
+priv fn claim(db: u64, now: u64) -> wire.Response needs { Native, std.sys.Fs, std.sys.Random } fails { Issue } {
+    expire(db, now)?
+    for _ in 0..32 {
+        let rows = ready(db)?
+        if rows.is_empty() {
+            // The last worker may have exited after claiming a job. Leave a
+            // waiting worker only if later work depends on a live lease.
+            let waiting = scalar(db, "SELECT EXISTS(SELECT 1 FROM jobs WHERE state='queued')", [])?
+            if waiting == "1" { return wire.Response { ok: true, job: wire.Job { state: "waiting" } } }
+            return wire.Response { ok: true }
+        }
         let row = rows[0]
         if !same_directory(row[7], row[8], row[9]) {
             apply(db, """
-                UPDATE jobs SET state='failed',updated=?,
-                    error='The original project directory was moved or replaced.' WHERE id=?
-                """, ["$now", row[0].clone()])?
+                UPDATE jobs SET state='failed',updated=?,error=?
+                WHERE project=? AND state='queued'
+                """, ["$now", MOVED, row[1].clone()])?
             continue
         }
         let lease = secret()?
@@ -59,9 +70,19 @@ priv fn claim(db: u64, now: u64) -> wire.Response needs { Native, std.sys.Fs, st
             path: row[7].clone(), body: row[10].clone(), session: row[11].clone(),
             state: "running", started: now, updated: now, lease,
         }
-        return wire.Response { ok: true, job }
+        let result = wire.Response { ok: true, job }
+        // A second worker may start a compatible reader in the very same
+        // post. This is only a hint. Each worker must claim its own lease.
+        if number(scalar(db, "SELECT count(*) FROM jobs WHERE state='running'", [])?)? < 4 {
+            let more = ready(db)?
+            if !more.is_empty() {
+                result.jobs.push(wire.Job { id: number(more[0][0])?, state: "queued" })
+            }
+        }
+        return result
     }
-    wire.Response { ok: true }
+    // Yield the write transaction between batches of moved project roots.
+    wire.Response { ok: true, job: wire.Job { state: "scan" } }
 }
 
 priv fn save_session(db: u64, job: wire.Job, session: str)
@@ -78,7 +99,7 @@ priv fn save_session(db: u64, job: wire.Job, session: str)
     }
 }
 
-priv fn finish_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
+priv fn finish_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native, std.sys.Fs } fails { Issue } {
     if q.job == 0 || q.lease.len() != 64 { fail .Lease }
     let rows = query(db, """
         SELECT thread,agent,account,session FROM jobs
@@ -89,6 +110,16 @@ priv fn finish_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { 
     let thread_id = number(row[0])?
     let reply = wire.Response { ok: true, thread: thread_id }
     if q.op == "heartbeat" {
+        // The worker checks in again after acquiring its file locks. A
+        // project may have been replaced during that wait or an earlier run.
+        let project = one(db, """
+            SELECT p.path,p.device,p.inode FROM projects p JOIN jobs j ON j.project=p.id WHERE j.id=?
+            """, ["${q.job}"])?
+        if !same_directory(project[0], project[1], project[2]) {
+            apply(db, "UPDATE jobs SET state='failed',updated=?,lease='',deadline=0,error=? WHERE id=?",
+                ["$now", MOVED, "${q.job}"])?
+            return wire.Response { error: MOVED }
+        }
         apply(db, "UPDATE jobs SET deadline=?,updated=? WHERE id=?", ["${now + LEASE_MS}", "$now", "${q.job}"])?
     } else if q.op == "complete" {
         if !body_ok(q.body, 65_536) { fail .Body }

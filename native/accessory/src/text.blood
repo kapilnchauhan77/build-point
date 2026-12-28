@@ -33,6 +33,8 @@ priv fn type_line(tools: Tools, text: str) needs { Native, std.sys.Process, std.
 
 priv fn speak(tools: Tools, text: str) needs { std.sys.Process } fails { Issue } {
     if tools.speech.is_empty() { fail .Speech }
-    let args: Vec<str> = if std.os.target() is .MacOs { ["-f", "-"] } else { ["--stdin"] }
+    let args: Vec<str> = if std.os.target() is .MacOs { ["-f", "-"] }
+        else if tools.speech_data.is_empty() { ["--stdin"] }
+        else { ["--path=${tools.speech_data}", "--stdin"] }
     feed(command(tools.speech, args, 90), text)?
 }

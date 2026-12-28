@@ -2,7 +2,10 @@
 
 Install `build-point-worker` next to the regular executable `build-point-core`.
 The core starts the worker when it queues work. Running the worker with no
-arguments drains any remaining jobs and exits when no job is ready.
+arguments drains remaining jobs. Compatible read-only tasks can run together,
+including agents selected in one message. Each active provider session has
+one worker. A project writer waits for readers and excludes other tasks in
+that project while it runs.
 
 ## Choose an agent
 
@@ -24,6 +27,17 @@ The two CLI agents use the installed provider and may send data to its
 service. Put the executable on the app's PATH outside the project directory.
 Each combination of thread, agent and account keeps its own provider session.
 If an existing session cannot be resumed, the job fails.
+
+To check for installed CLI tools, run `build-point-worker --providers` and
+send one JSON line on standard input. Use `{"path":""}` for global discovery
+or supply the absolute project directory to exclude local executables and
+links into the project. The reply lists provider names under `available`.
+The check does not start a provider, inspect a login or touch the queue.
+An available executable still needs a working sign-in.
+
+The worker checks PATH first, followed by common installation directories
+and finally `$HOME/.local/share/build-point-native/providers/bin`. With an
+explicit `BUILD_POINT_HOME`, the supplied PATH is the only search path.
 
 ## Add a local account
 
@@ -74,6 +88,12 @@ to release its lock. If a job fails or expires, inspect the workspace
 before explicitly retrying. The worker does not replay a provider call
 after losing its lease or its acknowledgment.
 
+When a worker exits unexpectedly, the lease can take up to one minute to
+expire. If other queued tasks are waiting on it, one worker stays available
+to pick them up after expiry. The interrupted task itself still requires
+an explicit retry. Temporary storage failures during completion cause the
+worker to retry saving the same reply under the same lease.
+
 ## Offline verification
 
 From `native/`, use `blood test worker`, `blood check worker` and
@@ -82,8 +102,8 @@ From `native/`, use `blood test worker`, `blood check worker` and
 
 To run the cross-platform smoke test, place the core and worker side by side.
 Build `worker.smoke.main` as an executable in that same directory. Run it
-without arguments, or use `--slow` to include cancellation and the replacement
-worker’s lock wait. The runner creates its own private temporary workspace and
+without arguments, or use `--slow` to include concurrent provider turns,
+cancellation and the replacement worker’s lock wait. The runner creates its own private temporary workspace and
 copies itself under both CLI names. Its provider PATH contains only these copies.
 
 For additional synthetic integration tests, build `worker.fixture.main` separately

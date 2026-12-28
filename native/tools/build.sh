@@ -96,6 +96,8 @@ else
   /usr/bin/iconutil -c icns "$icons" -o "$target/build-point.icns"
   payload+=(build-point.icns)
 fi
+[[ $("$target/build-point" --version) == "Build Point Native $(<VERSION)" ]] ||
+  fail "native/VERSION does not match the desktop executable"
 build point.main build-point-core
 for app in worker browser accessory mobile autopilot extensions profiles; do
   build "$app.main" "build-point-$app"

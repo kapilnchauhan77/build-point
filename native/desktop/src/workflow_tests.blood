@@ -135,3 +135,58 @@ test "history browsing preserves the newest cursor and revalidates the guest" {
     event(mut s, .FetchLatest)
     assert !s.previous && s.snapshot.revision == 0
 }
+
+test "phone pairing is only available to the local owner with an open thread and live server" {
+    let s = State { page: .Mobile, thread: 17, server: true }
+    event(mut s, .Tool("pair"))
+    assert s.aux.queued.is_empty() && configure(s, "pair").name.is_empty()
+    s.server_live = true
+    s.token = "guest"
+    event(mut s, .Tool("pair"))
+    assert s.aux.queued.is_empty() && configure(s, "pair").name.is_empty()
+    s.token = ""
+    s.thread = 0
+    event(mut s, .Tool("pair"))
+    assert s.aux.queued.is_empty() && configure(s, "pair").name.is_empty()
+    assert configure(s, "unpair").args[0] == "--unpair"
+    s.thread = 17
+    s.claude = "alpha"
+    s.codex = "beta"
+    assert configure(s, "pair").name.is_empty()
+    s.accounts = ["claude/alpha", "codex/beta"]
+    event(mut s, .Tool("pair"))
+    let request = configure(s, s.aux.queued)
+    assert request.name == "mobile" && request.input.is_empty()
+    assert std.text.join(request.args, " ") == "--pair 17 --claude-account alpha --codex-account beta"
+    show(mut s, .Chat)
+    assert configure(s, "pair").name.is_empty()
+}
+
+test "a one-use phone code stays out of the draft and guest invitation" {
+    let s = State { thread: 1, draft: "unrelated text", server: true, server_live: true, page: .Mobile }
+    let code = "owner-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    owner_code(mut s, "bad")
+    assert s.copy_now.is_empty()
+    owner_code(mut s, code)
+    assert s.copy_now == code && s.draft == "unrelated text" && s.code.is_empty() && s.link.is_empty()
+    show(mut s, .Chat)
+    assert s.copy_now.is_empty()
+}
+
+test "the provider check uses the active project and never sends agent input" {
+    let s = State { project: 9, thread: 8, draft: "private", claude: "alias", provider_check: true, providers: ["codex"] }
+    s.catalog.projects = [wire.Project { id: 6, path: "/other" }, wire.Project { id: 9, path: "/test" }]
+    let request = configure(s, "providers")
+    assert request.name == "worker" && request.args[0] == "--providers"
+    assert request.input == std.json.encode(ProviderCheck { path: "/test" })
+    assert missing_cli(s, "claude") && !missing_cli(s, "review") && !missing_cli(s, "codex")
+    event(mut s, .Agent("claude"))
+    assert s.targets.is_empty() && s.notice.contains("CLI")
+    s.targets = ["claude", "review"]
+    event(mut s, .Send)
+    assert s.pending.op.is_empty() && s.draft == "private"
+    event(mut s, .Agent("claude"))
+    assert !s.targets.contains("claude") && s.targets.contains("review")
+    event(mut s, .Send)
+    assert s.pending.op == "post" && s.pending.agents.len() == 1
+}
