@@ -18,7 +18,7 @@ priv enum Msg {
     FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
     Highlight { mark: Passage }, ClearMark, EndMark, QuoteMark, CopyMark,
     ExpandDraft, InsertFence, FindDraft { thread: u64, action: DraftFindAction },
-    Sidebar, Palette, ClosePalette, Query { text: str }, Cursor { down: bool }, Choose { index: u64 },
+    Sidebar, Drawer, Palette, ClosePalette, Query { text: str }, Cursor { down: bool }, Choose { index: u64 },
     Expand { id: u64 }, NewThread { project: u64 }, Cycle { next: bool },
     Show { page: Page },
     Open { id: u64, project: u64 },
@@ -603,7 +603,13 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             fence_selection(mut s)
             cmds.focus(compose_id(s.thread))
         },
+        .Drawer => {
+            s.nav.drawer = !s.nav.drawer
+            if s.nav.drawer { cmds.focus(drawer_close()) }
+            else if s.page == .Chat && can_post(s) { cmds.focus(compose_id(s.thread)) }
+        },
         .Sidebar => {
+            s.nav.drawer = false
             if guest(s) { s.nav.guest_info = !s.nav.guest_info }
             else { s.nav.hidden = !s.nav.hidden }
         },

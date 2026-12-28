@@ -4,6 +4,7 @@ namespace studio
 // quick switcher shouldn't tear down the current view or clear a form.
 priv struct Navigation {
     hidden: bool = false
+    drawer: bool = false
     guest_info: bool = false
     search: bool = false
     query: str = ""
@@ -220,7 +221,7 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
             v.key(.F(3), ui.Mods {}, .Hit(true))
         }
     }
-    v.key(.Char('b'), mods, .Sidebar)
+    v.key(.Char('b'), mods, rail_toggle(v.width()))
     if s.page == .Chat && can_post(s) {
         if context_allowed(s) {
             v.key(.Char('/'), mods, .Context(.Toggle))

@@ -80,12 +80,12 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
         command_button(mut v, "search", "search", "Search", .Browse(.Search),
             if files.searching { .Active } else { .Quiet }, .Hug, 34.0)
         gap(mut v, "space")
-        if changed && data.git {
+        if changed && data.git && width > 510.0 {
             let branch = fitted(mut v, data.branch, width - 543.0, 13.0, ui.FACE_MEDIUM)
             if !branch.is_empty() { label(mut v, "branch", branch, 13.0, MUTED, ui.FACE_MEDIUM) }
             label(mut v, "added", "+$added", 13.0, PRIMARY, ui.FACE_MONO)
             label(mut v, "removed", "−$removed", 13.0, DANGER, ui.FACE_MONO)
-        } else if !changed {
+        } else if !changed && width > 565.0 {
             icon(mut v, "private", "lock", 14.0, SUBTLE)
             label(mut v, "scope", "Only you can browse files", 12.5, SUBTLE)
         }

@@ -1,0 +1,28 @@
+namespace studio
+
+test "narrow compositor tiles use a temporary sidebar and leave the full-size preference alone" {
+    let s = State { thread: 3, project: 2, live: true, draft: "keep this" }
+    assert side_width(s, 471.0) == 0.0 && side_width(s, 900.0) == 232.0
+    event(mut s, rail_toggle(471.0))
+    assert s.nav.drawer && !s.nav.hidden && s.draft == "keep this"
+    event(mut s, rail_toggle(471.0))
+    assert !s.nav.drawer && !s.nav.hidden
+    event(mut s, rail_toggle(960.0))
+    assert s.nav.hidden && side_width(s, 980.0) == 0.0
+    event(mut s, rail_toggle(471.0))
+    event(mut s, rail_toggle(471.0))
+    assert s.nav.hidden && !s.nav.drawer
+    s.token = "guest"
+    s.nav.guest_info = true
+    assert side_width(s, 470.0) == 0.0 && side_width(s, 980.0) == 241.0
+}
+
+test "a tiled provider login gets its own row without exposing owner accounts to guests" {
+    let s = State { targets: ["codex", "claude"] }
+    assert compact_logins(s, 439.0) && !compact_logins(s, 730.0)
+    s.token = "viewer"
+    assert !compact_logins(s, 439.0)
+    s.token = ""
+    s.targets = ["review"]
+    assert !compact_logins(s, 439.0)
+}

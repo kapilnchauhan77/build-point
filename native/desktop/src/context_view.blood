@@ -13,6 +13,10 @@ priv fn menu_height(s: State, height: f32) -> f32 {
 
 priv fn context_tab(s: State, mut v: ui.View<Msg>, index: u64, icon: str, name: str) {
     let tone = if s.context.cursor == index { Tone.Active } else { Tone.Quiet }
+    if v.width() < 670.0 {
+        icon_button(mut v, "item-$index", icon, name, .Context(.Pick { version: s.context_version, row: index }), tone)
+        return
+    }
     command_button(mut v, "item-$index", icon, name,
         .Context(.Pick { version: s.context_version, row: index }), tone, .Hug, 31.0)
 }
@@ -49,7 +53,7 @@ priv fn context_view(s: State, mut v: ui.View<Msg>, width: f32) {
                 label(mut v, "count", caption, 12.0, SUBTLE)
             }
             gap(mut v, "space")
-            label(mut v, "shortcuts", "↑ ↓ to select    Tab to insert    Esc to close", 12.0, MUTED)
+            label(mut v, "shortcuts", if width < 548.0 { "Tab to insert" } else { "↑ ↓ to select    Tab to insert    Esc to close" }, 12.0, MUTED)
             icon_button(mut v, "close", "x", "Dismiss file suggestions", .Context(.Close), .Quiet, 26.0)
         }
         if n == 0 {

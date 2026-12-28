@@ -1,6 +1,28 @@
 namespace studio
 
+// Tiling compositors can assign a client less than its requested minimum.
+// A drawer keeps the transcript at full width without changing the user's
+// ordinary sidebar preference when the tile is enlarged.
+priv fn tiled(width: f32) -> bool { width < 900.0 }
+priv fn rail_toggle(width: f32) -> Msg { if tiled(width) { .Drawer } else { .Sidebar } }
+
+priv fn drawer_close() -> ui.Id {
+    ui.key("desktop").child("drawer").child("sidebar").child("brand").child("hide")
+}
+
+priv fn side_drawer(s: State, mut v: ui.View<Msg>) {
+    let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x060709, 0.64)), overlay: true })
+    v.row("drawer", ui.Box { h: .Fill, style: shade }) { mut v =>
+        let width = std.num.min(284.0, v.width() - 28.0)
+        sidebar(s, mut v, width)
+        separator(mut v, "line", true)
+        v.col("outside", ui.Box { w: .Fill, h: .Fill }) { mut v => v.decorative() }
+        click(mut v, "Dismiss sidebar", .Drawer)
+    }
+}
+
 priv fn side_width(s: State, width: f32) -> f32 {
+    if tiled(width) { return 0.0 }
     if guest(s) { return if s.nav.guest_info { 241.0 } else { 0.0 } }
     if s.nav.hidden { return 0.0 }
     if width < 975.0 { 232.0 } else if width < 1240.0 { 262.0 } else { 279.0 }
@@ -157,7 +179,8 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, width: f32) {
             logo(mut v)
             title(mut v, "name", "Build Point", 16.5)
             gap(mut v, "gap")
-            icon_button(mut v, "hide", "panel-left-close", "Hide sidebar", .Sidebar, .Subtle, 30.0, 16.0)
+            let close = rail_toggle(v.width())
+            icon_button(mut v, "hide", "panel-left-close", "Hide sidebar", move close, .Subtle, 30.0, 16.0)
         }
         if guest(s) { guest_sidebar(s, mut v) }
         else {

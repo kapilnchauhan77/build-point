@@ -91,6 +91,9 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
         return
     }
     if s.resume_after.is_some() && !(msg is .KeepEditing | .DiscardFile | .SaveFile | .ResumeAfterSave) { return }
+    if s.nav.drawer && (navigates_away(msg) || msg is .Palette | .Refresh | .TaskPrompt) {
+        s.nav.drawer = false
+    }
     if file_dirty(s) && navigates_away(msg) {
         close_palette(mut s)
         s.resume_after = .Some(move msg)

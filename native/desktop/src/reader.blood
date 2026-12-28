@@ -145,12 +145,12 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
         }
         gap(mut v, "gap")
         let fork = selected && !guest(s) && s.project != 0 && !s.deferred_archive
-        if fork && width < 810.0 {
+        if (fork && width < 810.0) || width < 500.0 {
             icon_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
                 if b.finding { .Active } else { .Quiet })
             icon_button(mut v, "wrap", "wrap-text", "Wrap long lines", .WrapSource(s.serial),
                 if s.reader.wrapping { .Active } else { .Quiet })
-            icon_button(mut v, "copy", "copy", "Copy selection", .CopySource(s.serial), .Plain)
+            icon_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" }, .CopySource(s.serial), .Plain)
         } else {
             command_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
                 if b.finding { .Active } else { .Quiet }, .Hug, 32.0)
@@ -159,9 +159,12 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
             command_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" },
                 .CopySource(s.serial), .Plain, .Hug, 32.0, true)
         }
-        if fork { command_button(mut v, "fork", "square-pen", "New thread", .ForkSource(s.serial), .Plain, .Hug, 32.0, true) }
+        if fork && width < 550.0 { icon_button(mut v, "fork", "square-pen", "New thread", .ForkSource(s.serial), .Plain) }
+        else if fork { command_button(mut v, "fork", "square-pen", "New thread", .ForkSource(s.serial), .Plain, .Hug, 32.0, true) }
         if can_post(s) && selected {
-            command_button(mut v, "quote", "quote", "Add to draft", .QuoteCode(s.serial), .Primary, .Hug, 32.0)
+            if width < 405.0 || (s.reader.diff && width < 520.0) {
+                icon_button(mut v, "quote", "quote", "Add to draft", .QuoteCode(s.serial), .Primary)
+            } else { command_button(mut v, "quote", "quote", "Add to draft", .QuoteCode(s.serial), .Primary, .Hug, 32.0) }
         }
     }
     v.col("reader-${s.serial}", ui.Box { h: .Fixed(height) }) { mut v =>

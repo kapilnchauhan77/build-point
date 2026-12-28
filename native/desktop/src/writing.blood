@@ -40,7 +40,7 @@ priv fn writing_header(s: State, mut v: ui.View<Msg>, width: f32) {
         title(mut v, "title", "Draft", 16.0)
         let line_count = std.bytes.count_byte(s.draft, 10u8) + 1
         let lines = if line_count == 1 { "1 line" } else { "$line_count lines" }
-        label(mut v, "lines", "$lines  ·  ${s.draft.len()} bytes", 12.5, MUTED)
+        if width >= 398.0 { label(mut v, "lines", if width < 579.0 { lines.clone() } else { "$lines  ·  ${s.draft.len()} bytes" }, 12.5, MUTED) }
         gap(mut v, "gap")
         let saved = saved_label(s)
         if !saved.is_empty() { label(mut v, "saved", saved, 12.0, if saved == "Unsaved" { WARNING } else { SUBTLE }) }
@@ -52,7 +52,8 @@ priv fn writing_header(s: State, mut v: ui.View<Msg>, width: f32) {
             icon_button(mut v, "code", "code-xml", "Insert code block", .InsertFence)
         }
         if !s.draft.is_empty() { icon_button(mut v, "copy", "copy", "Copy draft", .CopyDraft) }
-        command_button(mut v, "close", "minimize-2", "Back to thread", .ExpandDraft, .Plain, .Hug, 32.0, true)
+        if width < 587.0 { icon_button(mut v, "close", "minimize-2", "Back to thread", .ExpandDraft, .Plain) }
+        else { command_button(mut v, "close", "minimize-2", "Back to thread", .ExpandDraft, .Plain, .Hug, 32.0, true) }
     }
 }
 
@@ -62,7 +63,9 @@ priv fn draft_sizing(s: State, mut v: ui.View<Msg>, width: f32) -> ComposeLayout
     if !s.expanded_draft { return compose_size(s, mut v, width - 10.0, cap) }
     let notice_space = if !s.notice.is_empty() { 47.0 } else { 0.0 }
     let held_space = if s.held.is_empty() { 0.0 } else { 41.0 }
-    let available = std.num.max(90.0, v.height() - 223.0 - notice_space - held_space - menu_height(s, v.height()))
+    let login_space = if compact_logins(s, width) { 30.0 } else { 0.0 }
+    let agent_space = if width < 412.0 { 40.0 } else { 0.0 }
+    let available = std.num.max(90.0, v.height() - 223.0 - notice_space - held_space - menu_height(s, v.height()) - login_space - agent_space)
     let rows = ((available - 2.0 * COMPOSE_Y) / COMPOSE_LINE).to_u64()
     let layout = compose_size(s, mut v, width - 10.0, rows)
     layout.height = available

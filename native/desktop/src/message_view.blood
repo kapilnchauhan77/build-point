@@ -45,17 +45,25 @@ priv fn byline(s: State, mut v: ui.View<Msg>, line: wire.Line, width: f32) {
         avatar(mut v, "avatar", author, agent, guest_post)
         label(mut v, "author", who, 14.0, ink, ui.FACE_SEMIBOLD)
         if guest_post { badge(mut v, "visitor", "Guest", BLUE, 0x233045) }
-        if !time.is_empty() { label(mut v, "time", time, 12.0, SUBTLE) }
+        if !time.is_empty() && (width >= 490.0 || (!guest_post && width >= 390.0)) {
+            label(mut v, "time", time, 12.0, SUBTLE)
+        }
         gap(mut v, "space")
         v.row("actions", ui.Box { w: .Hug, align: .Center, gap: 2.0 }) { mut v =>
             if selected(s.passage, line.id) && !s.passage.search {
-                if can_post(s) { command_button(mut v, "use", "quote", "Quote selection", .QuoteMark, .Active, .Hug, 28.0) }
-                command_button(mut v, "copy-mark", "copy", "Copy", .CopyMark, .Quiet, .Hug, 28.0)
+                if width < 510.0 {
+                    if can_post(s) { icon_button(mut v, "use", "quote", "Quote selection", .QuoteMark, .Active, 28.0) }
+                    icon_button(mut v, "copy-mark", "copy", "Copy selection", .CopyMark, .Quiet, 28.0)
+                } else {
+                    if can_post(s) { command_button(mut v, "use", "quote", "Quote selection", .QuoteMark, .Active, .Hug, 28.0) }
+                    command_button(mut v, "copy-mark", "copy", "Copy", .CopyMark, .Quiet, .Hug, 28.0)
+                }
                 icon_button(mut v, "clear", "x", "Clear selection", .ClearMark, .Quiet, 28.0, 14.0)
                 return
             }
             if guest_post && local {
-                command_button(mut v, "run", "bot", "Ask agents", .Detail(line.id), .Quiet, .Hug, 28.0)
+                if width < 510.0 { icon_button(mut v, "run", "bot", "Ask agents", .Detail(line.id), .Quiet, 28.0) }
+                else { command_button(mut v, "run", "bot", "Ask agents", .Detail(line.id), .Quiet, .Hug, 28.0) }
             }
             if has_links {
                 icon_button(mut v, "links", "link", "Review links", .Detail(line.id), .Quiet, 28.0, 14.0)
