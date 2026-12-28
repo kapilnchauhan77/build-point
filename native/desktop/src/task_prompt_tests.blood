@@ -1,0 +1,67 @@
+namespace studio
+
+priv fn same_provider_jobs() -> wire.Response {
+    wire.Response { ok: true, thread: 8, project: 2, jobs: [
+        wire.Job { id: 7, thread: 8, project: 2, line: 20, agent: "review", state: "running" },
+        wire.Job { id: 6, thread: 8, project: 2, line: 13, agent: "review", state: "running" },
+    ] }
+}
+
+test "fleet can open the earlier of similar tasks and return without editing a draft or acting on the job" {
+    let s = State { live: true, reload: false, project: 3, thread: 9, draft: "local", page: .Fleet }
+    s.fleet = same_provider_jobs()
+    let origin = task_origin(s.fleet.jobs[1], true)
+    event(mut s, .TaskPrompt(origin))
+    assert s.thread == 8 && s.project == 2 && s.page == .Chat && s.pending.op.is_empty()
+    let read = next_request(mut s, 12)
+    assert read.op == "read" && read.resume_draft && read.thread == 8
+    let fresh = same_provider_jobs()
+    fresh.draft_body = "another"
+    assert receive(mut s, read, move fresh, 13)
+    let jump = next_request(mut s, 14)
+    assert jump.op == "thread_context" && jump.line == 13 && jump.thread == 8 && jump.token.is_empty()
+    let context = same_provider_jobs()
+    context.lines = [wire.Line { id: 13, body: "🧰 Review script" }, wire.Line { id: 20, body: "Review other" }]
+    assert receive(mut s, jump, move context, 15)
+    assert recall_active(s) && s.history.id == 13 && s.passage.id == 13 && s.passage.range.end() == "🧰 Review script".len()
+    assert s.draft == "another"
+    event(mut s, .Search(.Results))
+    assert !recall_active(s) && s.page == .Fleet && s.passage.id == 0 && s.pending.op.is_empty()
+    event(mut s, .Open { project: 3, id: 9 })
+    assert s.draft == "local"
+}
+
+test "stale, remote or guest prompt actions never open a local source message" {
+    let s = State { live: true, reload: false, project: 2, thread: 8, page: .Tasks }
+    s.snapshot = same_provider_jobs()
+    let origin = task_origin(s.snapshot.jobs[0], false)
+    s.snapshot.jobs[0].line = 11
+    event(mut s, .TaskPrompt(origin))
+    assert s.page == .Tasks && s.messages.queued.op.is_empty()
+    s.snapshot.jobs[0].line = 20
+    s.aux.peer = "other"
+    event(mut s, .TaskPrompt(origin))
+    assert s.page == .Tasks && s.messages.queued.op.is_empty()
+    s.aux.peer = ""
+    s.token = "guest"
+    event(mut s, .TaskPrompt(origin))
+    assert s.page == .Tasks && s.messages.queued.op.is_empty()
+    s.token = ""
+    event(mut s, .TaskPrompt(origin))
+    assert s.page == .Chat && s.messages.queued.line == 20
+    event(mut s, .Search(.Results))
+    assert s.page == .Tasks && s.messages.queued.op.is_empty() && !recall_active(s)
+}
+
+test "a missing task prompt is never substituted by another message" {
+    let s = State { live: true, reload: false, project: 2, thread: 8, page: .Tasks }
+    s.snapshot = same_provider_jobs()
+    let origin = task_origin(s.snapshot.jobs[0], false)
+    event(mut s, .TaskPrompt(origin))
+    let q = next_request(mut s, 7)
+    assert q.op == "thread_context" && q.line == 20
+    let fresh = same_provider_jobs()
+    fresh.lines = [wire.Line { id: 13, body: "other" }]
+    assert receive(mut s, q, move fresh, 8)
+    assert s.passage.id == 0 && s.history.id == 0 && !s.notice.is_empty()
+}

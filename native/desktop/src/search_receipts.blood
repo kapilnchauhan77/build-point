@@ -75,8 +75,12 @@ priv fn receive_search(mut s: State, q: wire.Request, move r: wire.Response) -> 
     let anchor = HistoryAnchor { id: position }
     if q.line != 0 {
         if s.messages.selected != q.line { return false }
-        let .Some(found) = mark_message(s.messages.items[s.messages.cursor], r.lines) else {
-            s.notice = "This message changed. Refresh the results."
+        let origin = s.messages.origin
+        let highlight = if origin.id != 0 { task_mark(origin, r.lines) }
+            else { mark_message(s.messages.items[s.messages.cursor], r.lines) }
+        let .Some(found) = highlight else {
+            s.notice = if origin.id != 0 { "This prompt is no longer available." }
+                else { "This message changed. Refresh the results." }
             return true
         }
         mark = move found

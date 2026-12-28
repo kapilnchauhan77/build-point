@@ -22,6 +22,7 @@ priv enum Msg {
     Expand { id: u64 }, NewThread { project: u64 }, Cycle { next: bool },
     Show { page: Page },
     Open { id: u64, project: u64 },
+    TaskPrompt { origin: TaskOrigin },
     Project { id: u64 },
     Title { text: str },
     Path { text: str },
@@ -751,6 +752,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Revoke { id } => if !locked(s) && !guest(s) {
             s.pending = wire.Request { op: "revoke", thread: s.thread, grant: id }
         },
+        .TaskPrompt { origin } => open_task_prompt(mut s, origin),
         .Retry { id } => job_control(mut s, id, "retry"),
         .Cancel { id } => job_control(mut s, id, "cancel"),
         .Wake => if !guest(s) { s.wake = true },

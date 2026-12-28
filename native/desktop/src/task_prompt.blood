@@ -1,0 +1,62 @@
+namespace studio
+
+// Keep a stable origin even as a running task changes its position in Fleet.
+// No contents are requested until the local owner opens the source message.
+@derive(Copy, Eq)
+priv struct TaskOrigin {
+    id: u64 = 0
+    project: u64 = 0
+    thread: u64 = 0
+    line: u64 = 0
+    fleet: bool = false
+}
+
+priv fn task_origin(job: wire.Job, fleet: bool) -> TaskOrigin {
+    TaskOrigin { id: job.id, project: job.project, thread: job.thread, line: job.line, fleet }
+}
+
+priv fn listed_origin(data: wire.Response, origin: TaskOrigin) -> bool {
+    if !data.ok || origin.id == 0 || origin.project == 0 || origin.thread == 0 || origin.line == 0 { return false }
+    for job in data.jobs {
+        if job.id == origin.id { return task_origin(job, origin.fleet) == origin }
+    }
+    false
+}
+
+priv fn open_task_prompt(mut s: State, origin: TaskOrigin) {
+    if locked(s) || guest(s) || s.ended || !s.live || !s.aux.peer.is_empty() || s.deferred_archive { return }
+    if origin.fleet {
+        if s.page != .Fleet || !listed_origin(s.fleet, origin) { return }
+    } else {
+        if s.page != .Tasks || s.thread != origin.thread || s.project != origin.project ||
+            s.snapshot.thread != s.thread || s.snapshot.project != s.project || !listed_origin(s.snapshot, origin) {
+            return
+        }
+    }
+    switch_to(mut s, origin.project, origin.thread)
+    s.messages = MessageSearch { origin, selected: origin.line }
+    s.expanded_draft = false
+    close_lookup(mut s)
+    s.passage = Passage {}
+    queue_context(mut s, origin.line, 0, 0)
+}
+
+priv fn task_mark(origin: TaskOrigin, rows: Vec<wire.Line>) -> Option<Passage> {
+    if origin.id == 0 || origin.line == 0 { return .None }
+    for line in rows {
+        if line.id != origin.line { continue }
+        let hi = std.text.floor_char_boundary(line.body, std.num.min(120u64, line.body.len()))
+        if hi == 0 { return .None }
+        let end = ui.doc.boundary(line.body, hi, .After)
+        return .Some(Passage { id: origin.line, search: true, range: ui.FieldSelection { caret: end } })
+    }
+    .None
+}
+
+priv fn task_identity(s: State, mut v: ui.View<Msg>, job: wire.Job, remote: bool) {
+    let name = "Task #${job.id}"
+    label(mut v, "identity", name, 12.5, MUTED, ui.FACE_MONO)
+    if remote || guest(s) || job.line == 0 || job.thread == 0 || job.project == 0 { return }
+    let origin = task_origin(job, s.page == .Fleet)
+    command_button(mut v, "prompt", "message-square", "Prompt #${job.line}", .TaskPrompt(origin), .Quiet, .Hug, 28.0)
+}

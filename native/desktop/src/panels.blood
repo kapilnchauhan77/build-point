@@ -126,6 +126,7 @@ priv fn tasks(s: State, mut v: ui.View<Msg>, data: wire.Response) {
                 if job.account != "" { help(mut v, "account", short(job.account, 18)) }
                 label(mut v, "state", job.state, 13.0, status_color(job.state))
                 gap(mut v, "gap")
+                task_identity(s, mut v, job, remote)
                 if !remote && (job.state == "failed" || job.state == "expired") {
                     action(mut v, "retry", "Retry", .Fixed(67.0), .Retry(job.id), .Active, 28.0)
                 } else if !remote && (job.state == "running" || job.state == "queued") {

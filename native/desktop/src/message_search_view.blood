@@ -89,9 +89,15 @@ priv fn message_context_bar(s: State, mut v: ui.View<Msg>, width: f32) {
     let style = card(mut v)
     v.row("context", ui.Box { h: .Fixed(44.0), align: .Center, gap: 6.0, style,
         pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
-        command_button(mut v, "return", "arrow-left", "Results", .Search(.Results), .Quiet, .Hug, 30.0)
+        let origin = s.messages.origin
+        let back = if origin.id == 0 { "Results" } else if origin.fleet { "Fleet" } else { "Tasks" }
+        command_button(mut v, "return", "arrow-left", back, .Search(.Results), .Quiet, .Hug, 30.0)
         let busy = s.messages.busy
         if busy { label(mut v, "loading", "Opening message…", 13.0, SUBTLE) }
+        else if origin.id != 0 {
+            let title = "Task #${origin.id} prompt"
+            command_button(mut v, "center", "message-square", title, .Search(.Center), .Active, .Hug, 30.0)
+        }
         else {
             let text = fitted(mut v, s.messages.query, std.num.max(88.0, width - 431.0), 13.0, ui.FACE_MEDIUM)
             command_button(mut v, "center", "search", text, .Search(.Center), .Active, .Hug, 30.0)
@@ -103,6 +109,7 @@ priv fn message_context_bar(s: State, mut v: ui.View<Msg>, width: f32) {
         if !busy && s.snapshot.after != 0 {
             command_button(mut v, "later", "chevron-down", "Later", .Search(.Adjacent(false)), .Quiet, .Hug, 30.0)
         }
-        icon_button(mut v, "dismiss", "x", "Close search results", .Search(.Clear), .Quiet, 28.0)
+        let hide = if origin.id == 0 { "Close search results" } else { "Close task prompt" }
+        icon_button(mut v, "dismiss", "x", hide, .Search(.Clear), .Quiet, 28.0)
     }
 }
