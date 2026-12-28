@@ -1,0 +1,185 @@
+namespace studio
+
+// Local path completion never sends a file or changes recipients. A menu
+// belongs to the exact thread and insertion point that opened it.
+@derive(Copy, Eq)
+priv enum ContextKind { Closed, Tools, Paths }
+
+priv struct ContextMenu {
+    kind: ContextKind = .Closed
+    project: u64 = 0
+    thread: u64 = 0
+    start: u64 = 0
+    caret: u64 = 0
+    query: str = ""
+    cursor: u64 = 0
+    paths: Vec<str> = []
+    total: u64 = 0
+    loading: bool = false
+    failed: bool = false
+}
+
+@derive(Copy)
+priv enum ContextAction {
+    Toggle, Close, Move { next: bool }, Accept, Lookup { version: u64 }
+    Pick { version: u64, row: u64 }
+}
+
+priv fn context_allowed(s: State) -> bool {
+    s.page == .Chat && s.project != 0 && !guest(s) && !s.ended && can_post(s) &&
+        !s.nav.search && !draft_finding(s) && s.editor.marked.is_empty()
+}
+
+priv fn context_open(s: State) -> bool {
+    let menu = s.context
+    if menu.kind == .Closed || !context_allowed(s) || s.thread != menu.thread || s.project != menu.project {
+        return false
+    }
+    if menu.kind == .Tools { return true }
+    let sel = compose_range(s)
+    menu.start < menu.caret && menu.caret <= s.draft.len() && sel.empty() && sel.caret == menu.caret &&
+        std.text.floor_char_boundary(s.draft, menu.start) == menu.start &&
+        std.text.floor_char_boundary(s.draft, menu.caret) == menu.caret &&
+        s.draft[menu.start..menu.caret] == "@${menu.query}"
+}
+
+priv fn close_context(mut s: State) {
+    if s.aux.queued == "suggest" { s.aux.queued = "" }
+    s.context_version += 1
+    s.context = ContextMenu {}
+}
+
+priv fn at_boundary(text: str, pos: u64) -> bool {
+    if pos == 0 { return true }
+    let b = text.byte(pos - 1)
+    b == ' ' || b == '\n' || b == '\t' || b == '(' || b == '[' || b == '{' || b == '"'
+}
+
+priv fn context_query(mut s: State, start: u64, mut cmds: ui.Cmds<Msg>) {
+    close_context(mut s)
+    if !context_allowed(s) { return }
+    let sel = compose_range(s)
+    let caret = sel.caret
+    if !sel.empty() || caret <= start || caret > s.draft.len() || caret - start > 257 ||
+        s.draft.byte(start) != '@' || !at_boundary(s.draft, start) { return }
+    let query = s.draft[start + 1..caret].clone()
+    if query.contains(" ") || query.contains("\n") || query.contains("\t") || query.contains("@") ||
+        query.contains("\\") || query.starts_with("/") || query.starts_with(".") || query.contains("..") { return }
+    s.context = ContextMenu { kind: .Paths, project: s.project, thread: s.thread, start, caret,
+        query: move query, loading: true }
+    cmds.after(std.time.Duration { ns: 85_000_000 }, .Context(.Lookup(s.context_version)))
+}
+
+priv fn context_typing(mut s: State, thread: u64, move edit: ComposeEdit, mut cmds: ui.Cmds<Msg>) {
+    if s.page != .Chat || thread != s.thread || !can_post(s) { return }
+    let start = s.context.start
+    let at = if edit is .Insert { text } { text == "@" && s.editor.marked.is_empty() } else { false }
+    let updating = s.context.kind == .Paths && context_open(s) && (edit is .Insert | .Delete)
+    let keep = edit is .Blur | .Release | .Scroll | .Copy
+    let old = compose_range(s)
+    compose_edit(mut s, thread, move edit)
+    if keep { return }
+    let next = compose_range(s)
+    if at && next.caret == old.start() + 1 {
+        context_query(mut s, old.start(), mut cmds)
+    } else if updating { context_query(mut s, start, mut cmds) }
+    else if s.context.kind != .Closed { close_context(mut s) }
+}
+
+priv fn path_reference(path: str) -> str {
+    if path.contains("`") { return std.json.encode(path) }
+    "`$path`"
+}
+
+priv fn add_path(mut s: State, index: u64, mut cmds: ui.Cmds<Msg>) {
+    if !context_open(s) || s.context.kind != .Paths || index >= s.context.paths.len() { return }
+    let path = path_reference(s.context.paths[index])
+    let previous = compose_range(s)
+    let at = previous.end()
+    let space = if at == s.draft.len() || !at_boundary(s.draft, at + 1) { " " } else { "" }
+    let word = "$path$space"
+    if s.draft.len() - (at - s.context.start) + word.len() > wire.PROMPT_LIMIT {
+        s.notice = "This path would exceed the draft limit."
+        return
+    }
+    s.editor.range = ui.FieldSelection { anchor: s.context.start, caret: at }
+    close_context(mut s)
+    compose_edit(mut s, s.thread, .Insert(move word))
+    cmds.focus(compose_id(s.thread))
+}
+
+priv fn context_choice(mut s: State, index: u64, mut cmds: ui.Cmds<Msg>) {
+    if !context_open(s) { return }
+    if s.context.kind == .Paths { add_path(mut s, index, mut cmds); return }
+    if locked(s) { return }
+    close_context(mut s)
+    if index == 0 {
+        let sel = compose_range(s)
+        let prefix = if at_boundary(s.draft, sel.start()) { "@" } else { " @" }
+        let tip = sel.start() + prefix.len()
+        compose_edit(mut s, s.thread, .Insert(move prefix))
+        if tip == compose_range(s).caret { context_query(mut s, tip - 1, mut cmds) }
+        cmds.focus(compose_id(s.thread))
+        return
+    }
+    if index == 1 || index == 2 {
+        show(mut s, .Files)
+        if index == 2 { file_action(mut s, .Switch(true), mut cmds) }
+        cmds.focus(file_search_id())
+    } else if index == 3 { show(mut s, .Browser); focus_entry(s, mut cmds) }
+    else if index == 4 { show(mut s, .Extensions) }
+    else if index == 5 { show(mut s, .Tools) }
+}
+
+priv fn context_action(mut s: State, move action: ContextAction, mut cmds: ui.Cmds<Msg>) {
+    if action is .Toggle && draft_finding(s) { draft_find_action(mut s, s.thread, .Close, mut cmds) }
+    if !context_allowed(s) { return }
+    if action is .Toggle | .Close {
+        let open = action is .Toggle && s.context.kind != .Tools
+        close_context(mut s)
+        if open { s.context = ContextMenu { kind: .Tools, project: s.project, thread: s.thread } }
+        cmds.focus(compose_id(s.thread))
+        return
+    }
+    if !context_open(s) { return }
+    match move action {
+        .Lookup { version } => if version == s.context_version && s.context.kind == .Paths && s.context.loading {
+            if !s.aux.queued.is_empty() {
+                cmds.after(std.time.Duration { ns: 120_000_000 }, .Context(.Lookup(version)))
+            } else { s.aux.queued = "suggest" }
+        },
+        .Move { next } => {
+            let count = if s.context.kind == .Tools { 6u64 } else { s.context.paths.len() }
+            if count == 0 { return }
+            let i = s.context.cursor
+            s.context.cursor = if next { (i + 1) % count } else if i == 0 { count - 1 } else { i - 1 }
+        },
+        .Pick { version, row } => if version == s.context_version { context_choice(mut s, row, mut cmds) },
+        .Accept => if s.context.kind == .Paths && !s.context.loading && s.context.paths.is_empty() {
+            close_context(mut s)
+        } else { context_choice(mut s, s.context.cursor, mut cmds) },
+        _ => {},
+    }
+}
+
+priv fn suggest_current(s: State, task: Task) -> bool {
+    task.op == "suggest" && s.page == task.page && s.thread == task.thread && s.context_version == task.revision &&
+        s.context.kind == .Paths && s.context.loading && context_open(s)
+}
+
+priv fn suggest_reply(mut s: State, task: Task, text: str) {
+    if !suggest_current(s, task) { return }
+    s.context.loading = false
+    let .Ok(r) = try std.json.decode<wire.ProjectResponse>(text) else { s.context.failed = true; return }
+    if !r.ok { s.context.failed = true; return }
+    let query = std.text.lower(s.context.query)
+    for priority in 0..3 {
+        for file in r.files {
+            let path = std.text.lower(file.path)
+            let base = std.path.file_name(path) ?? ""
+            let rank = if base == query { 0u64 } else if base.starts_with(query) { 1u64 } else { 2u64 }
+            if rank == priority && !path.is_empty() { s.context.paths.push(file.path.clone()) }
+        }
+    }
+    s.context.total = r.total
+}

@@ -44,12 +44,12 @@ priv fn recipient_names(s: State) -> str {
 priv fn message_hint(s: State) -> str {
     if !s.targets.is_empty() { return "Ask ${recipient_names(s)}…" }
     if guest(s) { return "Write a message to everyone in this thread…" }
-    "Write a note or select agents below…"
+    "Write a note, type @ for files or select agents below…"
 }
 
 priv fn send_button(s: State, mut v: ui.View<Msg>) {
     let sending = s.pending.op == "post" || s.busy == "post"
-    let disabled = draft_finding(s) || s.draft.trim().is_empty() || sending || s.draft.len() > wire.PROMPT_LIMIT
+    let disabled = draft_finding(s) || context_open(s) || s.draft.trim().is_empty() || sending || s.draft.len() > wire.PROMPT_LIMIT
     let name = if sending { "Sending…" } else if s.targets.is_empty() { "Post note" }
         else { "Send to ${recipient_names(s)}" }
     let style = if disabled { fill(mut v, EDGE, 10.0) } else { button_style(mut v, .Primary, false, 10.0) }
@@ -87,7 +87,11 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
                 v.spacer("space", .Fixed(6.0), .Fixed(1.0))
             }
         }
-        if draft_finding(s) {
+        if context_open(s) {
+            let hint = if s.context.kind == .Tools { "← → to select    Enter to open    Esc to close" }
+                else { "Enter to insert    Esc to keep typing" }
+            label(mut v, "hint", hint, 12.0, SUBTLE)
+        } else if draft_finding(s) {
             label(mut v, "hint", "Enter next    Shift+Enter previous    Esc to edit", 12.0, SUBTLE)
         } else if s.draft.len() >= wire.PROMPT_LIMIT * 3 / 4 {
             label(mut v, "limit", "${s.draft.len()} / ${wire.PROMPT_LIMIT} bytes", 12.0,
@@ -115,11 +119,14 @@ priv fn composer(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHos
             .RecoverDraft(s.thread), .Active, .Hug, 30.0)
     }
     v.col("composer-${s.thread}", ui.Box { gap: 3.0 }) { mut v =>
+        context_view(s, mut v, width)
         v.col("entry", ui.Box { style, gap: 8.0, pad: ui.Insets { top: 4.0, left: 5.0, right: 5.0, bottom: 9.0 } }) { mut v =>
             compose_field(s, mut v, message_hint(s), layout)
             v.row("actions", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
                 if !guest(s) {
-                    icon_button(mut v, "add", "plus", "Add context from tools", .Show(.Tools), .Plain, 32.0, 19.0)
+                    let open = context_open(s) && s.context.kind == .Tools
+                    icon_button(mut v, "add", if open { "x" } else { "plus" }, "Add context", .Context(.Toggle),
+                        if open { .Active } else { .Plain }, 32.0, 19.0)
                     let line = fill(mut v, EDGE)
                     block(mut v, "line", .Fixed(1.0), .Fixed(18.0), line)
                 }

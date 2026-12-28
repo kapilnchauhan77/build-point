@@ -24,7 +24,7 @@ priv fn focus_entry(s: State, mut cmds: ui.Cmds<Msg>) {
     if s.page == .Messages { cmds.focus(search_messages_id()); return }
     if s.page == .Files { cmds.focus(file_search_id()); return }
     let name = match s.page {
-        .Project => "path", .Thread => "topic", .Join => "invite-link", _ => "",
+        .Project => "path", .Thread => "topic", .Join => "invite-link", .Browser => "url", _ => "",
     }
     if !name.is_empty() { cmds.focus(chat_id().child("panel-${heading(s)}").child("entry").child(name)) }
 }
@@ -199,10 +199,14 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     }
     v.key(.Char('b'), mods, .Sidebar)
     if s.page == .Chat && can_post(s) {
+        if context_allowed(s) {
+            v.key(.Char('/'), mods, .Context(.Toggle))
+            if context_open(s) { v.key(.Escape, ui.Mods {}, .Context(.Close)) }
+        }
         v.key(.Char('l'), mods, .FocusComposer)
         v.key(.Char('e'), mods, .ExpandDraft)
         v.key(.Char('p'), mods, .Show(.Preview))
-        if s.expanded_draft && !draft_finding(s) { v.key(.Escape, ui.Mods {}, .ExpandDraft) }
+        if s.expanded_draft && !draft_finding(s) && !context_open(s) { v.key(.Escape, ui.Mods {}, .ExpandDraft) }
     }
     if guest(s) { return }
     if s.page == .Messages {

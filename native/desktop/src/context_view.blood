@@ -1,0 +1,94 @@
+namespace studio
+
+priv fn completion_count(s: State, height: f32) -> u64 {
+    let cap = if height < 700.0 { 3u64 } else if height < 820.0 { 4u64 } else { 5u64 }
+    std.num.max(1u64, std.num.min(cap, s.context.paths.len()))
+}
+
+priv fn menu_height(s: State, height: f32) -> f32 {
+    if !context_open(s) { return 0.0 }
+    if s.context.kind == .Tools { return 54.0 }
+    48.0 + completion_count(s, height).to_f32() * 34.0
+}
+
+priv fn context_tab(s: State, mut v: ui.View<Msg>, index: u64, icon: str, name: str) {
+    let tone = if s.context.cursor == index { Tone.Active } else { Tone.Quiet }
+    command_button(mut v, "item-$index", icon, name,
+        .Context(.Pick { version: s.context_version, row: index }), tone, .Hug, 31.0)
+}
+
+priv fn context_view(s: State, mut v: ui.View<Msg>, width: f32) {
+    let h = menu_height(s, v.height())
+    if h == 0.0 { return }
+    let style = card(mut v)
+    if s.context.kind == .Tools {
+        v.row("add", ui.Box { h: .Fixed(h - 3.0), style, gap: 2.0, align: .Center,
+            pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            context_tab(s, mut v, 0, "at-sign", "File path")
+            context_tab(s, mut v, 1, "files", "Files")
+            context_tab(s, mut v, 2, "git-branch", "Changes")
+            context_tab(s, mut v, 3, "globe", "Browser")
+            context_tab(s, mut v, 4, "boxes", "Skills")
+            context_tab(s, mut v, 5, "wrench", "More")
+            gap(mut v, "gap")
+            icon_button(mut v, "close", "x", "Close context menu", .Context(.Close), .Quiet, 28.0)
+        }
+        return
+    }
+    let menu = s.context
+    let rows = completion_count(s, v.height())
+    let n = menu.paths.len()
+    let first = (menu.cursor / rows) * rows
+    v.col("suggestions", ui.Box { style, h: .Fixed(h - 3.0), pad: ui.Insets.xy(9.0, 6.0) }) { mut v =>
+        v.row("top", ui.Box { align: .Center, h: .Fixed(32.0), gap: 7.0 }) { mut v =>
+            icon(mut v, "link", "at-sign", 15.0, PRIMARY)
+            label(mut v, "title", "Insert file path", 13.0, TEXT, ui.FACE_MEDIUM)
+            if n != 0 {
+                let caption = if menu.total > n { "${menu.cursor + 1} of $n · type to narrow" }
+                    else { "${menu.cursor + 1} of $n" }
+                label(mut v, "count", caption, 12.0, SUBTLE)
+            }
+            gap(mut v, "space")
+            label(mut v, "shortcuts", "↑ ↓ to select    Tab to insert    Esc to close", 12.0, MUTED)
+            icon_button(mut v, "close", "x", "Dismiss file suggestions", .Context(.Close), .Quiet, 26.0)
+        }
+        if n == 0 {
+            let text = if menu.loading { "Finding files…" } else if menu.failed { "Couldn’t open the project." }
+                else { "No matching file. Keep typing or press Escape to leave the text as written." }
+            v.row("status", ui.Box { h: .Fixed(34.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                help(mut v, "message", text)
+            }
+        }
+        for i in first..std.num.min(n, first + rows) {
+            let selected = menu.cursor == i
+            let bg = button_style(mut v, if selected { .Active } else { .Quiet })
+            let path = menu.paths[i]
+            let font = source_face(path)
+            let room = width - 108.0
+            let begin = snippet_begin(mut v, path, path.len(), room, ui.Font.sized(13.5, font))
+            let name = if begin > 0 { "…${path[begin..path.len()]}" } else { path.clone() }
+            v.row("path-$i", ui.Box { h: .Fixed(34.0), style: bg, align: .Center,
+                gap: 9.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                icon(mut v, "type", "file-code", 15.0, if selected { PRIMARY } else { MUTED })
+                label(mut v, "name", name, 13.5, if selected { PRIMARY } else { TEXT }, font)
+                gap(mut v, "space")
+                if selected { icon(mut v, "accept", "corner-down-left", 14.0, PRIMARY) }
+            }
+            click(mut v, path, .Context(.Pick { version: s.context_version, row: i }), selected)
+        }
+    }
+}
+
+priv fn context_key(s: State, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> Option<ui.Reply<Msg>> {
+    if !context_open(s) { return .None }
+    if mods.ctrl || mods.opt || mods.cmd { return if key is .Enter { .Some(.Take) } else { .None } }
+    if key is .Escape { return .Some(.Send(.Context(.Close))) }
+    if (key is .Enter | .Tab) && !mods.shift {
+        if repeat { return .Some(.Take) }
+        return .Some(.Send(.Context(.Accept)))
+    }
+    if !mods.shift && (key is .Up | .Down || (s.context.kind == .Tools && key is .Left | .Right)) {
+        return .Some(.Send(.Context(.Move(key is .Down | .Right))))
+    }
+    .None
+}

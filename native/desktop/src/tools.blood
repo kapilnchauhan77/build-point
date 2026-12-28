@@ -222,6 +222,14 @@ priv struct Task {
 priv fn configure(s: State, op: str) -> Task {
     let task = Task { op: op.clone(), name: "", input: "", page: s.page, thread: s.thread }
     match op {
+        "suggest" => {
+            task.revision = s.context_version
+            if suggest_current(s, task) {
+                task.name = "project"
+                task.input = std.json.encode(wire.ProjectRequest { op: "tree", project: s.project,
+                    query: s.context.query.clone(), start: 1, limit: 48 })
+            }
+        },
         "browse" => {
             task.revision = s.file_stamp
             if current_browse(s, task) && !s.files.queued.op.is_empty() &&
@@ -344,6 +352,7 @@ priv fn configure(s: State, op: str) -> Task {
 
 priv fn consume(mut s: State, task: Task, raw: str) needs { std.sys.Process, std.sys.Clock } {
     if task.page != s.page || task.thread != s.thread || guest(s) { return }
+    if task.op == "suggest" { suggest_reply(mut s, task, raw); return }
     if task.op == "browse" { browse_reply(mut s, task, raw); return }
     if task.op == "check-peer" {
         let peer = short(s.aux.peer, 20)

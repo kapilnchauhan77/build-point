@@ -268,6 +268,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             return apply_snapshot(mut s, move r) || !connected
         },
         "post" => {
+            close_context(mut s)
             forget_messages(mut s)
             delivered_note(mut s, q, r)
             if s.submitting is .Some(item) && item.client == q.client { s.submitting = .None }

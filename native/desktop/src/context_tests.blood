@@ -1,0 +1,96 @@
+namespace studio
+
+priv fn path_result() -> str {
+    std.json.encode(wire.ProjectResponse { ok: true, total: 3, files: [
+        wire.ProjectFile { path: "api/my-dispatch.ts" },
+        wire.ProjectFile { path: "lib/dispatch.ts" },
+        wire.ProjectFile { path: "tests/dispatch.test.ts" },
+    ] })
+}
+
+test "path suggestions follow the exact draft and pick a relative name as one undoable edit" {
+    provide { ui.WindowHost } {
+        let s = State { project: 2, thread: 4, targets: ["codex"] }
+        mock_compose(mut s, .Text("请检查 "))
+        mock_compose(mut s, .Text("@"))
+        let old = configure(s, "suggest")
+        assert context_open(s) && old.name == "project"
+        mock_compose(mut s, .Text("dis"))
+        event(mut s, .Context(.Lookup(old.revision)))
+        assert s.aux.queued.is_empty()
+        event(mut s, .Context(.Lookup(s.context_version)))
+        assert s.aux.queued == "suggest"
+        let task = configure(s, s.aux.queued)
+        assert task.name == "project" && task.input.contains("dis") && !task.input.contains("请检查")
+        suggest_reply(mut s, old, path_result())
+        assert s.context.loading && s.context.paths.is_empty()
+        suggest_reply(mut s, task, path_result())
+        assert s.context.paths[0] == "lib/dispatch.ts" && s.context.paths.len() == 3
+        event(mut s, .Context(.Pick { version: old.revision, row: 1 }))
+        assert s.draft == "请检查 @dis"
+        mock_compose(mut s, .Key { key: .Down, repeat: false })
+        mock_compose(mut s, .Key { key: .Tab, repeat: false })
+        assert s.draft == "请检查 `tests/dispatch.test.ts` " && !context_open(s)
+        assert s.pending.op.is_empty() && s.targets.len() == 1 && s.targets[0] == "codex"
+        compose_edit(mut s, 4, .Undo)
+        assert s.draft == "请检查 @dis"
+        compose_edit(mut s, 4, .Redo)
+        assert s.draft == "请检查 `tests/dispatch.test.ts` "
+    }
+}
+
+test "suggestions cannot submit, cross threads or survive failed results" {
+    provide { ui.WindowHost } {
+        let s = State { project: 3, thread: 8 }
+        mock_compose(mut s, .Text("@"))
+        mock_compose(mut s, .Key { key: .Enter, repeat: false })
+        mock_compose(mut s, .Key { key: .Enter, repeat: false }, primary_mod())
+        event(mut s, .Send)
+        assert context_open(s) && s.pending.op.is_empty()
+        let task = configure(s, "suggest")
+        suggest_reply(mut s, task, "broken")
+        assert s.context.failed && !s.context.loading
+        mock_compose(mut s, .Key { key: .Enter, repeat: false })
+        assert !context_open(s) && s.pending.op.is_empty() && s.draft == "@"
+        event(mut s, .Context(.Toggle))
+        event(mut s, .Context(.Accept))
+        let delayed = configure(s, "suggest")
+        assert context_open(s)
+        switch_to(mut s, 3, 9)
+        suggest_reply(mut s, delayed, path_result())
+        event(mut s, .Context(.Pick { version: delayed.revision, row: 0 }))
+        assert s.draft.is_empty() && s.context.paths.is_empty() && !context_open(s)
+    }
+}
+
+test "mail addresses, pasted prompts and guest drafts stay plain text" {
+    let s = State { project: 1, thread: 4 }
+    event(mut s, .Compose { thread: 4, edit: .Insert("dev") })
+    event(mut s, .Compose { thread: 4, edit: .Insert("@") })
+    assert !context_open(s)
+    event(mut s, .Compose { thread: 4, edit: .Insert("example.test @tool") })
+    assert !context_open(s)
+    s.token = "guest"
+    s.live = true
+    s.snapshot.role = "contributor"
+    event(mut s, .Compose { thread: 4, edit: .Insert(" ") })
+    event(mut s, .Compose { thread: 4, edit: .Insert("@") })
+    event(mut s, .Context(.Toggle))
+    event(mut s, .Context(.Lookup(s.context_version)))
+    assert !context_open(s) && configure(s, "suggest").name.is_empty() && s.aux.queued.is_empty()
+    assert s.draft == "dev@example.test @tool @"
+}
+
+test "a path in the middle of a line keeps existing whitespace and an escaped name" {
+    let s = State { project: 5, thread: 1 }
+    event(mut s, .Compose { thread: 1, edit: .Insert("Look  now") })
+    s.editor.range = ui.FieldSelection { anchor: 5, caret: 5 }
+    event(mut s, .Context(.Toggle))
+    event(mut s, .Context(.Accept))
+    assert context_open(s) && s.draft == "Look @ now"
+    let task = configure(s, "suggest")
+    suggest_reply(mut s, task, path_result())
+    event(mut s, .Context(.Accept))
+    assert s.draft == "Look `api/my-dispatch.ts` now"
+    assert path_reference("docs/a`b") == std.json.encode("docs/a`b")
+}

@@ -9,6 +9,7 @@ priv enum Msg {
     BeginEdit { serial: u64 }, SaveFile { serial: u64 }
     Browse { action: FileAction }, SearchProject
     SearchMessages { text: str }, Search { action: SearchAction }
+    Context { action: ContextAction }
     Code { serial: u64, edit: CodeEdit },
     ReadSource { id: u64, start: u64, end: u64 }, QuoteCode { serial: u64 }, CopySource { serial: u64 },
     FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
@@ -51,6 +52,8 @@ priv struct State {
     search_ticket: u64 = 0
     search_flight: u64 = 0
     messages: MessageSearch = MessageSearch {}
+    context: ContextMenu = ContextMenu {}
+    context_version: u64 = 0
     reader: Reader = Reader {}
     serial: u64 = 0
     local_notes: Vec<DeskDraft> = []
@@ -225,6 +228,7 @@ priv fn show(mut s: State, page: Page) {
     if page == .Files && (guest(s) || s.ended || s.project == 0) { return }
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
+        close_context(mut s)
         if s.page == .Messages || (s.messages.busy && s.page == .Chat) { forget_messages(mut s) }
         if s.page == .Reader && s.deferred_archive { select_thread(mut s, s.project, 0) }
         if s.page == .Reader || s.page == .Files {
@@ -307,6 +311,7 @@ priv fn restore_draft(mut s: State) {
 
 priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
+        close_context(mut s)
         forget_messages(mut s)
         s.deferred_archive = false
         if s.project != project { s.probe = true; s.provider_check = false }
@@ -360,6 +365,7 @@ priv fn close_archived(mut s: State) {
 }
 
 priv fn leave(mut s: State) {
+    close_context(mut s)
     forget_messages(mut s)
     // Erase the guest context before returning to local threads, even when
     // their numeric IDs happen to be the same.
@@ -485,6 +491,10 @@ priv fn job_control(mut s: State, id: u64, op: str) {
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Send && (draft_finding(s) || context_open(s)) { return }
+    if s.context.kind != .Closed && !(msg is .Context | .Compose | .CloseNotice | .ScrollHistory) {
+        close_context(mut s)
+    }
     if msg is .RequestExit && !file_dirty(s) && !saving_file(s) { cmds.quit(); return }
     if s.ended {
         if msg is .ReturnLocal { s.ended = false; s.reload = true; s.notice = ""; s.next_poll = 0 }
@@ -583,7 +593,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .RecoverDraft { thread } => if s.thread == thread { review_held(mut s) },
         .Draft { text } => { s.editor = Composer {}; s.draft = move text; s.client = "" },
-        .Compose { thread, edit } => compose_edit(mut s, thread, move edit),
+        .Compose { thread, edit } => context_typing(mut s, thread, move edit, mut cmds),
+        .Context { action } => context_action(mut s, move action, mut cmds),
         .Title { text } => s.title = move text,
         .Path { text } => s.path = move text,
         .Name { text } => if !locked(s) { forget_code(mut s); s.name = move text },

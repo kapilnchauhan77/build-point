@@ -58,10 +58,11 @@ priv fn writing_header(s: State, mut v: ui.View<Msg>, width: f32) {
 
 priv fn draft_sizing(s: State, mut v: ui.View<Msg>, width: f32) -> ComposeLayout {
     let cap = if v.height() < 675.0 { 5u64 } else if v.height() < 860.0 { 7u64 } else { 10u64 }
+    if s.context.kind == .Paths && context_open(s) { cap = std.num.min(cap, 4u64) }
     if !s.expanded_draft { return compose_size(s, mut v, width - 10.0, cap) }
     let notice_space = if !s.notice.is_empty() { 47.0 } else { 0.0 }
     let held_space = if s.held.is_empty() { 0.0 } else { 41.0 }
-    let available = std.num.max(90.0, v.height() - 223.0 - notice_space - held_space)
+    let available = std.num.max(90.0, v.height() - 223.0 - notice_space - held_space - menu_height(s, v.height()))
     let rows = ((available - 2.0 * COMPOSE_Y) / COMPOSE_LINE).to_u64()
     let layout = compose_size(s, mut v, width - 10.0, rows)
     layout.height = available

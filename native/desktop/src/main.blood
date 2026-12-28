@@ -136,7 +136,13 @@ priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
     needs { ui.WindowHost, Machine } {
     let task = configure(s, s.aux.queued)
     s.aux.queued = ""
+    if task.op == "suggest" && task.name.is_empty() { return .More }
     let .Ok(child) = try start_task(s, task) else {
+        if task.op == "suggest" {
+            suggest_reply(mut s, task, "")
+            r.invalidate_all()
+            return .More
+        }
         if task.op == "browse" { browse_failed(mut s, task) }
         s.notice = "The tool could not start. Check the installation."
         r.invalidate_all()
@@ -162,10 +168,11 @@ priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
         if done { completed = true; break }
         if std.sys.Clock.now() >= deadline { break }
         let delay = if task.op == "agent" || task.op == "folder" { 65u64 }
-            else if task.op == "browse" { 3u64 } else { 16u64 }
+            else if task.op == "browse" || task.op == "suggest" { 3u64 } else { 16u64 }
         flow = turn(mut r, mut s, mut core, mut f, address, delay)
         if flow != .More || s.thread != task.thread || task.page != s.page || !s.aux.running { break }
         if task.op == "browse" && !current_browse(s, task) { break }
+        if task.op == "suggest" && !suggest_current(s, task) { break }
     }
     s.aux.running = false
     if detach && completed {
@@ -183,6 +190,8 @@ priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
             }
         } else if task.op == "browse" {
             browse_failed(mut s, task)
+        } else if task.op == "suggest" {
+            suggest_reply(mut s, task, "")
         } else if flow == .More && task.page == s.page && task.thread == s.thread {
             s.notice = "The tool stopped before it returned a result."
         }
