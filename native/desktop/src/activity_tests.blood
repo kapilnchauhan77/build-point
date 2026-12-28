@@ -22,8 +22,8 @@ test "guests see activity without messages changing or a busy loop during long j
     assert s.snapshot.jobs.is_empty()
 }
 
-test "incremental transcript moves retained rows and advances the history cursor" {
-    let s = State { live: true, thread: 1, project: 1, reload: false, page_offset: 2 }
+test "incremental transcript preserves a reader across appends" {
+    let s = State { live: true, thread: 1, project: 1, reload: false, history: HistoryAnchor { id: 252 } }
     s.snapshot = wire.Response { ok: true, thread: 1, revision: 256, before: 2 }
     for i in 1..129 {
         s.snapshot.lines.push(wire.Line { id: i * 2, body: "line $i" })
@@ -33,14 +33,14 @@ test "incremental transcript moves retained rows and advances the history cursor
         wire.Line { id: 263, body: "a" }, wire.Line { id: 269, body: "b" },
     ] }
     assert receive(mut s, q, move reply, 5)
-    assert s.snapshot.lines.len() == 128 && s.snapshot.lines[0].body == "line 3" && s.snapshot.before == 6
-    assert s.snapshot.lines[127].body == "b" && s.page_offset == 4
+    assert s.snapshot.lines.len() == 130 && s.snapshot.lines[0].body == "line 1" && s.snapshot.before == 2
+    assert s.snapshot.lines[129].body == "b" && s.history.id == 252
     let update = wire.Response { ok: true, thread: 1, revision: 269, jobs: [
         wire.Job { id: 1, state: "running" },
     ] }
     assert receive(mut s, q, update.clone(), 10)
     assert !receive(mut s, q, update.clone(), 15_000_000_000)
-    assert s.snapshot.before == 6 && s.snapshot.lines.len() == 128 && s.snapshot.lines[127].id == 269
+    assert s.snapshot.before == 2 && s.snapshot.lines.len() == 130 && s.snapshot.lines[129].id == 269
     assert s.next_poll == 15_250_000_000
     switch_to(mut s, 1, 4)
     assert s.active_until == 0 && s.burst_until == 0

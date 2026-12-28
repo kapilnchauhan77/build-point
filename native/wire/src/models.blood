@@ -5,6 +5,8 @@ pub const OUTCOME_LIMIT: u64 = 256
 
 @derive(std.Json)
 pub struct Request {
+    pub resume_draft: bool = false
+    pub draft_version: u64 = 0
     pub op: str = ""
     pub line: u64 = 0
     pub project: u64 = 0
@@ -87,6 +89,12 @@ pub struct Job {
 
 @derive(std.Json)
 pub struct Response {
+    // Private to the local desktop. Never part of a guest, fleet, mobile,
+    // provider or ordinary history response.
+    pub draft_version: u64 = 0
+    @std.Json(omit_empty) pub draft_body: str = ""
+    @std.Json(omit_empty) pub draft_agents: Vec<str> = Vec.new<str>()
+    pub draft_changed: bool = false
     // Only returned on a local owner's initial thread read. Choices are
     // login aliases, never credential paths, keys or provider session IDs.
     @std.Json(omit_empty) pub claude_account: str = ""

@@ -63,13 +63,14 @@ target="$stage/files"
 mkdir -p "$target/licenses"
 printf 'native-build-v1\n' >"$target/.build-point-native"
 printf '%s\n' "$host" >"$target/PLATFORM"
-cp VERSION assets/build-point.svg "$target/"
+cp VERSION assets/build-point.svg assets/lucide.ttf "$target/"
+cp assets/Lucide-LICENSE "$target/licenses/"
 cp "$repo/LICENSE" "$target/licenses/Build-Point-LICENSE"
 for doc in LICENSE UNICODE-LICENSE.txt THIRD-PARTY-NOTICES.md; do
   cp "$sdk/$doc" "$target/licenses/Blood-$doc"
 done
 payload=(build-point build-point-{core,worker,browser,accessory,mobile,autopilot,extensions,profiles}
-         VERSION PLATFORM build-point.svg licenses/Build-Point-LICENSE
+         VERSION PLATFORM build-point.svg lucide.ttf licenses/Lucide-LICENSE licenses/Build-Point-LICENSE
          licenses/Blood-{LICENSE,UNICODE-LICENSE.txt,THIRD-PARTY-NOTICES.md})
 
 build() {

@@ -1,0 +1,56 @@
+namespace point
+
+test "owner drafts stay private across restart, retries, permission changes and concurrent edits" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-drafts")?
+        defer tmp.close_quiet()
+        let home = tmp.join("private/profile")?
+        let dir = tmp.join("repo")?
+        std.sys.Fs.create_dir(dir)?
+        let id = setup_test(home, dir, false)
+        let project = request(wire.Request { op: "list" }, home, false).projects[0].id
+        let q = wire.Request { op: "save_draft", project, thread: id, body: "local only\n**notes**",
+            agents: ["codex", "review"] }
+        let read = wire.Request { op: "read", thread: id, resume_draft: true }
+        assert request(read, home, false).draft_version == 0
+        let saved = request(q, home, false)
+        assert saved.ok && saved.draft_version == 1 && request(q, home, false).draft_version == 1
+        let restored = request(read, home, false)
+        assert restored.ok && restored.draft_body == q.body && restored.draft_agents == q.agents
+        assert restored.jobs.is_empty() && restored.lines.is_empty()
+        for route in ["read", "list", "fleet"] {
+            let ordinary = request(wire.Request { op: route.clone(), thread: id }, home, false)
+            assert ordinary.ok && ordinary.draft_body.is_empty() && ordinary.draft_agents.is_empty()
+            assert !std.json.encode(ordinary).contains("local only")
+        }
+        let share = request(wire.Request { op: "grant", thread: id, name: "Reader", role: "contributor" }, home, false)
+        assert share.ok
+        let guest = request(wire.Request { op: "read", token: share.token.clone(), resume_draft: true }, home, true)
+        assert guest.ok && guest.draft_body.is_empty() && guest.draft_agents.is_empty() && guest.draft_version == 0
+        let attempt = q.clone()
+        attempt.token = share.token.clone()
+        assert !request(attempt, home, true).ok && !request(attempt, home, false).ok
+        let login = request(wire.Request { op: "select_login", thread: id, project, agent: "codex",
+            account: "different" }, home, false)
+        assert login.ok
+        let retarget = request(read, home, false)
+        assert retarget.draft_body == q.body && retarget.draft_agents.is_empty() && retarget.draft_changed
+        let other = q.clone()
+        other.body = "another window"
+        let conflict = request(other, home, false)
+        assert !conflict.ok && conflict.draft_changed && conflict.draft_body.is_empty()
+        assert request(read, home, false).draft_body == q.body
+        let post = wire.Request { op: "post", body: "finished draft", thread: id, client: "one", draft_version: 1 }
+        let rejected = post.clone()
+        rejected.body = ""
+        assert !request(rejected, home, false).ok && request(read, home, false).draft_body == q.body
+        let delivery = request(post, home, false)
+        assert delivery.ok && delivery.draft_version == 2
+        assert request(read, home, false).draft_body.is_empty() && !request(q, home, false).ok
+        other.draft_version = 2
+        assert request(other, home, false).ok
+        assert request(post, home, false).ok
+        let final_state = request(read, home, false)
+        assert final_state.draft_body == "another window" && final_state.lines.len() == 1
+    }
+}

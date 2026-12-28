@@ -1,0 +1,147 @@
+namespace studio
+
+priv fn mock_compose(mut s: State, move e: ui.InputKind, mods: ui.Mods = ui.Mods {}) needs { ui.WindowHost } {
+    let v = ui.View.empty<Msg>(700.0, 500.0)
+    let layout = compose_size(s, mut v, 660.0, 5)
+    let result = compose_input(s, layout, ui.InputEvent {
+        kind: move e, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 660.0, layout.height), mods, time_ns: 0,
+    })
+    if result is .Send(message) { event(mut s, message.clone()) }
+}
+
+test "IME and repeat Enter never submit, while plain Enter delivers a compact draft" {
+    provide { ui.WindowHost } {
+        let s = State { thread: 3, project: 2, instance: "demo", reload: false }
+        mock_compose(mut s, .Text("hello"))
+        mock_compose(mut s, .Key { key: .Enter, repeat: false }, ui.Mods { shift: true })
+        mock_compose(mut s, .Composing { text: "ni", caret: 2 })
+        assert s.draft == "hello\n" && s.editor.marked == "ni"
+        mock_compose(mut s, .Key { key: .Enter, repeat: false })
+        assert s.pending.op.is_empty()
+        mock_compose(mut s, .Text("你"))
+        assert s.editor.marked.is_empty() && s.draft == "hello\n你"
+        for mods in [ui.Mods { opt: true }, ui.Mods { ctrl: true }] {
+            mock_compose(mut s, .Key { key: .Enter, repeat: false }, mods)
+        }
+        mock_compose(mut s, .Key { key: .Enter, repeat: true })
+        assert s.pending.op.is_empty()
+        mock_compose(mut s, .Key { key: .Enter, repeat: false })
+        assert s.pending.body == "hello\n你" && s.draft.is_empty()
+        mock_compose(mut s, .Text("follow-up"))
+        mock_compose(mut s, .Key { key: .Enter, repeat: true })
+        let q = next_request(mut s, 0)
+        assert q.body == "hello\n你" && s.counter == 1
+        assert receive(mut s, q, wire.Response { ok: true }, 1)
+        assert s.draft == "follow-up" && s.held.is_empty()
+    }
+}
+
+test "composer cuts across lines, preserves graphemes, and isolates undo by thread" {
+    provide { ui.WindowHost } {
+        let s = State { thread: 1, project: 4 }
+        mock_compose(mut s, .Text("red\r\n\tblue\r\n👩‍💻"))
+        mock_compose(mut s, .Key { key: .Backspace, repeat: false })
+        assert s.draft == "red\n\tblue\n"
+        mock_compose(mut s, .Key { key: .Backspace, repeat: false })
+        assert s.draft == "red\n\tblue"
+        event(mut s, .Compose { thread: 1, edit: .Move {
+            selection: ui.FieldSelection { anchor: 6, caret: 2 }, trailing: false, preferred: -1.0, dragging: false,
+        } })
+        mock_compose(mut s, .Text("X"))
+        assert s.draft == "reXlue"
+        mock_compose(mut s, .Key { key: .Char { ch: 'z' }, repeat: false }, ui.Mods { cmd: true })
+        assert s.draft == "red\n\tblue"
+        mock_compose(mut s, .Key { key: .Char { ch: 'z' }, repeat: false }, ui.Mods { cmd: true, shift: true })
+        assert s.draft == "reXlue"
+        switch_to(mut s, 4, 2)
+        event(mut s, .Compose { thread: 1, edit: .Insert("late") })
+        event(mut s, .Compose { thread: 2, edit: .Undo })
+        assert s.draft.is_empty()
+        event(mut s, .Compose { thread: 2, edit: .Insert("new\nbody") })
+        switch_to(mut s, 4, 1)
+        assert s.draft == "reXlue"
+        switch_to(mut s, 4, 2)
+        assert s.draft == "new\nbody"
+    }
+}
+
+test "composer soft wraps without changing bytes, grows and scrolls to the caret" {
+    let s = State { thread: 1, project: 4 }
+    let v = ui.View.empty<Msg>(760.0, 560.0)
+    let empty = compose_size(s, mut v, 680.0, 5)
+    assert empty.count == 1 && empty.height == 42.0
+    event(mut s, .Compose { thread: 1, edit: .Insert("a\nb\nc\nd\ne\nf\ng\n") })
+    let large = compose_size(s, mut v, 680.0, 5)
+    assert large.count == 5 && large.active == 7 && large.first == 3 && large.height == 130.0
+    event(mut s, .Compose { thread: 1, edit: .Scroll { top: 0 } })
+    assert compose_size(s, mut v, 680.0, 5).first == 0
+    event(mut s, .Compose { thread: 1, edit: .Insert("h") })
+    assert compose_size(s, mut v, 680.0, 5).first == 3
+    let long = "abcdefghij 👩‍💻 abcdefghijklmnop"
+    event(mut s, .Draft(long.clone()))
+    let narrow = compose_size(s, mut v, 68.0, 7)
+    let joined = ""
+    for row in narrow.lines {
+        assert ui.doc.boundary(long, row.end, .Before) == row.end
+        joined.push(long[row.start..row.end])
+    }
+    assert narrow.lines.len() > 1 && joined == long && s.draft == long
+}
+
+test "composer recovery preserves both drafts and reuses the original receipt only on explicit retry" {
+    let s = State { thread: 4, project: 8, instance: "a", targets: ["review"], reload: false }
+    event(mut s, .Draft("first\nrequest"))
+    event(mut s, .Send)
+    let q = next_request(mut s, 1)
+    event(mut s, .Compose { thread: 4, edit: .Insert("second") })
+    event(mut s, .Agent("review"))
+    assert receive(mut s, q, wire.Response { error: "Unavailable" }, 2)
+    assert s.draft == "second" && s.targets.is_empty() && s.held.len() == 1 && s.pending.op == ""
+    switch_to(mut s, 8, 7)
+    event(mut s, .RecoverDraft(4))
+    assert s.draft.is_empty() && s.held.is_empty()
+    switch_to(mut s, 8, 4)
+    event(mut s, .RecoverDraft(4))
+    assert s.draft == "first\nrequest" && s.client == q.client && s.targets == ["review"]
+    assert s.page == .Preview && s.held.len() == 1 && s.pending.op == ""
+    event(mut s, .Send)
+    let retry = next_request(mut s, 3)
+    assert retry.client == q.client && retry.body == q.body && retry.agents == q.agents
+    assert receive(mut s, retry, wire.Response { ok: true }, 4)
+    event(mut s, .RecoverDraft(4))
+    assert s.page == .Chat && s.draft == "second" && s.held.is_empty() && s.targets.is_empty()
+    assert s.pending.op == ""
+}
+
+priv fn composer_test_draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    let layout = compose_size(s, mut v, 600.0, 5)
+    compose_field(s, mut v, "Message", layout)
+}
+
+priv fn composer_test_on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg, mut cmds)
+    cmds
+}
+
+test "composer native field routes IME candidates without submitting them or losing focus" {
+    provide { ui.WindowHost } {
+        let s = State { thread: 5, project: 8, instance: "sample", reload: false }
+        let w = ui.Scene.open<Msg>(64, 600.0, 240.0)
+        let shell = ui.Window.headless(.Dark)
+        let field = ui.key("document").child("message")
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, composer_test_draw)
+        w.input_with(mut s, .Focus { id: field }, composer_test_draw, composer_test_on)
+        assert w.focused() == field
+        w.input_with(mut s, .Commit { text: "first", composed: false }, composer_test_draw, composer_test_on)
+        w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { shift: true } }, composer_test_draw, composer_test_on)
+        w.input_with(mut s, .Preedit { text: "ni", cursor_start: 0, cursor_end: 2 }, composer_test_draw, composer_test_on)
+        w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, composer_test_draw, composer_test_on)
+        assert s.draft == "first\n" && s.editor.marked == "ni" && s.pending.op.is_empty()
+        w.input_with(mut s, .Preedit { text: "", cursor_start: 0, cursor_end: 0 }, composer_test_draw, composer_test_on)
+        w.input_with(mut s, .Commit { text: "你好", composed: true }, composer_test_draw, composer_test_on)
+        w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, composer_test_draw, composer_test_on)
+        w.input_with(mut s, .Commit { text: "follow-up", composed: false }, composer_test_draw, composer_test_on)
+        assert s.draft == "follow-up" && s.pending.body == "first\n你好" && w.focused() == field
+    }
+}

@@ -1,0 +1,63 @@
+namespace studio
+
+// A fence longer than any run in the selection keeps nested samples intact.
+priv fn fence_for(value: str) -> str {
+    let longest = 2u64
+    let count = 0u64
+    for i in 0..value.len() {
+        if value.byte(i) == '`' {
+            count += 1
+            longest = std.num.max(longest, count)
+        } else { count = 0 }
+    }
+    std.text.repeat("`", longest + 1)
+}
+
+priv fn fence_selection(mut s: State) {
+    if !s.editor.marked.is_empty() { return }
+    let sel = compose_range(s)
+    let at = sel.start()
+    let body = slice_text(s.draft, at, sel.end())
+    let mark = fence_for(body)
+    let prefix = if at > 0 && s.draft.byte(at-1) != '\n' { "\n" } else { "" }
+    let suffix = if sel.end() == s.draft.len() || s.draft.byte(sel.end()) != '\n' { "\n" } else { "" }
+    let before = s.draft.len()
+    let text = "$prefix$mark\n$body\n$mark$suffix"
+    if text.len() + before - body.len() > 16_384 {
+        s.notice = "There isn’t room for a code block. Shorten the draft first."
+        return
+    }
+    compose_edit(mut s, s.thread, .Insert(move text))
+    if body.is_empty() && s.draft.len() > before {
+        let cursor = at + prefix.len() + mark.len() + 1
+        s.editor.range = ui.FieldSelection { anchor: cursor, caret: cursor }
+    }
+}
+
+priv fn writing_header(s: State, mut v: ui.View<Msg>) {
+    v.row("focus", ui.Box { h: .Fixed(34.0), align: .Center, gap: 9.0 }) { mut v =>
+        icon(mut v, "draft", "square-pen", 17.0, PRIMARY)
+        title(mut v, "title", "Draft", 16.0)
+        let line_count = std.bytes.count_byte(s.draft, 10u8) + 1
+        let lines = if line_count == 1 { "1 line" } else { "$line_count lines" }
+        label(mut v, "lines", "$lines  ·  ${s.draft.len()} bytes", 12.5, MUTED)
+        gap(mut v, "gap")
+        let saved = saved_label(s)
+        if !saved.is_empty() { label(mut v, "saved", saved, 12.0, if saved == "Unsaved" { WARNING } else { SUBTLE }) }
+        command_button(mut v, "code", "code-xml", "Code block", .InsertFence, .Quiet, .Hug, 31.0)
+        if !s.draft.is_empty() { icon_button(mut v, "copy", "copy", "Copy draft", .CopyDraft) }
+        command_button(mut v, "close", "minimize-2", "Back to thread", .ExpandDraft, .Plain, .Hug, 32.0, true)
+    }
+}
+
+priv fn draft_sizing(s: State, mut v: ui.View<Msg>, width: f32) -> ComposeLayout {
+    let cap = if v.height() < 675.0 { 5u64 } else if v.height() < 860.0 { 7u64 } else { 10u64 }
+    if !s.expanded_draft { return compose_size(s, mut v, width - 10.0, cap) }
+    let notice_space = if !s.notice.is_empty() { 47.0 } else { 0.0 }
+    let held_space = if s.held.is_empty() { 0.0 } else { 41.0 }
+    let available = std.num.max(90.0, v.height() - 223.0 - notice_space - held_space)
+    let rows = ((available - 2.0 * COMPOSE_Y) / COMPOSE_LINE).to_u64()
+    let layout = compose_size(s, mut v, width - 10.0, rows)
+    layout.height = available
+    layout
+}

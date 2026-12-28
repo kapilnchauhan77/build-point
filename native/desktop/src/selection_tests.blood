@@ -1,0 +1,52 @@
+namespace studio
+
+test "code drag on an expanded tab and UTF-8 text copies source offsets, not paint artifacts" {
+    let line = wire.Line { id: 21, kind: "user", body: "```py\r\n\tprint(\"café\")\r\n\treturn 4\r\n```" }
+    let s = State { project: 1, thread: 4, draft: "Why?" }
+    s.snapshot = wire.Response { thread: 4, lines: [line.clone()] }
+    let metrics = TextWidths { mono: 8.0 }
+    let row = history_row(s, line, 700.0, metrics)
+    let x = MSG_INDENT + 13.0 + 32.0
+    let y = CODE_TITLE + CODE_PAD + 9.0
+    let at = hit_message(row, line.body, x, y, metrics)
+    let end = hit_message(row, line.body, x + 66.0, y + 20.0, metrics)
+    assert line.body[at..end] == "print(\"café\")\r\n\treturn 4"
+    event(mut s, .Highlight(Passage { id: 21, range: ui.FieldSelection { anchor: end, caret: at } }))
+    event(mut s, .CopyMark)
+    assert s.copy_now == "print(\"café\")\r\n\treturn 4"
+    event(mut s, .QuoteMark)
+    assert s.draft == "> Host\n> print(\"café\")\n> \treturn 4\n\nWhy?"
+    assert s.passage.id == 0 && s.pending.op == ""
+    compose_edit(mut s, s.thread, .Undo)
+    assert s.draft == "Why?"
+}
+
+test "wheel over code still scrolls after making replies selectable" {
+    let s = history_sample(20)
+    s.snapshot.lines[19].body = "```ts\nfunction run() {\n  return true\n}\n```"
+    let scene = ui.Scene.new<Msg>(753.0, 400.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    let rect = history_rect(scene, 40)
+    scene.input_with(mut s, .Wheel { x: 160.0, y: rect.y + 93.0, dy: -11.25, precise: true },
+        history_draw, history_receive)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    assert s.history.id == 40 && history_rect(scene, 40).y == rect.y + 11.25
+}
+
+test "a contributor can quote selected text but a viewer can only copy" {
+    let s = State { live: true, thread: 9, token: "guest" }
+    s.snapshot = wire.Response { thread: 9, role: "viewer", lines: [wire.Line { id: 5, body: "one two" }] }
+    let part = Passage { id: 5, range: ui.FieldSelection { anchor: 4, caret: 7 } }
+    event(mut s, .Highlight(part))
+    event(mut s, .CopyMark)
+    assert s.copy_now == "two"
+    event(mut s, .QuoteMark)
+    assert s.draft.is_empty()
+    s.snapshot.role = "contributor"
+    event(mut s, .QuoteMark)
+    assert s.draft.contains("> two\n")
+    event(mut s, .Highlight(part))
+    event(mut s, .Leave)
+    assert s.passage.id == 0 && s.copy_now.is_empty()
+}

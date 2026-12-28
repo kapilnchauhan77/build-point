@@ -149,7 +149,7 @@ test "history browsing preserves the newest cursor and revalidates the guest" {
     assert read.after == 100 && read.token == "test" && s.previous
     assert receive(mut s, read, wire.Response { ok: true, thread: 4, revision: 101, role: "viewer" }, 4)
     assert s.snapshot.lines[0].id == 49 && s.snapshot.revision == 101
-    event(mut s, .FetchLatest)
+    event(mut s, .Latest)
     assert !s.previous && s.snapshot.revision == 0
 }
 

@@ -1,0 +1,213 @@
+namespace studio
+
+// Use the host's current font advances so the same wrapping decisions are
+// used for painting and for trackpad anchoring. Tests without a font host
+// fall back to fixed pitches. No platform font service runs in update().
+priv struct TextWidths {
+    body: Vec<f32> = []
+    strong: Vec<f32> = []
+    mono: f32 = 8.25
+}
+
+priv fn letter_widths(mut v: ui.View<Msg>, face: u8) -> Vec<f32> {
+    let widths: Vec<f32> = []
+    let font = ui.Font.sized(15.0, face)
+    let chars = " !\"#\u{24}%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    for i in 0..chars.len() {
+        widths.push(v.measure_text(chars[i..i+1], font))
+    }
+    widths
+}
+
+priv fn text_widths(mut v: ui.View<Msg>) -> TextWidths {
+    let mono = v.measure_text("0000000000", ui.Font.sized(13.5, ui.FACE_MONO)) / 10.0
+    TextWidths { body: letter_widths(mut v, ui.FACE_REGULAR), strong: letter_widths(mut v, ui.FACE_SEMIBOLD),
+        mono: std.num.max(5.0, mono) }
+}
+
+priv fn advance_pt(metrics: TextWidths, part: Piece, cluster: str) -> f32 {
+    let b = cluster.byte(0)
+    if part.face == ui.FACE_MONO {
+        if b >= 32 && b <= 126 && cluster.len() == 1 { return metrics.mono }
+        return metrics.mono * std.text.grapheme_width(cluster).to_f32()
+    }
+    if b >= 32 && b <= 126 && cluster.len() == 1 {
+        let i = (b - 32).to_u64()
+        let w = if part.face == ui.FACE_SEMIBOLD && i < metrics.strong.len() { metrics.strong[i] }
+            else if i < metrics.body.len() { metrics.body[i] } else { 8.1 }
+        return w * (part.pt / 15.0)
+    }
+    part.pt * if std.text.grapheme_width(cluster) > 1 { 1.08 } else { 0.79 }
+}
+
+priv struct TextRun {
+    start: u64
+    end: u64
+    value: str
+    x: f32
+    y: f32
+    width: f32
+    color: u32
+    face: u8
+    pt: f32
+    code: bool = false
+}
+
+priv struct Paragraph {
+    source: Block
+    runs: Vec<TextRun> = []
+    height: f32 = 0.0
+    truncated: bool = false
+    line_h: f32 = 22.0
+}
+
+priv struct HistoryRow {
+    height: f32
+    parts: Vec<Paragraph> = []
+    truncated: bool = false
+    width: f32 = 0.0
+}
+
+priv fn flush_text(mut p: Paragraph, part: Piece, text: str, start: u64, end: u64, x: f32, y: f32, w: f32) {
+    if end <= start { return }
+    let frag = text[start..end]
+    if frag.trim().is_empty() { return }
+    p.runs.push(TextRun { start, end, x, y, width: w, color: part.color, face: part.face, pt: part.pt,
+        code: part.inline_code, value: frag.clone() })
+}
+
+priv fn cluster_end(text: str, i: u64) -> u64 {
+    if text.byte(i) < 128 && (i + 1 == text.len() || text.byte(i+1) < 128) { i + 1 }
+    else { std.text.next_grapheme(text, i) }
+}
+
+// Measure candidate words lazily, falling back to grapheme boundaries for
+// paths, generated identifiers and unbroken code wider than the viewport.
+priv fn word_width(text: str, piece: Piece, start: u64, metrics: TextWidths, max_w: f32) -> f32 {
+    let pos = start
+    let sum: f32 = 0.0
+    while pos < piece.end && sum <= max_w && text.byte(pos) != ' ' {
+        let end = std.num.min(piece.end, cluster_end(text, pos))
+        sum += advance_pt(metrics, piece, text[pos..end])
+        pos = end
+    }
+    sum
+}
+
+priv fn layout_line(mut p: Paragraph, text: str, spans: Vec<Piece>, metrics: TextWidths, available: f32,
+                    raw: str, begin: u64) {
+    let index = p.runs.len()
+    let x: f32 = 0.0
+    let y = p.height
+    let code = p.source.kind == .Code
+    for item in spans {
+        let start = item.start
+        let pos = start
+        if item.inline_code { x += 4.0 }
+        let left = x
+        let width = std.num.max(32.0, available - if item.inline_code { 4.0 } else { 0.0 })
+        while pos < item.end {
+            if p.runs.len() >= 1536 || y > 8000.0 { p.truncated = true; break }
+            let end = std.num.min(item.end, cluster_end(text, pos))
+            let w = advance_pt(metrics, item, text[pos..end])
+            let wrap = x > 0.0 && x + w > width
+            if !wrap && !code && x > 0.0 && (pos == item.start || text.byte(pos - 1) == ' ') &&
+                text.byte(pos) != ' ' {
+                let word = word_width(text, item, pos, metrics, width)
+                wrap = word <= width && x + word > width
+            }
+            if wrap {
+                flush_text(mut p, item, text, start, pos, left, y, x - left)
+                x = if item.inline_code { 4.0 } else { 0.0 }
+                left = x
+                y += p.line_h
+                start = pos
+                if !code && text.byte(pos) == ' ' { pos = end; start = pos; continue }
+            }
+            x += w
+            pos = end
+        }
+        flush_text(mut p, item, text, start, pos, left, y, x - left)
+        if item.inline_code { x += 4.0 }
+        if p.truncated { break }
+    }
+    p.height = y + p.line_h
+    // Convert painted byte positions to wire offsets once, including tabs
+    // expanded for display. The source remains authoritative for copying.
+    let raw_pos = 0u64
+    let display_pos = 0u64
+    for j in index..p.runs.len() {
+        if raw.len() == text.len() {
+            p.runs[j].start += begin
+            p.runs[j].end += begin
+            continue
+        }
+        let left = p.runs[j].start
+        let right = p.runs[j].end
+        while raw_pos < raw.len() && display_pos < left {
+            display_pos += if raw.byte(raw_pos) == '\t' { 4u64 } else { 1u64 }
+            raw_pos += 1
+        }
+        p.runs[j].start = begin + raw_pos
+        while raw_pos < raw.len() && display_pos < right {
+            display_pos += if raw.byte(raw_pos) == '\t' { 4u64 } else { 1u64 }
+            raw_pos += 1
+        }
+        p.runs[j].end = begin + raw_pos
+    }
+}
+
+priv fn layout_block(source: Block, text: str, width: f32, metrics: TextWidths) -> Paragraph {
+    let p = Paragraph { source: source.clone() }
+    if source.kind == .Rule { p.height = 12.0; return p }
+    if source.kind == .Code {
+        p.line_h = 20.0
+        let lexer = syntax.start(fence_language(source.language))
+        let at = source.start
+        while at <= source.end {
+            if p.height > 8000.0 || p.runs.len() >= 1536 { p.truncated = true; break }
+            let end = std.num.min(source.end, line_end(text, at))
+            let raw = text[at..without_cr(text, at, end)]
+            let display = raw.clone().replace("\t", "    ")
+            let spans = code_spans(mut lexer, display)
+            layout_line(mut p, display, spans, metrics, width - 30.0, raw, at)
+            if p.truncated { break }
+            at = end + 1
+        }
+    } else {
+        let display = text[source.start..source.end].clone().replace("\t", "    ")
+        let pieces = emphasis(display, source.kind)
+        if source.kind == .Heading { p.line_h = 25.0 }
+        let inset = if source.bullet || source.kind == .Quote { 18.0 } else { 0.0 }
+        layout_line(mut p, display, pieces, metrics, width - inset - 4.0,
+                    text[source.start..source.end], source.start)
+    }
+    p
+}
+
+priv const MSG_INDENT: f32 = 38.0
+priv const MSG_HEAD: f32 = 32.0
+priv const MSG_AFTER: f32 = 18.0
+priv const CODE_TITLE: f32 = 34.0
+priv const CODE_PAD: f32 = 10.0
+
+priv fn paragraph_height(p: Paragraph) -> f32 {
+    p.height + p.source.space + if p.source.kind == .Code { CODE_TITLE + CODE_PAD * 2.0 } else { 0.0 }
+}
+
+priv fn history_row(_s: State, line: wire.Line, width: f32, metrics: TextWidths = TextWidths {}) -> HistoryRow {
+    let formatted = read_blocks(line.body)
+    let row = HistoryRow { height: MSG_HEAD + MSG_AFTER, width, truncated: formatted.truncated }
+    let runs = 0u64
+    for block in formatted.blocks {
+        if runs >= 1500 || row.height > 8000.0 { row.truncated = true; break }
+        let p = layout_block(block, line.body, width - MSG_INDENT, metrics)
+        row.height += paragraph_height(p)
+        runs += p.runs.len()
+        let truncated = p.truncated
+        row.parts.push(move p)
+        if truncated { row.truncated = true; break }
+    }
+    if row.truncated { row.height += 36.0 }
+    row
+}

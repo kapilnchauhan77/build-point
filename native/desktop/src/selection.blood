@@ -1,0 +1,175 @@
+namespace studio
+
+// Text is addressed by message ID and UTF-8 byte boundaries, never by list
+// index. A refresh or a font change cannot redirect a selection to new text.
+@derive(Copy)
+priv struct Passage {
+    id: u64 = 0
+    range: ui.FieldSelection = ui.FieldSelection {}
+    drag: bool = false
+    search: bool = false
+}
+
+priv fn selected(mark: Passage, id: u64) -> bool {
+    id != 0 && id == mark.id && !mark.range.empty()
+}
+
+priv fn use_passage(mut s: State, quote: bool) {
+    let mark = s.passage
+    if !selected(mark, mark.id) || s.snapshot.thread != s.thread { return }
+    let start = mark.range.start()
+    let end = mark.range.end()
+    for line in s.snapshot.lines {
+        if line.id != mark.id { continue }
+        let text = slice_text(line.body, start, end)
+        if text.is_empty() { return }
+        if !quote { s.copy_now = move text; return }
+        if !can_post(s) || locked(s) || s.page != .Chat { return }
+        let passage = text.replace("\r\n", "\n").replace("\r", "\n")
+        let content = passage.replace("\n", "\n> ")
+        let author = speaker(line, false)
+        let prefix = "> $author\n> $content\n\n"
+        if prefix.len() + s.draft.len() > 16_384 {
+            s.notice = "The selection won’t fit. Quote a shorter passage."
+            return
+        }
+        // Put the selection before the draft as a single undoable operation.
+        let new_caret = prefix.len() + s.draft.len()
+        if s.editor.doc.text() != s.draft {
+            s.editor = Composer { doc: ui.doc.Document.new(s.draft.clone(), ui.doc.HistoryLimit {}) }
+        }
+        compose_replace(mut s, ui.FieldSelection {}, prefix)
+        s.editor.range = ui.FieldSelection { anchor: new_caret, caret: new_caret }
+        s.editor.scroll = false
+        s.passage = Passage {}
+        s.notice = ""
+        return
+    }
+}
+
+priv fn text_inset(p: Paragraph) -> f32 {
+    if p.source.kind == .Code { 13.0 } else if p.source.bullet || p.source.kind == .Quote { 18.0 } else { 0.0 }
+}
+
+priv fn text_position(run: TextRun, body: str, end: u64, metrics: TextWidths) -> f32 {
+    if end <= run.start { return run.x }
+    if end >= run.end { return run.x + run.width }
+    let part = Piece { start: run.start, end: run.end, face: run.face, pt: run.pt }
+    let position = run.start
+    let x = run.x
+    while position < end {
+        let n = std.num.min(run.end, cluster_end(body, position))
+        if body.byte(position) == '\t' { x += 4.0 * advance_pt(metrics, part, " ") }
+        else { x += advance_pt(metrics, part, body[position..n]) }
+        position = n
+    }
+    x
+}
+
+priv fn hit_piece(run: TextRun, body: str, x: f32, metrics: TextWidths) -> u64 {
+    let part = Piece { start: run.start, end: run.end, face: run.face, pt: run.pt }
+    let position = run.start
+    let at = run.x
+    while position < run.end {
+        let n = std.num.min(run.end, cluster_end(body, position))
+        let w = if body.byte(position) == '\t' { 4.0 * advance_pt(metrics, part, " ") }
+            else { advance_pt(metrics, part, body[position..n]) }
+        if x <= at + w * 0.5 { return position }
+        position = n
+        at += w
+    }
+    run.end
+}
+
+priv fn hit_paragraph(p: Paragraph, body: str, x: f32, y: f32, metrics: TextWidths) -> u64 {
+    if y < 0.0 { return p.source.start }
+    let at = p.source.start
+    for r in p.runs {
+        if r.y > y { break }
+        if y < r.y + p.line_h && x <= r.x + r.width { return hit_piece(r, body, x, metrics) }
+        at = r.end
+    }
+    at
+}
+
+priv fn hit_message(row: HistoryRow, body: str, x: f32, y: f32, metrics: TextWidths) -> u64 {
+    let top: f32 = 0.0
+    for p in row.parts {
+        let inset = top + p.source.space + if p.source.kind == .Code { CODE_TITLE + CODE_PAD } else { 0.0 }
+        if y < inset + p.height { return hit_paragraph(p, body, x - MSG_INDENT - text_inset(p), y - inset, metrics) }
+        top += paragraph_height(p)
+    }
+    if row.parts.is_empty() { 0 } else { row.parts[row.parts.len() - 1].source.end }
+}
+
+priv fn selection_motion(previous: Passage, line: wire.Line, row: HistoryRow, metrics: TextWidths,
+                         e: ui.InputEvent, clicks: u32) -> ui.Reply<Msg> {
+    let at = hit_message(row, line.body, e.x, e.y, metrics)
+    let range = ui.FieldSelection { anchor: at, caret: at }
+    if clicks == 2 {
+        let (a, b) = ui.edit_run(line.body, 0, line.body.len(), at)
+        range = ui.FieldSelection { anchor: a, caret: b }
+    } else if clicks > 2 {
+        while range.anchor > 0 && line.body.byte(range.anchor - 1) != '\n' { range.anchor -= 1 }
+        range.caret = without_cr(line.body, range.anchor, line_end(line.body, at))
+    } else if (e.mods.shift || clicks == 0) && previous.id == line.id {
+        range.anchor = previous.range.anchor
+    }
+    .Send(.Highlight(Passage { id: line.id, range, drag: clicks <= 1 }))
+}
+
+priv fn transcript_input(s: State, width: f32, viewport: f32, metrics: TextWidths,
+                         move e: ui.InputEvent) -> ui.Reply<Msg> {
+    let previous = s.passage
+    let drag = previous.drag
+    match e.kind {
+        .Wheel { dy, .. } => if dy != 0.0 {
+            .Send(.ScrollHistory(history_shift(s, width, e.rect.h, dy, metrics)))
+        } else { .Pass },
+        .Move | .Down { button: .Left, .. } => {
+            if e.kind is .Move && !drag { return .Pass }
+            let clicks = match e.kind { .Down { clicks, .. } => clicks, _ => 0u32 }
+            let w = history_window(s, width, viewport, 0.0, metrics)
+            let top = std.num.min(0.0, e.rect.h - w.height) + if w.load { HISTORY_LOAD_H } else { 0.0 }
+            for n in 0..w.rows.len() {
+                let line = s.snapshot.lines[w.first + n]
+                let row = w.rows[n]
+                let inside = e.y >= top + MSG_HEAD && e.y < top + row.height - MSG_AFTER
+                if (clicks > 0 && inside) || (clicks == 0 && line.id == previous.id) {
+                    e.y -= top + MSG_HEAD
+                    return selection_motion(previous, line, row, metrics, e, clicks)
+                }
+                top += row.height
+            }
+            if clicks > 0 && previous.id != 0 { .Send(.ClearMark) } else { .Pass }
+        },
+        .Up | .Cancel | .Blur => if drag { .Send(.EndMark) } else { .Pass },
+        .Key { key, repeat } => {
+            if previous.id == 0 { return .Pass }
+            if key is .Escape { return .Send(.ClearMark) }
+            if e.mods.cmd && key is .Char { ch: 'a' } {
+                for line in s.snapshot.lines {
+                    if line.id == previous.id {
+                        return .Send(.Highlight(Passage { id: line.id, range: ui.FieldSelection { caret: line.body.len() } }))
+                    }
+                }
+                return .Pass
+            }
+            if previous.range.empty() || repeat || !e.mods.cmd { return .Pass }
+            if key is .Enter { return .Send(.QuoteMark) }
+            if key is .Char { ch: 'c' } { return .Send(.CopyMark) }
+            .Pass
+        },
+        _ => .Pass,
+    }
+}
+
+priv fn highlight_run(mut v: ui.View<Msg>, run: TextRun, mark: Passage, body: str, metrics: TextWidths,
+                      offset: f32, line_height: f32) {
+    if mark.range.start() >= run.end || mark.range.end() <= run.start { return }
+    let a = text_position(run, body, mark.range.start(), metrics)
+    let b = text_position(run, body, mark.range.end(), metrics)
+    let color = if mark.search { 0x795221u32 } else { 0x315283u32 }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a + offset, run.y, std.num.max(1.0, b - a), line_height),
+        fill: rgb(color), radius: 1.5 })
+}

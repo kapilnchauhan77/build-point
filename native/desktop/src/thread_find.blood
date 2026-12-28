@@ -1,0 +1,141 @@
+namespace studio
+
+// Search only authorized, already-redacted message text. A short remote
+// query never goes to the host or becomes a provider prompt. Older pages use
+// the existing authenticated reader and stop at the first matching page.
+priv struct ThreadFind {
+    open: bool = false
+    text: str = ""
+    cursor: u64 = 0
+    matches: Vec<Passage> = []
+    earlier: bool = false
+    limited: bool = false
+}
+
+priv const RESULT_LIMIT: u64 = 512
+
+priv fn find_hits(lines: Vec<wire.Line>, query: str) -> Vec<Passage> {
+    let hits: Vec<Passage> = []
+    if query.is_empty() || query.len() > 256 { return hits }
+    let n = lines.len()
+    while n > 0 && hits.len() < RESULT_LIMIT {
+        n -= 1
+        let row = lines[n]
+        let offset = 0u64
+        while offset < row.body.len() && hits.len() < RESULT_LIMIT {
+            let .Ok(at) = try std.text.find_fold_from(row.body, query, offset) else { break }
+            offset = at + query.len()
+            hits.push(Passage { id: row.id, search: true, range: ui.FieldSelection { anchor: at, caret: offset } })
+        }
+    }
+    hits
+}
+
+priv fn point_to_hit(mut s: State, cursor: u64) {
+    if cursor >= s.lookup.matches.len() { return }
+    s.lookup.cursor = cursor
+    s.passage = s.lookup.matches[cursor]
+    s.history = HistoryAnchor { id: s.passage.id, find_byte: 1 + s.passage.range.start() }
+}
+
+priv fn search_thread(mut s: State, move text: str) {
+    if s.page != .Chat || !s.lookup.open { return }
+    let hits = find_hits(s.snapshot.lines, text)
+    s.lookup = ThreadFind { open: true, text: move text, limited: hits.len() == RESULT_LIMIT, matches: move hits }
+    if s.lookup.matches.is_empty() {
+        if s.passage.search { s.passage = Passage {} }
+    } else { point_to_hit(mut s, 0) }
+}
+
+priv fn select_hit(mut s: State, next: bool) {
+    let n = s.lookup.matches.len()
+    if n == 0 || !s.lookup.open { return }
+    let i = s.lookup.cursor
+    let cursor = if next { (i + 1) % n } else if i == 0 { n - 1 } else { i - 1 }
+    point_to_hit(mut s, cursor)
+}
+
+priv fn search_previous(mut s: State) {
+    if !s.lookup.open || s.lookup.text.is_empty() || s.lookup.text.len() > 256 ||
+        s.snapshot.before == 0 || locked(s) || !s.live { return }
+    s.lookup.earlier = true
+    s.pending = wire.Request { op: "read", thread: s.thread, token: s.token.clone(), before: s.snapshot.before }
+}
+
+priv fn found_previous(mut s: State, boundary: u64) {
+    let text = s.lookup.text.clone()
+    let hits = find_hits(s.snapshot.lines, text)
+    let index = for i in 0..hits.len() {
+        if hits[i].id < boundary { break i }
+    } else { hits.len() }
+    s.lookup = ThreadFind { open: true, text: move text, limited: hits.len() == RESULT_LIMIT, matches: move hits }
+    if index < s.lookup.matches.len() {
+        point_to_hit(mut s, index)
+    } else if s.snapshot.before != 0 && s.snapshot.before < boundary {
+        search_previous(mut s)
+    } else if !s.lookup.matches.is_empty() { point_to_hit(mut s, 0) }
+    else { s.history = HistoryAnchor {}; s.passage = Passage {} }
+}
+
+priv fn close_lookup(mut s: State) {
+    s.lookup = ThreadFind {}
+    if s.passage.search { s.passage = Passage {} }
+}
+
+priv fn result_position(s: State) -> str {
+    let n = s.lookup.matches.len()
+    if s.lookup.earlier { return "Searching…" }
+    if s.lookup.text.is_empty() { return "" }
+    if s.lookup.text.len() > 256 { return "Use a shorter phrase" }
+    if n == 0 { return if s.snapshot.before == 0 && !s.previous { "No matches" } else { "No matches here" } }
+    if s.lookup.limited { "${s.lookup.cursor + 1} of $n+" }
+    else { "${s.lookup.cursor + 1} of $n" }
+}
+
+priv fn lookup_bar(s: State, mut v: ui.View<Msg>) {
+    let style = card(mut v)
+    v.row("lookup", ui.Box { h: .Fixed(46.0), style, gap: 7.0, align: .Center,
+                            pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        icon(mut v, "glass", "search", 16.0)
+        let face = v.style(ui.Style { color: .Some(rgb(TEXT)), bg: .Some(rgb(PANEL)), caret_ink: .Some(rgb(PRIMARY)),
+            font: ui.Font.sized(14.5, ui.FACE_REGULAR), pad: ui.Insets.xy(3.0, 8.0) })
+        v.field("text", "Find in this thread…", s.lookup.text, ui.FieldSpec { style: face, h: .Fixed(36.0) },
+            |move text| .SearchText(move text))
+        v.on_key(.Enter, ui.Mods {}, .Hit(true))
+        v.on_key(.Enter, ui.Mods { shift: true }, .Hit(false))
+        v.on_key(.Escape, ui.Mods {}, .FindThread)
+        let count = result_position(s)
+        if !count.is_empty() {
+            label(mut v, "n", count, 12.5, MUTED)
+            v.describe_live_polite()
+        }
+        if s.snapshot.before != 0 && !s.lookup.text.is_empty() && !s.lookup.earlier {
+            command_button(mut v, "earlier", "history", "Search older", .SearchOlder, .Quiet, .Hug, 30.0)
+        }
+        if s.lookup.earlier {
+            command_button(mut v, "stop", "square", "Stop", .StopSearch, .Plain, .Hug, 30.0)
+        } else if s.lookup.matches.len() > 1 {
+            icon_button(mut v, "prev", "chevron-up", "Previous match", .Hit(false), .Quiet, 28.0)
+            icon_button(mut v, "next", "chevron-down", "Next match", .Hit(true), .Quiet, 28.0)
+        }
+        icon_button(mut v, "close", "x", "Close find", .FindThread, .Quiet, 28.0)
+    }
+}
+
+priv fn match_hidden(prepared: HistoryRow, byte_offset: u64) -> f32 {
+    let top = MSG_HEAD
+    for p in prepared.parts {
+        if byte_offset < p.source.end {
+            top += p.source.space
+            if p.source.kind == .Code { top += CODE_TITLE + CODE_PAD }
+            for r in p.runs {
+                if r.end > byte_offset {
+                    return std.num.max(0.0, prepared.height - top - r.y - p.line_h - 78.0)
+                }
+            }
+            return std.num.max(0.0, prepared.height - top - p.height - 56.0)
+        }
+        top += paragraph_height(p)
+    }
+    0.0
+}

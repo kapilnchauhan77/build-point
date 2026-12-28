@@ -1,0 +1,55 @@
+namespace studio
+
+test "render a reply with a typed fence, a heading and inline code without losing code whitespace" {
+    let text = "## Retry\n- Try **again** with `new_id`.\n\n```ts\r\n  const ok = true\r\n\treturn ok\r\n```\r\n> Yes"
+    let parsed = read_blocks(text)
+    assert !parsed.truncated && parsed.blocks.len() == 4
+    assert parsed.blocks[0].kind == .Heading && parsed.blocks[1].bullet
+    let fence = parsed.blocks[2]
+    assert fence.kind == .Code && fence.language == "TypeScript"
+    assert parsed.blocks[3].kind == .Quote
+    let s = State { thread: 3 }
+    s.snapshot.lines.push(wire.Line { id: 4, body: text.clone() })
+    let row = history_row(s, s.snapshot.lines[0], 624.0)
+    assert row.height > 130.0 && row.parts.len() == 4
+    assert row.parts[1].runs[1].face == ui.FACE_SEMIBOLD
+    assert row.parts[1].runs[3].code
+    assert row.parts[2].runs[0].x > 0.0
+    assert row.parts[2].runs[0].face == ui.FACE_MONO
+    assert row.parts[2].runs[0].value == "const"
+    event(mut s, .CopyPart { id: 4, start: fence.start, end: fence.end })
+    assert s.copy_now == "  const ok = true\r\n\treturn ok"
+    event(mut s, .CopyPart { id: 4, start: 7, end: 999 })
+    assert s.copy_now == "  const ok = true\r\n\treturn ok"
+    event(mut s, .CopyText(4))
+    assert s.copy_now == text
+}
+
+test "nested and unfinished fences preserve code and cannot eat text after a valid closure" {
+    let code = "````markdown\n```sql\nSELECT 1;\n```\n````\nResult\n~~~sh\n  echo 'ok'"
+    let parts = read_blocks(code).blocks
+    assert parts.len() == 3
+    assert code[parts[0].start..parts[0].end] == "```sql\nSELECT 1;\n```"
+    assert parts[1].kind == .Prose
+    assert parts[2].kind == .Code && code[parts[2].start..parts[2].end] == "  echo 'ok'"
+    assert read_blocks("```").blocks[0].end == 3
+    assert read_blocks("empty\n\n\n\n").blocks.len() == 1
+    assert read_blocks("a\nb\nc", 2).truncated
+}
+
+test "unbroken Unicode strings wrap between full clusters and output resources are bounded" {
+    let fragment = "a\u{301}b\u{301}c\u{301}d\u{301}e\u{301}f\u{301}g\u{301}h\u{301}"
+    let item = wire.Line { body: fragment.clone() }
+    let row = history_row(State {}, item, 75.0)
+    assert row.parts[0].runs.len() > 1
+    let value = std.text.Builder.new()
+    for r in row.parts[0].runs {
+        assert r.value.len() % 3 == 0
+        value.push_str(r.value)
+    }
+    assert value.finish() == fragment
+    let long_text = std.text.Builder.new()
+    for _ in 0..4096 { long_text.push_str("a\n") }
+    let long_row = history_row(State {}, wire.Line { body: long_text.finish() }, 720.0)
+    assert long_row.truncated && long_row.parts.len() == 128
+}

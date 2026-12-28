@@ -1,19 +1,19 @@
 namespace studio
 
 // Keep the canvas calm. Saturated colors signal a selection, a role or a state.
-priv const CANVAS: u32 = 0x101419
-priv const RAIL: u32 = 0x151a21
-priv const PANEL: u32 = 0x1c232c
-priv const EDGE: u32 = 0x303b48
-priv const SUBTLE: u32 = 0x8d9bab
-priv const MUTED: u32 = 0xb5c0cc
-priv const TEXT: u32 = 0xeff3f7
-priv const PRIMARY: u32 = 0x6de4be
-priv const INK: u32 = 0x102721
-priv const ACCENT: u32 = 0x1b3d36
-priv const WARNING: u32 = 0xffb58c
+priv const CANVAS: u32 = 0x17181b
+priv const RAIL: u32 = 0x111215
+priv const PANEL: u32 = 0x212328
+priv const EDGE: u32 = 0x373a41
+priv const SUBTLE: u32 = 0x999da8
+priv const MUTED: u32 = 0xbdc1ca
+priv const TEXT: u32 = 0xf2f3f5
+priv const PRIMARY: u32 = 0x80e4c0
+priv const INK: u32 = 0x0d2b22
+priv const ACCENT: u32 = 0x223d36
+priv const WARNING: u32 = 0xf6af86
 priv const DANGER: u32 = 0xff9d9a
-priv const BLUE: u32 = 0x9cc5ff
+priv const BLUE: u32 = 0x9cbfff
 priv const LILAC: u32 = 0xc3b5ff
 
 priv fn rgb(value: u32) -> ui.Color { ui.Color.from_rgb(value, 1.0) }
@@ -76,7 +76,7 @@ priv fn action(mut v: ui.View<Msg>, key: str, caption: str, width: ui.Sizing,
         .Primary => PRIMARY, .Active => ACCENT, .Quiet => RAIL, .Subtle => CANVAS, .Danger => 0x402628u32, .Plain => PANEL,
     }
     let hover = match tone {
-        .Primary => 0x9ef5d7u32, .Active => 0x214e44u32, .Danger => 0x593236u32, _ => 0x283440u32,
+        .Primary => 0x9ef5d7u32, .Active => 0x2c4d44u32, .Danger => 0x593236u32, _ => 0x35383fu32,
     }
     let fg = match tone {
         .Primary => INK, .Active => PRIMARY, .Quiet => MUTED, .Subtle => MUTED, .Danger => DANGER, .Plain => TEXT,
@@ -94,7 +94,7 @@ priv fn nav(mut v: ui.View<Msg>, key: str, caption: str, selected: bool, move ms
     let style = v.style(ui.Style {
         bg: .Some(rgb(if selected { ACCENT } else { RAIL })),
         color: .Some(rgb(if selected { PRIMARY } else { TEXT })),
-        hover_bg: .Some(rgb(if selected { 0x204d43u32 } else { PANEL })),
+        hover_bg: .Some(rgb(if selected { 0x2c4d44u32 } else { PANEL })),
         pad: ui.Insets.xy(10.0, 9.0), radius: 7.0, text_align: .Some(.Left),
         font: ui.Font.sized(13.5, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
     })

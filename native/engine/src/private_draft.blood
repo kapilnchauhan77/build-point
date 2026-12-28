@@ -1,0 +1,83 @@
+namespace point
+
+// An optional owner-only extension. An older desktop can still open this
+// profile. No table is installed or queried on a guest connection.
+priv fn has_private_drafts(db: u64) -> bool needs { Native } fails { Issue } {
+    scalar(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='desktop_drafts'", [])? == "1"
+}
+
+priv fn read_private_draft(db: u64, id: u64, mut r: wire.Response) needs { Native } fails { Issue } {
+    if !has_private_drafts(db)? { return }
+    let entries = query(db, "SELECT version,body,agents,claude,codex FROM desktop_drafts WHERE thread=?",
+                        ["$id"])?
+    if entries.is_empty() { return }
+    let entry = entries[0]
+    r.draft_version = number(entry[0])?
+    if entry[1].len() > 16_384 || entry[1].contains("\0") { fail .Storage }
+    r.draft_body = entry[1].clone()
+    let agents = choices(entry[2])
+    // A draft whose target login changed must be explicitly retargeted.
+    if (agents.contains("claude") && r.claude_account != entry[3]) ||
+        (agents.contains("codex") && r.codex_account != entry[4]) {
+        r.draft_changed = true
+        return
+    }
+    let check = wire.Request { agents, claude_account: entry[3].clone(), codex_account: entry[4].clone() }
+    r.draft_agents = targets(check, Principal { thread: id })?
+}
+
+priv fn save_private_draft(db: u64, q: wire.Request) -> wire.Response needs { Native } fails { Issue } {
+    if q.thread == 0 || q.project == 0 || !q.token.is_empty() || !q.account.is_empty() ||
+        !q.agent.is_empty() { fail .Invalid }
+    require_open(db, q.thread)?
+    let _ = one(db, "SELECT id FROM threads WHERE id=? AND project=?", ["${q.thread}", "${q.project}"])?
+    if q.body.len() > 16_384 || q.body.contains("\0") { fail .Body }
+    let agents = targets(q, Principal { thread: q.thread })?
+    if q.body.is_empty() && !agents.is_empty() { fail .Agent }
+    let csv = std.text.join(agents, ",")
+    apply(db, """
+        CREATE TABLE IF NOT EXISTS desktop_drafts(
+            thread INTEGER PRIMARY KEY REFERENCES threads,
+            version INTEGER NOT NULL CHECK(version > 0),
+            body TEXT NOT NULL,
+            agents TEXT NOT NULL,
+            claude TEXT NOT NULL,
+            codex TEXT NOT NULL
+        )
+        """, [])?
+    let rows = query(db, "SELECT version,body,agents,claude,codex FROM desktop_drafts WHERE thread=?",
+                     ["${q.thread}"])?
+    let prev = if rows.is_empty() { 0u64 } else { number(rows[0][0])? }
+    let r = wire.Response { ok: true, project: q.project, thread: q.thread, draft_version: prev }
+    if !rows.is_empty() && rows[0][1] == q.body && rows[0][2] == csv &&
+        rows[0][3] == q.claude_account && rows[0][4] == q.codex_account { return r }
+    if prev != q.draft_version {
+        // Keep edits in a competing window intact. Never send its contents
+        // in a write response or silently mark a conflict as a successful save.
+        r.ok = false
+        r.draft_changed = true
+        r.error = "Another window changed this draft. Copy your text before closing."
+        return r
+    }
+    let version = prev + 1
+    apply(db, """
+        INSERT INTO desktop_drafts(thread,version,body,agents,claude,codex) VALUES(?,?,?,?,?,?)
+        ON CONFLICT(thread) DO UPDATE SET version=excluded.version,body=excluded.body,
+            agents=excluded.agents,claude=excluded.claude,codex=excluded.codex
+        """, ["${q.thread}", "$version", q.body.clone(), csv, q.claude_account.clone(), q.codex_account.clone()])?
+    r.draft_version = version
+    r
+}
+
+// Called after queuing a local post and before committing the receipt.
+// Tombstones stop a late save from bringing back text that was just sent.
+priv fn retire_private_draft(db: u64, q: wire.Request, mut sent: wire.Response) needs { Native } fails { Issue } {
+    if !has_private_drafts(db)? { return }
+    let rows = query(db, "SELECT version FROM desktop_drafts WHERE thread=?", ["${q.thread}"])?
+    if rows.is_empty() || number(rows[0][0])? != q.draft_version { return }
+    apply(db, """
+        UPDATE desktop_drafts SET version=version+1,body='',agents='',claude='',codex=''
+        WHERE thread=? AND version=?
+        """, ["${q.thread}", "${q.draft_version}"])?
+    sent.draft_version = q.draft_version + 1
+}

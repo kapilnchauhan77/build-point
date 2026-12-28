@@ -1,0 +1,33 @@
+namespace studio
+
+test "expanded writing accepts bare Return and submits only with the primary chord" {
+    provide { ui.WindowHost } {
+        let s = State { thread: 3, project: 2, instance: "test" }
+        event(mut s, .ExpandDraft)
+        assert s.expanded_draft
+        mock_compose(mut s, .Text("one"))
+        mock_compose(mut s, .Key { key: .Enter, repeat: false })
+        mock_compose(mut s, .Text("two"))
+        assert s.pending.op.is_empty() && s.draft == "one\ntwo"
+        mock_compose(mut s, .Key { key: .Enter, repeat: false }, primary_mod())
+        let q = next_request(mut s, 1)
+        assert q.op == "post" && q.body == "one\ntwo"
+        assert receive(mut s, q, wire.Response { ok: true }, 2)
+        assert !s.expanded_draft
+    }
+}
+
+test "fencing a selection is one undoable edit even with embedded backticks" {
+    let s = State { thread: 1, live: true }
+    compose_edit(mut s, 1, .Insert("Test ```\nhello"))
+    s.editor.range = ui.FieldSelection { anchor: 5, caret: s.draft.len() }
+    event(mut s, .InsertFence)
+    assert s.draft == "Test \n````\n```\nhello\n````\n"
+    compose_edit(mut s, 1, .Undo)
+    assert s.draft == "Test ```\nhello"
+    event(mut s, .Open { id: 2, project: 1 })
+    event(mut s, .InsertFence)
+    compose_edit(mut s, 2, .Insert("x"))
+    assert s.draft == "```\nx\n```\n"
+    assert s.pending.op.is_empty()
+}

@@ -1,0 +1,185 @@
+namespace studio
+
+// The renderer is deliberately non-interpreting. Fences, quotes and emphasis
+// are presentation only. A click never runs code or follows an embedded URL.
+// Byte ranges always refer to the unmodified wire message, including CRLF.
+@derive(Copy, Eq)
+priv enum BlockKind { Prose, Heading, Quote, Code, Rule }
+
+priv struct Block {
+    kind: BlockKind
+    start: u64
+    end: u64
+    language: str = ""
+    space: f32 = 0.0
+    bullet: bool = false
+}
+
+priv struct Formatted {
+    blocks: Vec<Block> = []
+    truncated: bool = false
+}
+
+priv fn fence_hint(value: str) -> str {
+    let hint = value.trim()
+    let end = 0u64
+    while end < hint.len() && end < 30 {
+        let b = hint.byte(end)
+        if !(std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '+' || b == '#' || b == '.') { break }
+        end += 1
+    }
+    if end == 0 { return "Code" }
+    let name = std.text.ascii_lower_str(hint[0..end].clone())
+    match name {
+        "ts" | "typescript" => "TypeScript", "tsx" => "TSX", "jsx" => "JSX",
+        "js" | "javascript" => "JavaScript", "py" | "python" => "Python", "rs" | "rust" => "Rust",
+        "sql" => "SQL", "sh" | "shell" => "Shell", "diff" | "patch" => "Diff", "json" => "JSON",
+        "yaml" | "yml" => "YAML", "html" => "HTML", "css" => "CSS", "blood" => "Blood",
+        _ => hint[0..end].clone(),
+    }
+}
+
+priv fn fence_language(name: str) -> str {
+    match name {
+        "Code" => "generic", "TSX" => "ts", "JSX" => "js", _ => name.clone(),
+    }
+}
+
+priv fn line_end(text: str, at: u64) -> u64 { std.text.find_from(text, "\n", at) ?? text.len() }
+
+priv fn without_cr(text: str, start: u64, end: u64) -> u64 {
+    if end > start && text.byte(end - 1) == '\r' { end - 1 } else { end }
+}
+
+priv fn read_blocks(text: str, max_blocks: u64 = 128) -> Formatted {
+    let out = Formatted {}
+    let pos = 0u64
+    let gap_size: f32 = 0.0
+    while pos < text.len() {
+        if out.blocks.len() >= max_blocks { out.truncated = true; break }
+        let at = pos
+        let eol = line_end(text, at)
+        let end = without_cr(text, at, eol)
+        let line = text[at..end]
+        pos = eol + 1
+        if line.trim().is_empty() {
+            if !out.blocks.is_empty() { gap_size = 10.0 }
+            continue
+        }
+        let trimmed = line.trim_start()
+        let fence = if trimmed.starts_with("```") { "```" } else if trimmed.starts_with("~~~") { "~~~" } else { "" }
+        let between: f32 = if out.blocks.is_empty() { 0.0 } else { 9.0 }
+        if !fence.is_empty() && line.len() - trimmed.len() < 4 {
+            let len = 3u64
+            while len < trimmed.len() && trimmed.byte(len) == fence.byte(0) { len += 1 }
+            let start = std.num.min(pos, text.len())
+            let stop = text.len()
+            while pos < text.len() {
+                let next = line_end(text, pos)
+                let code_line = text[pos..next]
+                let marker = code_line.trim()
+                if marker.len() >= len && marker.byte(0) == fence.byte(0) &&
+                    code_line.len() - code_line.trim_start().len() < 4 {
+                    let i = 0u64
+                    while i < marker.len() && marker.byte(i) == fence.byte(0) { i += 1 }
+                    if i == marker.len() {
+                        stop = pos
+                        if stop > start && text.byte(stop - 1) == '\n' { stop = without_cr(text, start, stop - 1) }
+                        pos = next + 1
+                        break
+                    }
+                }
+                pos = next + 1
+            }
+            out.blocks.push(Block { kind: .Code, start, end: stop, language: fence_hint(trimmed[len..trimmed.len()]),
+                space: std.num.max(gap_size, between) })
+            gap_size = 9.0
+            continue
+        }
+        let block = Block { kind: .Prose, start: at, end, space: gap_size }
+        let prefix = 0u64
+        while prefix < line.len() && line.byte(prefix) == '#' && prefix < 7 { prefix += 1 }
+        if prefix > 0 && prefix <= 6 && prefix + 1 < line.len() && line.byte(prefix) == ' ' {
+            block.kind = .Heading
+            block.start += prefix + 1
+            block.space = std.num.max(between, block.space)
+        } else if line.starts_with("> ") && line.len() > 2 {
+            block.kind = .Quote
+            block.start += 2
+        } else if line == "---" || line == "***" {
+            block.kind = .Rule
+        } else if (line.starts_with("- ") || line.starts_with("* ")) && line.len() > 2 {
+            block.bullet = true
+            block.start += 2
+        }
+        gap_size = if block.kind == .Heading { 4.0 } else { 0.0 }
+        out.blocks.push(move block)
+    }
+    out
+}
+
+priv fn syntax_ink(tone: syntax.Tone) -> u32 {
+    match tone {
+        .Keyword => 0xc7a5f7u32, .Property | .Type => 0x80cfdeu32,
+        .Function => 0x95baffu32, .StringLit | .Addition => 0xa1dba4u32,
+        .Comment => 0x959ba9u32, .Number | .Constant => 0xf4b78bu32,
+        .Deletion => DANGER, .Info => BLUE, .Operator | .Punctuation => 0xbec2cfu32,
+        _ => 0xe5e7efu32,
+    }
+}
+
+priv struct Piece {
+    start: u64
+    end: u64
+    color: u32 = TEXT
+    face: u8 = ui.FACE_REGULAR
+    pt: f32 = 15.0
+    inline_code: bool = false
+}
+
+// Preserve unknown or unmatched syntax. Never remove link destinations or
+// reinterpret underscores inside identifiers. Bound the number of marks.
+priv fn emphasis(text: str, kind: BlockKind) -> Vec<Piece> {
+    let spans: Vec<Piece> = []
+    if kind == .Heading {
+        spans.push(Piece { start: 0, end: text.len(), face: ui.FACE_SEMIBOLD, pt: 16.0 })
+        return spans
+    }
+    let ink = if kind == .Quote { MUTED } else { TEXT }
+    let from = 0u64
+    let i = 0u64
+    while i < text.len() && spans.len() < 96 {
+        let code = text.byte(i) == '`'
+        let bold = text.byte(i) == '*' && i + 1 < text.len() && text.byte(i + 1) == '*'
+        if !code && !bold { i += 1; continue }
+        let mark = if code { "`" } else { "**" }
+        let begin = i + mark.len()
+        let .Ok(end) = try std.text.find_from(text, mark, begin) else { i = begin; continue }
+        if end == begin { i = begin + mark.len(); continue }
+        if i > from { spans.push(Piece { start: from, end: i, color: ink }) }
+        if code {
+            spans.push(Piece { start: begin, end, face: ui.FACE_MONO, color: 0xc8dfefu32, pt: 13.5, inline_code: true })
+        } else {
+            spans.push(Piece { start: begin, end, face: ui.FACE_SEMIBOLD, color: ink })
+        }
+        i = end + mark.len()
+        from = i
+    }
+    if from < text.len() { spans.push(Piece { start: from, end: text.len(), color: ink }) }
+    spans
+}
+
+priv fn code_spans(mut lexer: syntax.Lexer, line: str) -> Vec<Piece> {
+    let spans: Vec<Piece> = []
+    let tokens: Vec<syntax.Span> = []
+    syntax.lex_line(mut lexer, line, mut tokens)
+    if tokens.len() > 180 {
+        spans.push(Piece { start: 0, end: line.len(), face: ui.FACE_MONO, pt: 13.5 })
+        return spans
+    }
+    for span in tokens {
+        spans.push(Piece { start: span.start, end: span.end, face: ui.FACE_MONO,
+            color: syntax_ink(span.tone), pt: 13.5 })
+    }
+    spans
+}

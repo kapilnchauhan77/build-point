@@ -159,17 +159,20 @@ priv fn pump(mut child: std.sys.IoChild, mut s: State, mut f: Flight, now: u64) 
 }
 
 priv fn offline(mut s: State) {
+    if s.pending.op == "post" { s.pending = wire.Request {} }
+    recover_delivery(mut s)
     if s.busy == "select_login" && !guest(s) {
         // The commit might have succeeded just before the connection broke.
         // Resolve the selection from storage before allowing provider work.
         s.loading_logins = true
         s.snapshot = wire.Response {}
         s.previous = false
-        s.page_offset = 0
+        s.history = HistoryAnchor {}
         s.client = ""
     }
     s.notice = if s.busy == "post" {
-        "Delivery is unconfirmed. You can resend the same message safely."
+        if s.held.is_empty() { "Delivery is unconfirmed. You can retry the same message safely." }
+        else { "Delivery is unconfirmed. Review the saved draft before retrying." }
     } else if guest(s) { "Reconnecting… Check SSH and Local Network access on this computer." }
     else { "Cannot reach the local workspace. Retrying…" }
     s.live = false

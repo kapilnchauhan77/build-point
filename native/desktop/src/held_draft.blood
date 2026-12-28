@@ -1,0 +1,53 @@
+namespace studio
+
+// The next keystroke always starts a fresh document, even in the same host
+// batch as Return. Keep the exact receipt identity until the request resolves.
+// Neither this snapshot nor the recoverable draft list contains a guest token.
+priv struct HeldDraft {
+    body: str
+    client: str
+    targets: Vec<str>
+    claude: str
+    codex: str
+}
+
+priv fn hold_draft(s: State) -> HeldDraft {
+    HeldDraft {
+        body: s.draft.clone(), client: s.client.clone(), targets: s.targets.clone(),
+        claude: s.claude.clone(), codex: s.codex.clone(),
+    }
+}
+
+priv fn same_logins(s: State, item: HeldDraft) -> bool {
+    (!item.targets.contains("claude") || s.claude == item.claude) &&
+        (!item.targets.contains("codex") || s.codex == item.codex)
+}
+
+priv fn recover_delivery(mut s: State) {
+    let pending = std.mem.replace(mut s.submitting, .None)
+    let .Some(item) = move pending else { return }
+    if s.draft.is_empty() && item.targets == s.targets && same_logins(s, item) {
+        s.editor = Composer {}
+        s.draft = move item.body
+        s.client = move item.client
+    } else {
+        s.held.push(move item)
+    }
+}
+
+// Cycle drafts explicitly. Recovered posts always open for review, and
+// switching logins must not reuse a receipt issued for another account.
+priv fn review_held(mut s: State) {
+    if !can_post(s) || locked(s) || s.page != .Chat || s.held.is_empty() { return }
+    let .Ok(item) = try s.held.remove(0) else { return }
+    if !s.draft.is_empty() { s.held.push(hold_draft(s)) }
+    let changed = !same_logins(s, item)
+    let review = !item.client.is_empty()
+    s.editor = Composer {}
+    s.draft = move item.body
+    s.targets = move item.targets
+    s.client = if changed { "" } else { item.client.clone() }
+    if review { show(mut s, .Preview) }
+    s.notice = if changed { "Login selection changed. Review the recipients before sending." }
+        else if review { "Review the saved message before retrying." } else { "Draft restored." }
+}

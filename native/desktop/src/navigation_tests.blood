@@ -1,0 +1,53 @@
+namespace studio
+
+test "quick switcher handles duplicate titles, case, partial words and owner-only access" {
+    let s = State { project: 2, thread: 3, draft: "keep" }
+    s.catalog.projects = [wire.Project { id: 2, title: "Sky" }, wire.Project { id: 6, title: "Sea" }]
+    s.catalog.threads = [wire.Thread { project: 2, id: 3, title: "Retry logic" },
+        wire.Thread { project: 6, id: 5, title: "Retry logic" }]
+    event(mut s, .Palette)
+    event(mut s, .Query("sea RETRy"))
+    let choices = commands(s)
+    assert choices.len() == 1 && choices[0].thread == 5
+    event(mut s, .Query("retry log"))
+    assert commands(s).len() == 2
+    event(mut s, .Cursor(false))
+    assert s.nav.cursor == 1
+    event(mut s, .ClosePalette)
+    assert s.draft == "keep" && !s.nav.search
+    event(mut s, .Cycle(true))
+    assert s.thread == 5 && s.draft.is_empty()
+    event(mut s, .Cycle(false))
+    assert s.thread == 3 && s.draft == "keep"
+    s.token = "guest"
+    event(mut s, .Palette)
+    assert commands(s).is_empty() && !s.nav.search
+}
+
+test "in-thread find keeps the draft through code matches, next and earlier results" {
+    let s = State { project: 1, thread: 7, draft: "unfinished", live: true, reload: false }
+    s.snapshot = wire.Response { revision: 200, thread: 7, before: 199, lines: [
+        wire.Line { id: 199, body: "try RETRY" },
+        wire.Line { id: 200, body: "```py\nretry(retry)\n```" },
+    ] }
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("Retry"))
+    assert s.lookup.matches.len() == 3 && s.history.id == 200
+    event(mut s, .Hit(false))
+    assert s.history.id == 199
+    event(mut s, .SearchText("older bug"))
+    assert s.lookup.matches.is_empty()
+    event(mut s, .SearchOlder)
+    let q = next_request(mut s, 1)
+    assert q.before == 199 && q.op == "read" && q.body.is_empty() && !q.resume_draft
+    assert receive(mut s, q, wire.Response { ok: true, thread: 7, before: 189, lines: [
+        wire.Line { id: 189, body: "unrelated" }] }, 2)
+    let next = next_request(mut s, 3)
+    assert next.before == 189
+    assert receive(mut s, next, wire.Response { ok: true, thread: 7, lines: [
+        wire.Line { id: 77, body: "An older bug" }] }, 4)
+    assert !s.lookup.earlier && s.history.id == 77 && s.passage.search
+    assert s.draft == "unfinished" && s.snapshot.revision == 200
+    event(mut s, .Latest)
+    assert s.history.id == 0 && !s.lookup.open && s.passage.id == 0
+}

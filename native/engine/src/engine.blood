@@ -66,11 +66,21 @@ priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str, schema
         "read" => {
             let result = snapshot(db, owner, q.after, now, q.before)?
             if q.after == 0 && q.before == 0 { read_logins(db, q.thread, mut result)? }
+            if q.resume_draft && q.after == 0 && q.before == 0 && q.token.is_empty() {
+                read_private_draft(db, q.thread, mut result)?
+            }
             result
         },
+        "save_draft" => save_private_draft(db, q)?,
         "select_login" => select_login(db, q)?,
         "task_events" => task_events(db, q, now)?,
-        "post" => post(db, q, owner, now)?,
+        "post" => {
+            let sent = post(db, q, owner, now)?
+            if q.draft_version > 0 && q.token.is_empty() {
+                retire_private_draft(db, q, mut sent)?
+            }
+            sent
+        },
         "approve" => approve(db, q, now)?,
         "grant" => grant(db, q, now)?,
         "revoke" => revoke(db, q, now)?,

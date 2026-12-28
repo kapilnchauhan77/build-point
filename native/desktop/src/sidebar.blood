@@ -1,0 +1,193 @@
+namespace studio
+
+priv fn side_width(s: State, width: f32) -> f32 {
+    if guest(s) { return if s.nav.guest_info { 241.0 } else { 0.0 } }
+    if s.nav.hidden { return 0.0 }
+    if width < 975.0 { 232.0 } else if width < 1240.0 { 262.0 } else { 279.0 }
+}
+
+priv fn logo(mut v: ui.View<Msg>) {
+    let tiles = fill(mut v, PRIMARY, 2.5)
+    let dot = fill(mut v, BLUE, 5.0)
+    v.col("mark", ui.Box { w: .Fixed(21.0), gap: 3.0 }) { mut v =>
+        v.row("top", row(3.0)) { mut v =>
+            block(mut v, "a", .Fixed(9.0), .Fixed(9.0), tiles)
+            block(mut v, "b", .Fixed(9.0), .Fixed(9.0), dot)
+        }
+        block(mut v, "c", .Fixed(21.0), .Fixed(9.0), tiles)
+    }
+}
+
+priv fn rail_item(mut v: ui.View<Msg>, key: str, glyph_name: str, caption: str,
+                  move msg: Msg, active: bool = false, shortcut_key: str = "", create: bool = false) {
+    let hot = hovered(mut v, key)
+    let color = if active || hot || create { TEXT } else { MUTED }
+    let style = v.style(ui.Style {
+        bg: if active || create { .Some(rgb(SELECT)) } else { .None },
+        hover_bg: .Some(rgb(if create { EDGE } else { PANEL })), pressed_bg: .Some(rgb(HOVER)),
+        radius: 8.0, border: if create { .Some(rgb(EDGE)) } else { .None },
+        border_w: if create { 1.0 } else { 0.0 },
+    })
+    let h = if create { 38.0 } else if v.height() < 680.0 { 32.0 } else { 35.0 }
+    v.row(key, ui.Box { style, h: .Fixed(h), gap: 11.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+        icon(mut v, "glyph", glyph_name, 16.0, if create || active { PRIMARY } else { color })
+        label(mut v, "label", caption, 13.8, color, if create { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+        if !shortcut_key.is_empty() {
+            gap(mut v, "gap")
+            label(mut v, "shortcut", shortcut(shortcut_key), 11.5, if hot { TEXT } else { SUBTLE })
+        }
+    }
+    click(mut v, caption, move msg, active)
+}
+
+priv fn has_draft(s: State, id: u64) -> bool {
+    if id == s.thread { return !s.draft.is_empty() }
+    for draft in s.drafts {
+        if draft.id == id { return !draft.body.is_empty() }
+    }
+    false
+}
+
+priv fn thread_item(s: State, mut v: ui.View<Msg>, t: wire.Thread, width: f32) {
+    let active = t.id == s.thread
+    let current = active && (s.page == .Chat || s.page == .Tasks || s.page == .Share)
+    let draft = has_draft(s, t.id)
+    let key = "thread-${t.id}"
+    let hot = hovered(mut v, key)
+    let style = v.style(ui.Style { bg: if current || hot { .Some(rgb(if current { SELECT } else { PANEL })) }
+                                    else { .None }, radius: 7.0 })
+    let face = if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+    let text = fitted(mut v, t.title, width - 102.0, 13.5, face)
+    let running = active && total_active(s.snapshot) != 0
+    v.row(key, ui.Box { style, h: .Fixed(33.0), align: .Center, gap: 1.0 }) { mut v =>
+        v.row("choose", ui.Box { h: .Fill, gap: 9.0, align: .Center }) { mut v =>
+            v.spacer("indent", .Fixed(20.0), .Fixed(1.0))
+            if draft {
+                icon(mut v, "draft", "pencil", 12.0, WARNING)
+            } else if running {
+                icon(mut v, "running", "activity", 13.0, BLUE)
+            } else {
+                let marker = fill(mut v, if active { PRIMARY } else { 0x5a5e69u32 }, 4.0)
+                v.row("indicator", ui.Box { w: .Fixed(12.0), justify: .Center }) { mut v =>
+                    let d = if current { 6.0 } else { 4.0 }
+                    block(mut v, "dot", .Fixed(d), .Fixed(d), marker)
+                }
+            }
+            label(mut v, "name", text, 13.5, if active || hot { TEXT } else { MUTED }, face)
+        }
+        click(mut v, if draft { "${t.title}, draft" } else { t.title.clone() },
+            .Open { id: t.id, project: t.project }, active)
+        let share: Tone = if active && !s.snapshot.grants.is_empty() { .Active } else { Tone.Subtle }
+        icon_button(mut v, "share", "share-2", "Share ${t.title}", .Share { id: t.id, project: t.project },
+            share, 29.0, 14.0)
+    }
+}
+
+priv fn project_item(s: State, mut v: ui.View<Msg>, p: wire.Project, width: f32) {
+    let active = p.id == s.project
+    let open = expanded(s, p.id)
+    let text = fitted(mut v, p.title, width - 114.0, 13.5, ui.FACE_MEDIUM)
+    v.col("project-${p.id}", ui.Box { gap: 1.0 }) { mut v =>
+        v.row("heading", ui.Box { h: .Fixed(34.0), align: .Center }) { mut v =>
+            icon_button(mut v, "expand", if open { "chevron-down" } else { "chevron-right" },
+                if open { "Collapse ${p.title}" } else { "Expand ${p.title}" }, .Expand(p.id), .Subtle, 25.0, 14.0)
+            let style = button_style(mut v, .Quiet)
+            v.row("folder", ui.Box { style, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                icon(mut v, "folder", if open { "folder-open" } else { "folder" }, 16.0, if active { TEXT } else { FAINT })
+                label(mut v, "title", text, 13.5, if active { TEXT } else { MUTED }, ui.FACE_MEDIUM)
+            }
+            click(mut v, p.title, if active { .Expand(p.id) } else { .Project(p.id) }, active)
+            icon_button(mut v, "new", "plus", "New thread in ${p.title}", .NewThread(p.id), .Quiet, 29.0, 15.0)
+        }
+        if open {
+            let any = false
+            for t in s.catalog.threads {
+                if t.project != p.id { continue }
+                thread_item(s, mut v, t, width)
+                any = true
+            }
+            if !any {
+                v.row("start", row(0.0)) { mut v =>
+                    v.spacer("indent", .Fixed(26.0), .Fixed(1.0))
+                    command_button(mut v, "new", "square-pen", "Start a thread", .NewThread(p.id), .Quiet, .Hug, 31.0)
+                }
+            }
+        }
+    }
+}
+
+priv fn catalog(s: State, mut v: ui.View<Msg>, width: f32) {
+    v.row("projects-add", ui.Box { align: .Center, gap: 3.0, h: .Fixed(31.0) }) { mut v =>
+        v.spacer("indent", .Fixed(8.0), .Fixed(1.0))
+        label(mut v, "name", "Projects", 12.5, SUBTLE, ui.FACE_SEMIBOLD)
+        gap(mut v, "gap")
+        icon_button(mut v, "add", "folder-plus", "Open project", .Show(.Project), .Quiet, 29.0, 16.0)
+    }
+    v.scroll("tree", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+        if s.catalog.projects.is_empty() {
+            command_button(mut v, "first", "folder", "Open a folder", .Show(.Project), .Quiet)
+        }
+        for p in s.catalog.projects { project_item(s, mut v, p, width) }
+    }
+}
+
+priv fn guest_sidebar(s: State, mut v: ui.View<Msg>) {
+    v.col("details", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(9.0, 8.0) }) { mut v =>
+        label(mut v, "via", "Shared by", 12.5, SUBTLE)
+        label(mut v, "owner", short(s.remote, 24), 16.0, TEXT, ui.FACE_SEMIBOLD)
+        separator(mut v, "line")
+        label(mut v, "who", "Signed in as", 12.5, SUBTLE)
+        label(mut v, "name", short(s.snapshot.name, 22), 15.0, TEXT, ui.FACE_MEDIUM)
+        badge(mut v, "role", if can_post(s) { "Contributor" } else { "Viewer" })
+        help(mut v, "access", if can_post(s) { "You can post messages." } else { "You can read this thread." })
+        v.spacer("space", .Fill, .Fill)
+        command_button(mut v, "exit", "log-out", "Leave thread", .Leave, .Plain, .Fill, 36.0, true)
+    }
+}
+
+priv fn sidebar(s: State, mut v: ui.View<Msg>, width: f32) {
+    let side = fill(mut v, RAIL)
+    let small = v.height() < 680.0
+    v.col("sidebar", ui.Box {
+        w: .Fixed(width), h: .Fill, gap: if small { 5.0 } else { 9.0 },
+        pad: ui.Insets.xy(11.0, 9.0), style: side,
+    }) { mut v =>
+        v.row("brand", ui.Box { h: .Fixed(39.0), align: .Center, gap: 10.0 }) { mut v =>
+            v.spacer("inset", .Fixed(0.0), .Fixed(1.0))
+            logo(mut v)
+            title(mut v, "name", "Build Point", 16.5)
+            gap(mut v, "gap")
+            icon_button(mut v, "hide", "panel-left-close", "Hide sidebar", .Sidebar, .Subtle, 30.0, 16.0)
+        }
+        if guest(s) { guest_sidebar(s, mut v) }
+        else {
+            v.col("quick", ui.Box { gap: 2.0 }) { mut v =>
+                if s.project != 0 {
+                    rail_item(mut v, "new", "square-pen", "New thread", .NewThread(s.project), s.page == .Thread, "N", true)
+                }
+                rail_item(mut v, "search", "search", "Search", .Palette, false, "K")
+                rail_item(mut v, "join", "link", "Join shared thread", .Show(.Join), s.page == .Join)
+            }
+            separator(mut v, "line")
+            catalog(s, mut v, width)
+            separator(mut v, "line2")
+            v.col("tools", ui.Box { gap: 1.0 }) { mut v =>
+                rail_item(mut v, "browser", "globe", "Browser", .Show(.Browser), s.page == .Browser)
+                rail_item(mut v, "fleet", "activity", "Fleet & tasks", .Show(.Fleet), s.page == .Fleet)
+                let tools = s.page == .Tools || s.page == .Computer || s.page == .Mobile ||
+                    s.page == .Events || s.page == .Extensions || s.page == .Archive
+                rail_item(mut v, "tools", "boxes", "Tools", .Show(.Tools), tools)
+                rail_item(mut v, "accounts", "users-round", "Accounts", .Show(.Accounts), s.page == .Accounts)
+            }
+        }
+        v.row("connection", ui.Box { gap: 9.0, h: .Fixed(32.0), align: .Center }) { mut v =>
+            v.spacer("inset", .Fixed(5.0), .Fixed(1.0))
+            let style = fill(mut v, if s.live { PRIMARY } else { WARNING }, 4.0)
+            block(mut v, "dot", .Fixed(7.0), .Fixed(7.0), style)
+            let desc = if !s.live { "Connecting…" } else if guest(s) { "Connected" } else { "Local workspace" }
+            label(mut v, "state", desc, 12.0, SUBTLE)
+            gap(mut v, "between")
+            icon_button(mut v, "sync", "refresh-cw", "Refresh workspace", .Refresh, .Subtle, 29.0, 14.0)
+        }
+    }
+}

@@ -1,0 +1,139 @@
+namespace studio
+
+priv struct Calendar {
+    wall: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    offset: i64 = 0
+    next: u64 = 0
+}
+
+priv fn local_stamp(cal: Calendar, at: u64, detail: bool = false) -> str {
+    if at == 0 || at > 9_223_372_036_854 { return "" }
+    let instant = std.time.Timestamp { ns: (at * 1_000_000).to_i64() }
+    let when = std.time.at_offset(instant, cal.offset)
+    let today = std.time.at_offset(cal.wall, cal.offset)
+    let fmt = if detail { "%e %b %Y, %H:%M" } else if when.date == today.date { "%H:%M" }
+        else if when.date.year == today.date.year { "%e %b, %H:%M" } else { "%e %b %Y" }
+    std.time.format_civil(when, fmt).trim()
+}
+
+priv fn avatar(mut v: ui.View<Msg>, key: str, author: str, agent: bool, visitor: bool) {
+    let fill_color = if visitor { 0x273447u32 } else if !agent { 0x32353du32 }
+        else if agent_color(author) == BLUE { 0x24314bu32 }
+        else if agent_color(author) == WARNING { 0x443027u32 } else { 0x2e2c42u32 }
+    let ink = if agent { agent_color(author) } else if visitor { BLUE } else { TEXT }
+    let bg = fill(mut v, fill_color, if agent { 8.0 } else { 14.0 })
+    v.row(key, ui.Box { style: bg, align: .Center, justify: .Center, w: .Fixed(27.0), h: .Fixed(27.0) }) { mut v =>
+        if visitor && !author.is_empty() && std.text.is_ascii_alnum(author.byte(0)) {
+            label(mut v, "initial", std.text.ascii_upper_str(author[0..1].clone()), 13.0, ink, ui.FACE_SEMIBOLD)
+        } else {
+            icon(mut v, "person", if agent { agent_icon(author) } else { "user-round" }, 15.0, ink)
+        }
+    }
+}
+
+priv fn byline(s: State, mut v: ui.View<Msg>, line: wire.Line, width: f32) {
+    let guest_post = line.kind == "guest"
+    let agent = line.kind != "user" && !guest_post
+    let local = !guest(s)
+    let author = speaker(line, local)
+    let ink = if agent { agent_color(line.author) } else { TEXT }
+    let time = local_stamp(s.calendar, line.at)
+    let has_links = local && (line.body.contains("https://") || line.body.contains("http://"))
+    let who = fitted(mut v, author, std.num.max(110.0, width - 447.0), 14.0, ui.FACE_SEMIBOLD)
+    v.row("by", ui.Box { h: .Fixed(MSG_HEAD), gap: 9.0, align: .Center }) { mut v =>
+        avatar(mut v, "avatar", author, agent, guest_post)
+        label(mut v, "author", who, 14.0, ink, ui.FACE_SEMIBOLD)
+        if guest_post { badge(mut v, "visitor", "Guest", BLUE, 0x233045) }
+        if !time.is_empty() { label(mut v, "time", time, 12.0, SUBTLE) }
+        gap(mut v, "space")
+        v.row("actions", ui.Box { w: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+            if selected(s.passage, line.id) && !s.passage.search {
+                if can_post(s) { command_button(mut v, "use", "quote", "Quote selection", .QuoteMark, .Active, .Hug, 28.0) }
+                command_button(mut v, "copy-mark", "copy", "Copy", .CopyMark, .Quiet, .Hug, 28.0)
+                icon_button(mut v, "clear", "x", "Clear selection", .ClearMark, .Quiet, 28.0, 14.0)
+                return
+            }
+            if guest_post && local {
+                command_button(mut v, "run", "bot", "Ask agents", .Detail(line.id), .Quiet, .Hug, 28.0)
+            }
+            if has_links {
+                icon_button(mut v, "links", "link", "Review links", .Detail(line.id), .Quiet, 28.0, 14.0)
+            }
+            if can_post(s) { icon_button(mut v, "quote", "quote", "Quote message", .Quote(line.id), .Subtle, 28.0, 14.0) }
+            icon_button(mut v, "copy", "copy", "Copy message", .CopyText(line.id), .Subtle, 28.0, 14.0)
+            icon_button(mut v, "read", "maximize-2", "Message details", .Detail(line.id), .Subtle, 28.0, 14.0)
+        }
+    }
+}
+
+priv fn paint_paragraph(mut v: ui.View<Msg>, p: Paragraph, body: str, mark: Passage, metrics: TextWidths) {
+    let offset = text_inset(p)
+    v.col("body", ui.Box { h: .Fixed(p.height) }) { mut v =>
+        if p.source.kind == .Rule {
+            v.spacer("space", .Fill, .Fixed(5.0))
+            rule(mut v, "line")
+            return
+        }
+        if p.source.kind == .Heading { v.describe_heading() }
+        v.describe(ui.READ_ONLY, body[p.source.start..p.source.end])
+        if p.source.kind == .Quote {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.0, 0.0, 3.0, p.height), fill: rgb(EDGE), radius: 1.0 })
+        } else if p.source.bullet {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0, 9.0, 5.0, 5.0), fill: rgb(MUTED), radius: 2.5 })
+        }
+        for fragment in p.runs {
+            let x = fragment.x + offset
+            if fragment.code {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 3.0, fragment.y + 1.0,
+                    fragment.width + 6.0, p.line_h - 2.0), fill: rgb(HOVER), radius: 4.0 })
+            }
+            if !mark.range.empty() { highlight_run(mut v, fragment, mark, body, metrics, offset, p.line_h) }
+            let _ = v.paint_text(fragment.value, ui.PaintText {
+                at: ui.Rect.new(x, fragment.y, fragment.width + 11.0, p.line_h),
+                font: ui.Font.sized(fragment.pt, fragment.face), color: rgb(fragment.color),
+            })
+        }
+    }
+}
+
+priv fn render_code(mut v: ui.View<Msg>, p: Paragraph, line: wire.Line, mark: Passage, metrics: TextWidths) {
+    let code = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CODE)), border: .Some(rgb(LINE)),
+                                  border_w: 1.0, clip_children: true })
+    let header = fill(mut v, PANEL)
+    v.col("fence", ui.Box { style: code }) { mut v =>
+        v.row("bar", ui.Box { style: header, pad: ui.Insets.xy(12.0, 0.0),
+            gap: 8.0, h: .Fixed(CODE_TITLE), align: .Center }) { mut v =>
+            icon(mut v, "source", "code-xml", 14.0, SUBTLE)
+            label(mut v, "language", p.source.language, 12.5, MUTED, ui.FACE_MEDIUM)
+            gap(mut v, "gap")
+            if p.source.end > p.source.start {
+                command_button(mut v, "copy", "copy", "Copy code",
+                    .CopyPart { id: line.id, start: p.source.start, end: p.source.end }, .Quiet, .Hug, 28.0)
+            }
+        }
+        v.spacer("pad", .Fill, .Fixed(CODE_PAD))
+        paint_paragraph(mut v, p, line.body, mark, metrics)
+        v.spacer("after", .Fill, .Fixed(CODE_PAD))
+    }
+}
+
+priv fn history_message(s: State, mut v: ui.View<Msg>, line: wire.Line, prepared: HistoryRow, metrics: TextWidths) {
+    byline(s, mut v, line, prepared.width)
+    let mark = if s.passage.id == line.id { s.passage } else { Passage {} }
+    v.row("indent", ui.Box {}) { mut v =>
+        v.spacer("left", .Fixed(MSG_INDENT), .Fixed(1.0))
+        v.col("content", ui.Box {}) { mut v =>
+            for i in 0..prepared.parts.len() {
+                let p = prepared.parts[i]
+                v.col_at("part", i, ui.Box { h: .Fixed(paragraph_height(p)) }) { mut v =>
+                    if p.source.space > 0.0 { v.spacer("space", .Fill, .Fixed(p.source.space)) }
+                    if p.source.kind == .Code { render_code(mut v, p, line, mark, metrics) }
+                    else { paint_paragraph(mut v, p, line.body, mark, metrics) }
+                }
+            }
+            if prepared.truncated {
+                command_button(mut v, "more", "maximize-2", "Read full message", .Detail(line.id), .Active, .Hug, 32.0)
+            }
+        }
+    }
+}

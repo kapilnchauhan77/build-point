@@ -7,8 +7,10 @@ priv fn next_request(mut s: State, now: u64) -> wire.Request {
     if s.pending.op != "" {
         let q = s.pending.clone()
         s.pending = wire.Request {}
+        stamp_post(s, mut q)
         return q
     }
+    if pending_note(s, now) is .Some(note) { return note }
     if !guest(s) && s.reload {
         s.reload = false
         return wire.Request { op: "list" }
@@ -24,7 +26,8 @@ priv fn next_request(mut s: State, now: u64) -> wire.Request {
         return wire.Request { op: "fleet" }
     }
     if s.thread == 0 && !guest(s) { return wire.Request {} }
-    wire.Request { op: "read", thread: s.thread, token: s.token.clone(), after: s.snapshot.revision }
+    wire.Request { op: "read", thread: s.thread, token: s.token.clone(), after: s.snapshot.revision,
+        resume_draft: !guest(s) && s.loading_logins && s.snapshot.revision == 0 }
 }
 
 priv fn apply_catalog(mut s: State, move r: wire.Response) {
@@ -101,26 +104,27 @@ priv fn apply_snapshot(mut s: State, move r: wire.Response) -> bool {
     if !changed { return false }
     s.thread = r.thread
     if s.previous {
-        // Preserve a historical page but keep permission and task checks live.
-        s.snapshot.revision = r.revision
-        s.snapshot.active_tasks = r.active_tasks
-        s.snapshot.jobs = move r.jobs
-        s.snapshot.grants = move r.grants
-        return true
-    }
-    if r.thread == s.snapshot.thread && s.snapshot.revision > 0 {
-        if s.page_offset != 0 { s.page_offset += r.lines.len() }
-        // A small status change should not copy every retained message.
+        // The cache no longer reaches the live cursor. Keep current
+        // permissions and task state without splicing in disjoint replies.
+        r.lines = std.mem.take(mut s.snapshot.lines)
+        r.before = s.snapshot.before
+    } else if r.thread == s.snapshot.thread && s.snapshot.revision > 0 {
+        // Status changes never copy or evict loaded messages.
+        let keep = std.num.max(128u64, s.snapshot.lines.len())
         let messages = std.mem.take(mut s.snapshot.lines)
         messages.append_move(std.mem.take(mut r.lines))
-        if messages.len() > 128 {
-            let first = messages[messages.len() - 128].id
+        if s.history.id != 0 {
+            // While reading, protect the visible rows from live-tail eviction.
+            // A burst beyond the bounded cache leaves a jump back to live.
+            if messages.len() > HISTORY_CAP { messages.truncate(HISTORY_CAP); s.previous = true }
+            r.before = s.snapshot.before
+        } else if messages.len() > keep {
+            let first = messages[messages.len() - keep].id
             messages.retain(|row| row.id >= first)
             r.before = first
         } else { r.before = s.snapshot.before }
         r.lines = move messages
     }
-    if s.page_offset >= r.lines.len() { s.page_offset = 0 }
     s.snapshot = move r
     true
 }
@@ -129,9 +133,12 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
     s.busy = ""
     let connected = s.live
     s.live = true
+    if q.op == "save_draft" { return draft_receipt(mut s, q, r, now) }
     if q.token != s.token || (q.op == "read" && q.thread != s.thread) { return false }
     s.next_poll = now + 600_000_000
     if !r.ok {
+        if q.op == "read" { s.lookup.earlier = false }
+        if q.op == "post" && q.thread == s.thread { recover_delivery(mut s) }
         if !guest(s) && r.archived && s.thread != 0 && q.thread == s.thread {
             // Another owner window may have just archived this thread.
             // Save any new draft, clear stale controls and refresh the list.
@@ -146,6 +153,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             s.fleet = wire.Response {}
         } else if guest(s) && q.op == "read" {
             s.live = false
+            recover_delivery(mut s)
             s.pending = wire.Request {}
         }
         s.notice = r.error.clone()
@@ -217,12 +225,24 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
                 s.codex = r.codex_account.clone()
                 s.loading_logins = false
                 s.refresh_logins = !s.claude.is_empty() || !s.codex.is_empty()
+                if q.resume_draft { restore_saved(mut s, r) }
             }
             if q.before > 0 {
+                if q.before != s.snapshot.before { s.lookup.earlier = false; return false }
+                // Retain the live cursor, then prepend a contiguous page.
+                // Ignore a late response that would evict the reader if
+                // they jumped back toward the tail during this request.
+                let n = s.snapshot.lines.len()
+                let added = r.lines.len()
+                if !s.lookup.earlier && n + added > HISTORY_CAP && (s.history.id == 0 || history_end(s) + added > HISTORY_CAP) {
+                    return false
+                }
                 r.revision = s.snapshot.revision
+                r.lines.append_move(std.mem.take(mut s.snapshot.lines))
+                s.previous = s.previous || n == 0 || r.lines.len() > HISTORY_CAP
+                if r.lines.len() > HISTORY_CAP { r.lines.truncate(HISTORY_CAP) }
                 s.snapshot = move r
-                s.previous = true
-                s.page_offset = 0
+                if s.lookup.earlier { found_previous(mut s, q.before) }
                 return true
             }
             if q.after > 0 && s.snapshot.revision == 0 { s.next_poll = 0; return true }
@@ -244,14 +264,19 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             return apply_snapshot(mut s, move r) || !connected
         },
         "post" => {
+            delivered_note(mut s, q, r)
+            if s.submitting is .Some(item) && item.client == q.client { s.submitting = .None }
             if s.client == q.client {
                 if s.draft == q.body {
+                    s.editor = Composer {}
                     s.draft = ""
                     if s.page == .Preview { show(mut s, .Chat) }
                 }
                 s.client = ""
             }
-            s.page_offset = 0
+            close_lookup(mut s)
+            if s.draft.is_empty() { s.expanded_draft = false }
+            s.history = HistoryAnchor {}
             s.active_until = now + 10_000_000_000
             if s.previous { s.previous = false; s.snapshot = wire.Response {} }
             s.notice = r.error.clone()

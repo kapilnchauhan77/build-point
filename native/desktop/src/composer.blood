@@ -1,0 +1,427 @@
+namespace studio
+
+// One stable native field owns focus, IME and caret chrome for the active
+// visual row. All offsets outside that field name the full UTF-8 document.
+// A soft wrap is presentation only. Quotes, pasted code and selections keep
+// their line breaks when the viewport changes size.
+priv const COMPOSE_LINE: f32 = 22.0
+priv const COMPOSE_X: f32 = 12.0
+priv const COMPOSE_Y: f32 = 10.0
+priv const COMPOSE_SIZE: f32 = 15.0
+
+priv struct Composer {
+    doc: ui.doc.Document = ui.doc.Document.new("", ui.doc.HistoryLimit {})
+    range: ui.FieldSelection = ui.FieldSelection {}
+    revision: u64 = 1
+    marked: str = ""
+    clause: u64 = 0
+    first: u64 = 0
+    scroll: bool = false
+    wheel: f32 = 0.0
+    dragging: bool = false
+    trailing: bool = false
+    preferred: f32 = -1.0
+}
+
+priv enum ComposeEdit {
+    Insert { text: str }
+    Mark { text: str, caret: u64 }
+    Move { selection: ui.FieldSelection, trailing: bool, preferred: f32, dragging: bool, first: u64 = 0 }
+    Scroll { top: u64, wheel: f32 = 0.0 }
+    Release, Blur, Copy, Cut, Paste, Undo, Redo
+    Delete { span: ui.FieldSelection }
+}
+
+@derive(Copy)
+priv struct ComposeLine {
+    start: u64
+    end: u64
+}
+
+priv struct ComposeLayout {
+    lines: Vec<ComposeLine> = []
+    first: u64 = 0
+    count: u64 = 0
+    active: u64 = 0
+    height: f32 = 0.0
+    width: f32
+}
+
+priv fn compose_id(thread: u64) -> ui.Id {
+    chat_id().child("composer-$thread").child("entry").child("document").child("message")
+}
+
+priv fn compose_range(s: State) -> ui.FieldSelection {
+    if s.editor.doc.text() == s.draft { return s.editor.range }
+    ui.FieldSelection { anchor: s.draft.len(), caret: s.draft.len() }
+}
+
+priv fn compose_apply(mut s: State, move change: ui.doc.Edit) {
+    let rev = s.editor.doc.rev()
+    let .Some(delta) = s.editor.doc.apply(rev, change) else { return }
+    s.draft = s.editor.doc.to_str()
+    let next = ui.doc.boundary(s.draft, delta.at + delta.inserted_len, .After)
+    s.editor.range = ui.FieldSelection { anchor: next, caret: next }
+    s.client = ""
+}
+
+priv fn compose_replace(mut s: State, span: ui.FieldSelection, value: str) {
+    if value.len() > 32_768 {
+        s.notice = "No text inserted. The message would exceed 16 KiB."
+        return
+    }
+    if value.contains("\0") { s.notice = "The clipboard contains non-text data."; return }
+    let text = value.replace("\r\n", "\n").replace("\r", "\n")
+    if s.draft.len() - (span.end() - span.start()) + text.len() > 16_384 {
+        s.notice = "No text inserted. The message would exceed 16 KiB."
+        return
+    }
+    if s.draft[span.start()..span.end()] == text {
+        s.editor.range = ui.FieldSelection { anchor: span.end(), caret: span.end() }
+        return
+    }
+    let selection = ui.doc.Selection { anchor: span.anchor, caret: span.caret }
+    compose_apply(mut s, .Replace { selection, text: move text })
+}
+
+priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    if msg is .Compose { thread, edit } {
+        if s.thread != thread || !can_post(s) || s.page != .Chat { return }
+        let sel = compose_range(s)
+        if edit is .Paste {
+            let clip = ui.engine.host_clipboard_read(s.host)
+            if clip is .Some(text) { compose_edit(mut s, thread, .Insert(text.clone())) }
+            return
+        }
+        if edit is .Copy | .Cut {
+            if sel.empty() { return }
+            let ok = ui.engine.host_clipboard_write(s.host, s.draft[sel.start()..sel.end()])
+            if !ok { s.notice = "Clipboard unavailable." }
+            else if edit is .Cut { compose_edit(mut s, thread, .Delete { span: sel }) }
+            return
+        }
+    }
+    let focus = msg is .Open | .Send | .Quote | .QuoteMark | .Agent | .ClosePalette
+    let before = s.page
+    let previous = s.thread
+    update(mut s, move msg, mut cmds)
+    if s.page == .Chat && can_post(s) && (focus || before != s.page || previous != s.thread) {
+        cmds.focus(compose_id(s.thread))
+    }
+}
+
+priv fn compose_edit(mut s: State, thread: u64, move edit: ComposeEdit) {
+    if s.thread != thread || !can_post(s) || s.page != .Chat { return }
+    if !(edit is .Blur) { s.passage = Passage {} }
+    let sel = compose_range(s)
+    if s.editor.doc.text() != s.draft {
+        s.editor = Composer { doc: ui.doc.Document.new(s.draft.clone(), ui.doc.HistoryLimit {}), range: sel }
+    }
+    if edit is .Release { s.editor.dragging = false; return }
+    if edit is .Scroll { top, wheel } {
+        s.editor.first = top
+        s.editor.wheel = wheel
+        s.editor.scroll = true
+        return
+    }
+    s.editor.wheel = 0.0
+    s.editor.scroll = false
+    s.editor.marked = ""
+    s.editor.dragging = false
+    s.editor.preferred = -1.0
+    s.editor.trailing = false
+    s.editor.revision += 1
+    match move edit {
+        .Move { selection, trailing, preferred, dragging, first } => {
+            s.editor.first = first
+            s.editor.range = selection
+            s.editor.trailing = trailing
+            s.editor.preferred = preferred
+            s.editor.dragging = dragging
+        },
+        .Mark { text, caret } => {
+            s.editor.clause = ui.doc.boundary(text, caret, .Before)
+            s.editor.marked = move text
+        },
+        .Undo => compose_apply(mut s, .Undo),
+        .Redo => compose_apply(mut s, .Redo),
+        .Delete { span } => compose_replace(mut s, span, ""),
+        .Insert { text } => compose_replace(mut s, sel, text),
+        .Paste | .Copy | .Cut => {},
+        .Blur => {},
+        .Release | .Scroll => {},
+    }
+}
+
+priv fn compose_layout(mut v: ui.View<Msg>, text: str, caret: u64, editor: Composer,
+                       width: f32, max_lines: u64) -> ComposeLayout {
+    let font = ui.Font.sized(COMPOSE_SIZE, ui.FACE_REGULAR)
+    let layout = ComposeLayout { width }
+    let start = 0u64
+    let i = 0u64
+    let word = 0u64
+    let x: f32 = 0.0
+    while i < text.len() {
+        if text.byte(i) == '\n' {
+            layout.lines.push(ComposeLine { start, end: i })
+            i += 1
+            start = i
+            x = 0.0
+            continue
+        }
+        let end = text.next_grapheme(i)
+        let w = if text.byte(i) == '\t' { v.measure_text("    ", font) }
+            else { v.measure_text(text[i..end], font) }
+        if i > start && x + w > width - 5.0 {
+            i = if word > start { word } else { i }
+            layout.lines.push(ComposeLine { start, end: i })
+            start = i
+            x = 0.0
+            continue
+        }
+        if text.byte(i) == ' ' || text.byte(i) == '\t' { word = end }
+        x += w
+        i = end
+    }
+    layout.lines.push(ComposeLine { start, end: text.len() })
+    for n in 1..layout.lines.len() {
+        let row = layout.lines[n]
+        if row.start > caret || (editor.trailing && row.start == caret && layout.lines[n - 1].end == caret) { break }
+        layout.active = n
+    }
+    layout.count = std.num.min(std.num.max(1u64, max_lines), layout.lines.len())
+    layout.height = layout.count.to_f32() * COMPOSE_LINE + COMPOSE_Y * 2.0
+    layout.first = std.num.min(editor.first, layout.lines.len() - layout.count)
+    if !editor.scroll {
+        if layout.active < layout.first { layout.first = layout.active }
+        if layout.active >= layout.first + layout.count { layout.first = layout.active + 1 - layout.count }
+    }
+    layout
+}
+
+// The host renders tabs as missing glyphs. Expand them only for painting
+// and convert both directions at the row boundary for caret and hit tests.
+priv fn compose_display_offset(text: str, start: u64, pos: u64) -> u64 {
+    pos - start + 3 * std.bytes.count_byte(text[start..pos], 9u8)
+}
+
+priv fn compose_doc_offset(text: str, row: ComposeLine, display: u64) -> u64 {
+    let i = row.start
+    let offset = 0u64
+    while i < row.end && offset < display {
+        if text.byte(i) == '\t' {
+            if offset + 2 > display { return i }
+            offset += 3
+        }
+        offset += 1
+        i += 1
+    }
+    i
+}
+
+priv fn compose_line(host: u64, text: str, row: ComposeLine, width: f32) -> ui.TextField needs { ui.WindowHost } {
+    let f = ui.TextField { value: text[row.start..row.end].clone().replace("\t", "    ") }
+    f.layout(host, ui.FieldFont { size: COMPOSE_SIZE, face: ui.FACE_REGULAR }, width)
+    f
+}
+
+priv fn compose_reply(s: State, move edit: ComposeEdit) -> ui.Reply<Msg> {
+    .Send(.Compose { thread: s.thread, edit: move edit })
+}
+
+priv fn compose_move(s: State, layout: ComposeLayout, at: u64, extend: bool, trailing: bool = false,
+                     preferred: f32 = -1.0, dragging: bool = false) -> ui.Reply<Msg> {
+    let selection = ui.FieldSelection { anchor: if extend { compose_range(s).anchor } else { at }, caret: at }
+    compose_reply(s, .Move { selection, trailing, preferred, dragging, first: layout.first })
+}
+
+priv fn compose_key(s: State, layout: ComposeLayout, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> ui.Reply<Msg> needs { ui.WindowHost } {
+    let sel = compose_range(s)
+    let row = layout.lines[layout.active]
+    if !s.editor.marked.is_empty() {
+        if key is .Escape { return compose_reply(s, .Blur) }
+        return .Take
+    }
+    if key is .Enter {
+        if repeat || mods.ctrl || mods.opt { return .Take }
+        if mods.shift || (s.expanded_draft && !mods.cmd) { return compose_reply(s, .Insert("\n")) }
+        return .Send(.Send)
+    }
+    if !std.os.macos() && !mods.ctrl && !mods.opt {
+        if key is .Insert && mods.shift && !mods.cmd { return if repeat { .Take } else { compose_reply(s, .Paste) } }
+        if key is .Insert && mods.cmd && !mods.shift { return compose_reply(s, .Copy) }
+        if key is .Delete && mods.shift && !mods.cmd && !sel.empty() { return compose_reply(s, .Cut) }
+    }
+    if key is .Space && !mods.cmd && !mods.ctrl && !mods.opt { return compose_reply(s, .Insert(" ")) }
+    if key is .Escape && !sel.empty() { return compose_move(s, layout, sel.caret, false) }
+    if key is .End && mods.cmd && s.draft.is_empty() && (s.history.id != 0 || s.previous) {
+        return .Send(.Latest)
+    }
+    if key is .Up | .Down | .PageUp | .PageDown {
+        let down = key is .Down | .PageDown
+        if mods.cmd { return compose_move(s, layout, if down { s.draft.len() } else { 0u64 }, mods.shift) }
+        if mods.ctrl || mods.opt { return .Pass }
+        let distance = if key is .PageUp | .PageDown { layout.count } else { 1u64 }
+        let target = if down { std.num.min(layout.active + distance, layout.lines.len() - 1) }
+            else if layout.active >= distance { layout.active - distance } else { 0u64 }
+        if target == layout.active { return compose_move(s, layout, if down { s.draft.len() } else { 0u64 }, mods.shift) }
+        let x = if s.editor.preferred >= 0.0 { s.editor.preferred } else {
+            let f = compose_line(s.host, s.draft, row, layout.width)
+            f.byte_x(compose_display_offset(s.draft, row.start, sel.caret)) ?? 0.0
+        }
+        let to = layout.lines[target]
+        let f = compose_line(s.host, s.draft, to, layout.width)
+        let at = compose_doc_offset(s.draft, to, f.hit(x))
+        return compose_move(s, layout, at, mods.shift, at == to.end, x)
+    }
+    if mods.cmd && (key is .Home | .End) {
+        return compose_move(s, layout, if key is .End { s.draft.len() } else { 0u64 }, mods.shift)
+    }
+    match ui.edit_key(key, mods) {
+        .SelectAll => compose_reply(s, .Move { selection: ui.FieldSelection { caret: s.draft.len() },
+            trailing: false, preferred: -1.0, dragging: false }),
+        .Copy => compose_reply(s, .Copy),
+        .Cut => compose_reply(s, .Cut),
+        .Paste => if repeat { .Take } else { compose_reply(s, .Paste) },
+        .Undo => compose_reply(s, .Undo),
+        .Redo => compose_reply(s, .Redo),
+        .Move { unit, right, extend } => {
+            let at = if !extend && !sel.empty() && unit is .Grapheme { if right { sel.end() } else { sel.start() } }
+                else if unit is .Line { if right { row.end } else { row.start } }
+                else { ui.edit_step(s.draft, 0, s.draft.len(), sel.caret, right, unit) }
+            compose_move(s, layout, at, extend, right && unit is .Line)
+        },
+        .Delete { unit, right } => {
+            let at = if unit is .Line { if right { row.end } else { row.start } }
+                else { ui.edit_step(s.draft, 0, s.draft.len(), sel.caret, right, unit) }
+            let span = if sel.empty() { ui.FieldSelection { anchor: sel.caret, caret: at } } else { sel }
+            compose_reply(s, .Delete { span })
+        },
+        .Pass => .Pass,
+    }
+}
+
+priv fn compose_pointer(s: State, layout: ComposeLayout, e: ui.InputEvent, clicks: u32) -> ui.Reply<Msg> needs { ui.WindowHost } {
+    let last = layout.first + layout.count - 1
+    let y = e.y - COMPOSE_Y
+    let idx = if clicks == 0 && e.y < 0.0 && layout.first > 0 { layout.first - 1 }
+        else if clicks == 0 && e.y > layout.height && last + 1 < layout.lines.len() { last + 1 }
+        else if y <= 0.0 { layout.first }
+        else { std.num.min(layout.first + (y / COMPOSE_LINE).to_u64(), last) }
+    let row = layout.lines[idx]
+    let f = compose_line(s.host, s.draft, row, layout.width)
+    let at = compose_doc_offset(s.draft, row, f.hit(e.x - COMPOSE_X))
+    if clicks > 1 {
+        let (anchor, caret) = if clicks == 2 { ui.edit_run(s.draft, 0, s.draft.len(), at) } else { (row.start, row.end) }
+        return compose_reply(s, .Move { selection: ui.FieldSelection { anchor, caret },
+            trailing: caret == row.end, preferred: -1.0, dragging: false })
+    }
+    compose_move(s, layout, at, clicks == 0 || e.mods.shift, at == row.end, -1.0, true)
+}
+
+priv fn compose_input(s: State, layout: ComposeLayout, move e: ui.InputEvent) -> ui.Reply<Msg> needs { ui.WindowHost } {
+    match e.kind {
+        .Text { text } => compose_reply(s, .Insert(text.clone())),
+        .Composing { text, caret } => compose_reply(s, .Mark { text: text.clone(), caret }),
+        .Key { key, repeat } => compose_key(s, layout, key, e.mods, repeat),
+        .Down { button: .Left, clicks } => compose_pointer(s, layout, e, clicks),
+        .Move => if s.editor.dragging { compose_pointer(s, layout, e, 0) } else { .Pass },
+        .Up | .Cancel => if s.editor.dragging { compose_reply(s, .Release) } else { .Pass },
+        .Blur => compose_reply(s, .Blur),
+        .Wheel { dy, precise, .. } => {
+            if layout.lines.len() <= layout.count || dy == 0.0 { return .Pass }
+            let pixels = if precise { dy + s.editor.wheel } else { dy }
+            let rows = (std.f32.abs(pixels) / COMPOSE_LINE).to_u64()
+            let amount = if precise { rows } else { std.num.max(1u64, rows) }
+            let top = if pixels > 0.0 { std.num.min(layout.first + amount, layout.lines.len() - layout.count) }
+                else if amount < layout.first { layout.first - amount } else { 0u64 }
+            let remain = std.f32.abs(pixels) - rows.to_f32() * COMPOSE_LINE
+            let wheel = if !precise { 0.0 } else if pixels > 0.0 { remain } else { -remain }
+            compose_reply(s, .Scroll { top, wheel })
+        },
+        _ => .Pass,
+    }
+}
+
+priv fn compose_fallback(thread: u64, move change: ui.FieldChange) -> Msg {
+    let edit: ComposeEdit = match change.operation {
+        .Type | .Paste | .Commit => .Insert(move change.text),
+        .Undo => .Undo,
+        .Redo => .Redo,
+        _ => .Release,
+    }
+    .Compose { thread, edit: move edit }
+}
+
+priv fn compose_size(s: State, mut v: ui.View<Msg>, total_width: f32, max_lines: u64) -> ComposeLayout {
+    let width = std.num.max(24.0, total_width - COMPOSE_X * 2.0)
+    compose_layout(mut v, s.draft, compose_range(s).caret, s.editor, width, max_lines)
+}
+
+priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeLayout) needs { ui.WindowHost } {
+    let width = layout.width
+    let sel = compose_range(s)
+    let height = layout.height
+    let bg = fill(mut v, PANEL, 12.0)
+    v.col("document", ui.Box { style: bg, h: .Fixed(height) }) { mut v =>
+        let font = ui.Font.sized(COMPOSE_SIZE, ui.FACE_REGULAR)
+        for i in layout.first..layout.first + layout.count {
+            if i == layout.active { continue }
+            let row = layout.lines[i]
+            let y = COMPOSE_Y + (i - layout.first).to_f32() * COMPOSE_LINE
+            let content = s.draft[row.start..row.end].clone().replace("\t", "    ")
+            if sel.start() < row.end && sel.end() > row.start {
+                let a = compose_display_offset(s.draft, row.start, std.num.max(sel.start(), row.start))
+                let b = compose_display_offset(s.draft, row.start, std.num.min(sel.end(), row.end))
+                let x = v.measure_text(content[0..a], font)
+                let length = v.measure_text(content[a..b], font)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(COMPOSE_X + x, y, length, COMPOSE_LINE),
+                    fill: ui.Color.srgb(88, 132, 255, 0.32) })
+            }
+            let _ = v.paint_text(content, ui.PaintText {
+                at: ui.Rect.new(COMPOSE_X, y, width, COMPOSE_LINE), font, color: rgb(TEXT),
+            })
+        }
+        if layout.lines.len() > layout.count {
+            let track = height - 14.0
+            let thumb = std.num.max(14.0, track * layout.count.to_f32() / layout.lines.len().to_f32())
+            let pos = layout.first.to_f32() / (layout.lines.len() - layout.count).to_f32()
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-5.0, 7.0 + pos * (track - thumb),
+                2.5, thumb), pin_x: .End, fill: rgb(SUBTLE), radius: 1.2 })
+        }
+        let row = layout.lines[layout.active]
+        let visible = layout.active >= layout.first && layout.active < layout.first + layout.count
+        let top = if visible { COMPOSE_Y + (layout.active - layout.first).to_f32() * COMPOSE_LINE } else { COMPOSE_Y }
+        let pad = ui.Insets { left: COMPOSE_X, top, right: COMPOSE_X, bottom: height - top - COMPOSE_LINE }
+        let style = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), color: .Some(if s.draft.is_empty() && s.editor.marked.is_empty() { rgb(MUTED) } else { rgb(TEXT) }),
+            radius: 7.0, font, pad, text_align: .Some(.Left),
+            caret_ink: .Some(if visible { rgb(PRIMARY) } else { ui.Color.clear() }),
+        })
+        let f = if visible { compose_line(s.host, s.draft, row, width) } else { ui.TextField {} }
+        if visible {
+            let a = std.num.max(row.start, std.num.min(row.end, sel.anchor))
+            f.select(compose_display_offset(s.draft, row.start, a),
+                compose_display_offset(s.draft, row.start, sel.caret))
+            if !s.editor.marked.is_empty() {
+                f.preedit(s.editor.marked, s.editor.clause, s.editor.clause)
+                let marked = f.marked
+                f.value = f.marked_line.clone()
+                f.selection = f.clause
+                f.unmark()
+                f.layout(s.host, ui.FieldFont { size: COMPOSE_SIZE, face: ui.FACE_REGULAR }, width)
+                let x = std.num.max(0.0, f.byte_x(marked.start()) ?? 0.0)
+                let x1 = std.num.min(width, f.byte_x(marked.end()) ?? 0.0)
+                if x1 > x {
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(COMPOSE_X + x, top + COMPOSE_LINE - 2.0, x1 - x, 1.0),
+                        fill: rgb(PRIMARY) })
+                }
+            }
+        }
+        f.rev = s.editor.revision
+        let spec = ui.FieldSpec { style, h: .Fixed(height) }
+        v.text_field("message", if s.draft.is_empty() { hint } else { "" }, f, spec,
+            |move change| compose_fallback(s.thread, move change))
+        v.on_input(|move e| compose_input(s, layout, move e))
+    }
+}

@@ -5,12 +5,19 @@ priv enum Page { Chat, Project, Thread, Share, Join, Tasks, Fleet, Tools, Accoun
     Events, Extensions, Computer, Mobile, Archive, Preview }
 
 priv enum Msg {
+    FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
+    Highlight { mark: Passage }, ClearMark, EndMark, QuoteMark, CopyMark,
+    ExpandDraft, InsertFence,
+    Sidebar, Palette, ClosePalette, Query { text: str }, Cursor { down: bool }, Choose { index: u64 },
+    Expand { id: u64 }, NewThread { project: u64 }, Cycle { next: bool },
     Show { page: Page },
     Open { id: u64, project: u64 },
     Project { id: u64 },
     Title { text: str },
     Path { text: str },
     Draft { text: str },
+    Compose { thread: u64, edit: ComposeEdit },
+    FocusComposer, RecoverDraft { thread: u64 },
     Name { text: str },
     Account { text: str },
     Address { text: str },
@@ -21,16 +28,20 @@ priv enum Msg {
     CreateProject, CreateThread, Invite, Join, Leave, Send, CopyLink, CopyCode,
     Revoke { id: u64 }, Share { id: u64, project: u64 },
     Retry { id: u64 }, Cancel { id: u64 }, Refresh, Wake, Back, CloseNotice,
-    Older, Newer, Latest, Detail { id: u64 }, CopyText { id: u64 }, LaunchBrowser, CaptureBrowser,
+    ScrollHistory { anchor: HistoryAnchor }, CopyPart { id: u64, start: u64, end: u64 }, Latest, Detail { id: u64 }, CopyText { id: u64 }, LaunchBrowser, CaptureBrowser,
     Tool { op: str }, EditInput { value: str }, PickSkill { name: str }, PickPlugin { name: str },
     Event { name: str }, Peer { name: str }, UseAlias { value: str },
-    AddContext, ToggleProvider, ToggleBots, Mobile, LoadEarlier, FetchLatest,
+    AddContext, ToggleProvider, ToggleBots, Mobile, LoadEarlier,
     Approve { id: u64, write: bool }, ReturnLocal, Archive, Restore { id: u64 },
     Quote { id: u64 }, CopyDraft, InspectLink { id: u64, index: u64 }, CheckAccess,
     InspectSources { id: u64 },
 }
 
 priv struct State {
+    local_notes: Vec<DeskDraft> = []
+    copy_until: u64 = 0
+    nav: Navigation = Navigation {}
+    expanded_draft: bool = false
     drafts: Vec<Draft> = []
     page: Page = .Chat
     project: u64 = 0
@@ -52,6 +63,13 @@ priv struct State {
     copied: bool = false
     copy_now: str = ""
     draft: str = ""
+    editor: Composer = Composer {}
+    host: u64 = 0
+    calendar: Calendar = Calendar {}
+    passage: Passage = Passage {}
+    lookup: ThreadFind = ThreadFind {}
+    submitting: Option<HeldDraft> = .None
+    held: Vec<HeldDraft> = []
     account: str = ""
     claude: str = ""
     codex: str = ""
@@ -80,7 +98,7 @@ priv struct State {
     next_poll: u64 = 0
     burst_until: u64 = 0
     active_until: u64 = 0
-    page_offset: u64 = 0
+    history: HistoryAnchor = HistoryAnchor {}
     detail: u64 = 0
     live: bool = false
     ended: bool = false
@@ -190,6 +208,9 @@ priv fn show(mut s: State, page: Page) {
     if guest(s) && page != .Chat && page != .Detail && page != .Preview { return }
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
+        close_lookup(mut s)
+        s.editor.marked = ""
+        s.editor.dragging = false
         if s.page == .Browser {
             s.url = "https://"
             s.sources = []
@@ -222,6 +243,7 @@ priv fn show(mut s: State, page: Page) {
 priv struct Draft {
     id: u64
     body: str
+    held: Vec<HeldDraft> = []
     claude: str
     codex: str
     targets: Vec<str>
@@ -231,7 +253,8 @@ priv struct Draft {
 
 priv fn save_draft(mut s: State) {
     if guest(s) || s.thread == 0 { return }
-    let item = Draft { id: s.thread, body: s.draft.clone(), claude: s.claude.clone(), codex: s.codex.clone(),
+    track_draft(mut s, 1, true)
+    let item = Draft { id: s.thread, body: s.draft.clone(), held: s.held.clone(), claude: s.claude.clone(), codex: s.codex.clone(),
         targets: s.targets.clone(), client: s.client.clone(), loading_logins: s.loading_logins }
     for i in 0..s.drafts.len() {
         if s.drafts[i].id == s.thread { s.drafts[i] = move item; return }
@@ -244,6 +267,7 @@ priv fn restore_draft(mut s: State) {
     for item in s.drafts {
         if item.id == s.thread {
             s.draft = item.body.clone()
+            s.held = item.held.clone()
             s.claude = item.claude.clone()
             s.codex = item.codex.clone()
             s.loading_logins = item.loading_logins
@@ -257,9 +281,16 @@ priv fn restore_draft(mut s: State) {
 priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
         if s.project != project { s.probe = true; s.provider_check = false }
+        recover_delivery(mut s)
         save_draft(mut s)
+        s.held = []
+        s.editor = Composer {}
         s.thread = thread_id
         s.project = project
+        s.nav.collapsed = 0
+        s.expanded_draft = false
+        s.passage = Passage {}
+        s.lookup = ThreadFind {}
         s.snapshot = wire.Response {}
         s.targets = []
         s.draft = ""
@@ -269,7 +300,7 @@ priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
         s.loading_logins = thread_id != 0
         s.refresh_logins = false
         s.client = ""
-        s.page_offset = 0
+        s.history = HistoryAnchor {}
         s.previous = false
         s.burst_until = 0
         s.active_until = 0
@@ -298,6 +329,10 @@ priv fn close_archived(mut s: State) {
 priv fn leave(mut s: State) {
     // Erase the guest context before returning to local threads, even when
     // their numeric IDs happen to be the same.
+    s.editor = Composer {}
+    s.submitting = .None
+    s.held = []
+    clear_invite(mut s)
     s.draft = ""
     s.targets = []
     s.account = ""
@@ -306,12 +341,16 @@ priv fn leave(mut s: State) {
     s.loading_logins = false
     s.refresh_logins = false
     s.thread = 0
-    s.page_offset = 0
+    s.history = HistoryAnchor {}
     s.previous = false
     s.detail = 0
     s.client = ""
     s.aux = Auxiliary {}
     s.token = ""
+    s.nav = Navigation {}
+    s.expanded_draft = false
+    s.passage = Passage {}
+    s.lookup = ThreadFind {}
     s.remote = ""
     s.link = ""
     s.live = false
@@ -331,6 +370,7 @@ priv fn join(mut s: State) {
         return
     }
     switch_to(mut s, 0, 0)
+    s.nav = Navigation {}
     s.token = addr.after.clone()
     s.remote = if addr.before == s.me { "here" } else { addr.before.clone() }
     s.catalog = wire.Response {}
@@ -342,7 +382,7 @@ priv fn join(mut s: State) {
 }
 
 priv fn post(mut s: State) {
-    if !can_post(s) || s.draft.trim().is_empty() { return }
+    if !can_post(s) || s.draft.trim().is_empty() || !s.editor.marked.is_empty() { return }
     if !check_tools(mut s) { return }
     if s.draft.len() > 16_384 {
         s.notice = "Message exceeds the 16 KiB limit."
@@ -361,6 +401,12 @@ priv fn post(mut s: State) {
         claude_account: if s.targets.contains("claude") { s.claude.clone() } else { "" },
         codex_account: if s.targets.contains("codex") { s.codex.clone() } else { "" },
     }
+    if s.page == .Chat {
+        s.submitting = .Some(hold_draft(s))
+        s.editor = Composer {}
+        s.draft = ""
+        s.client = ""
+    }
     s.notice = ""
 }
 
@@ -378,7 +424,7 @@ priv fn share(mut s: State) {
 }
 
 priv fn locked(s: State) -> bool {
-    !s.pending.op.is_empty() || (s.busy != "" && s.busy != "read" && s.busy != "list" &&
+    !s.pending.op.is_empty() || (s.busy != "" && s.busy != "read" && s.busy != "save_draft" && s.busy != "list" &&
         s.busy != "fleet" && s.busy != "archived")
 }
 
@@ -403,14 +449,78 @@ priv fn job_control(mut s: State, id: u64, op: str) {
     }
 }
 
-priv fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.ended {
         if msg is .ReturnLocal { s.ended = false; s.reload = true; s.notice = ""; s.next_poll = 0 }
         return
     }
     match move msg {
+        .FindThread => if s.page == .Chat && s.thread != 0 {
+            if s.lookup.open {
+                close_lookup(mut s)
+                if can_post(s) { cmds.focus(compose_id(s.thread)) }
+            } else {
+                s.expanded_draft = false
+                s.lookup.open = true
+                cmds.focus(chat_id().child("lookup").child("text"))
+            }
+        },
+        .SearchText { text } => search_thread(mut s, move text),
+        .SearchOlder => search_previous(mut s),
+        .StopSearch => s.lookup.earlier = false,
+        .Hit { next } => select_hit(mut s, next),
+        .Highlight { mark } => if s.page == .Chat { s.passage = mark },
+        .ClearMark => s.passage = Passage {},
+        .EndMark => s.passage.drag = false,
+        .QuoteMark => use_passage(mut s, true),
+        .CopyMark => use_passage(mut s, false),
+        .ExpandDraft => if s.page == .Chat && can_post(s) {
+            close_lookup(mut s)
+            s.expanded_draft = !s.expanded_draft
+            s.editor.scroll = false
+            cmds.focus(compose_id(s.thread))
+        },
+        .InsertFence => if s.page == .Chat && can_post(s) {
+            fence_selection(mut s)
+            cmds.focus(compose_id(s.thread))
+        },
+        .Sidebar => {
+            if guest(s) { s.nav.guest_info = !s.nav.guest_info }
+            else { s.nav.hidden = !s.nav.hidden }
+        },
+        .Palette => if !guest(s) {
+            s.nav.search = !s.nav.search
+            s.nav.query = ""
+            s.nav.cursor = 0
+            if s.nav.search { cmds.focus(search_id()) }
+        },
+        .ClosePalette => close_palette(mut s),
+        .Query { text } => if s.nav.search { s.nav.query = move text; s.nav.cursor = 0 },
+        .Cursor { down } => if s.nav.search { move_cursor(mut s, down) },
+        .Choose { index } => if s.nav.search && !guest(s) && !locked(s) {
+            let choices = commands(s)
+            if index < choices.len() {
+                let cmd = command_message(choices[index])
+                close_palette(mut s)
+                cmds.send(move cmd)
+            }
+        },
+        .Expand { id } => if !guest(s) { expand_project(mut s, id) },
+        .NewThread { project } => if !guest(s) && !locked(s) {
+            if project == 0 { show(mut s, .Project) }
+            else {
+                if s.project != project { switch_to(mut s, project, 0) }
+                s.nav.collapsed = 0
+                show(mut s, .Thread)
+            }
+            focus_entry(s, mut cmds)
+        },
+        .Cycle { next } => if !guest(s) && !locked(s) { cycle_thread(mut s, next) },
         .ReturnLocal => {},
-        .Draft { text } => { s.draft = move text; s.client = "" },
+        .FocusComposer => if s.page == .Chat && can_post(s) { cmds.focus(compose_id(s.thread)) },
+        .RecoverDraft { thread } => if s.thread == thread { review_held(mut s) },
+        .Draft { text } => { s.editor = Composer {}; s.draft = move text; s.client = "" },
+        .Compose { thread, edit } => compose_edit(mut s, thread, move edit),
         .Title { text } => s.title = move text,
         .Path { text } => s.path = move text,
         .Name { text } => if !locked(s) { forget_code(mut s); s.name = move text },
@@ -441,23 +551,38 @@ priv fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
                 }
             }
         },
-        .Older => if s.page_offset + 1 < s.snapshot.lines.len() { s.page_offset += 1 },
-        .Newer => if s.page_offset > 0 { s.page_offset -= 1 },
-        .Latest => s.page_offset = 0,
+        .ScrollHistory { anchor } => if s.page == .Chat {
+            s.history = anchor
+        },
+        .Latest => {
+            s.history = HistoryAnchor {}
+            close_lookup(mut s)
+            if s.previous {
+                s.snapshot = wire.Response {}
+                s.previous = false
+                s.next_poll = 0
+            }
+        },
         .Detail { id } => { s.detail = id; show(mut s, .Detail) },
         .CopyText { id } => for line in s.snapshot.lines {
             if line.id == id { s.copy_now = line.body.clone(); break }
         },
+        .CopyPart { id, start, end } => for line in s.snapshot.lines {
+            if line.id == id && start < end && end <= line.body.len() {
+                s.copy_now = slice_text(line.body, start, end)
+                break
+            }
+        },
         .Quote { id } => quote_message(mut s, id),
         .InspectLink { id, index } => inspect_link(mut s, id, index),
         .InspectSources { id } => inspect_link(mut s, id, 0, true),
-        .CopyDraft => if s.page == .Preview && can_post(s) { s.copy_now = s.draft.clone() },
+        .CopyDraft => if (s.page == .Preview || s.page == .Chat) && can_post(s) { s.copy_now = s.draft.clone() },
         .Agent { name } => if can_run(s, name) {
             if missing_cli(s, name) && !s.targets.contains(name) {
                 s.notice = "${agent_label(name)} CLI not found. Install it, then refresh Accounts."
             } else { toggle(mut s.targets, name); s.client = "" }
         },
-        .Show { page } => if !locked(s) { show(mut s, page) },
+        .Show { page } => if !locked(s) { show(mut s, page); focus_entry(s, mut cmds) },
         .ToggleWrite => s.writable = !s.writable,
         .ToggleRole => if !locked(s) { forget_code(mut s); s.contributor = !s.contributor; s.offline = false },
         .ToggleOffline => if s.contributor && !locked(s) { forget_code(mut s); s.offline = !s.offline },
@@ -480,7 +605,10 @@ priv fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             }
         },
         .Join => if !locked(s) && !guest(s) { join(mut s) },
-        .Open { id, project } => if !locked(s) && !guest(s) { switch_to(mut s, project, id) },
+        .Open { id, project } => if !locked(s) && !guest(s) {
+            switch_to(mut s, project, id)
+            s.nav.collapsed = 0
+        },
         .Share { id, project } => if !locked(s) && !guest(s) {
             switch_to(mut s, project, id)
             show(mut s, .Share)
@@ -538,12 +666,6 @@ priv fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             s.pending = wire.Request {
                 op: "read", token: s.token.clone(), thread: s.thread, before: s.snapshot.before,
             }
-        },
-        .FetchLatest => {
-            s.snapshot = wire.Response {}
-            s.previous = false
-            s.page_offset = 0
-            s.next_poll = 0
         },
     }
 }

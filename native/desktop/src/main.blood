@@ -22,6 +22,7 @@ priv fn effects(mut s: State, host: u64) -> bool needs { ui.WindowHost, Machine 
         s.notice = if !s.copied { "Clipboard unavailable." }
             else if s.page == .Mobile { "Owner code copied. Paste it on your phone within two minutes." }
             else { "Copied." }
+        if s.copied { s.copy_until = std.sys.Clock.now() + 1_700_000_000 }
         redraw = true
     }
     if s.wake && !guest(s) {
@@ -40,7 +41,18 @@ priv enum Flow { More, Switch, Reconnect, Done, Error }
 priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
              mut core: std.sys.IoChild, mut f: Flight, address: str, bound: u64 = 350) -> Flow
     needs { ui.WindowHost, Machine } {
+    let prev = s.thread
+    let was_chat = s.page == .Chat
     let stamp = std.sys.Clock.now()
+    if s.copy_until != 0 && stamp >= s.copy_until {
+        if s.notice == "Copied." { s.notice = ""; r.invalidate_all() }
+        s.copy_until = 0
+    }
+    track_draft(mut s, stamp)
+    if stamp >= s.calendar.next {
+        let wall = std.sys.Clock.wall()
+        s.calendar = Calendar { wall, offset: std.sys.Clock.zone_offset(wall) ?? 0, next: stamp + 30_000_000_000 }
+    }
     let tick: Option<bool> = try pump(mut core, mut s, mut f, stamp)
     let .Some(dirty) = tick else { return .Reconnect }
     if dirty { r.invalidate_all() }
@@ -49,8 +61,13 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
         else if s.thread > 0 || guest(s) { 65u64 } else { 350u64 }
     let wait = if s.next_poll > stamp { 1 + (s.next_poll - stamp) / 1_000_000 } else { delay }
     r.set_idle_wait_ms(std.num.min(std.num.min(delay, wait), bound))
-    if !r.next(mut s, windows, draw, update) { return .Done }
+    let focus = if !was_chat || prev != s.thread { s.thread } else { 0u64 }
+    s.host = r.window_handle(ui.app.MAIN)
+    if !r.next(mut s, windows, draw, dispatch) { return .Done }
     if r.open_error_count() > 0 { return .Error }
+    if focus != 0 && focus == s.thread && s.page == .Chat && can_post(s) {
+        let _ = r.send(mut s, ui.app.MAIN, .FocusComposer, dispatch)
+    }
     if effects(mut s, r.window_handle(ui.app.MAIN)) { r.invalidate_all() }
     if address != s.remote { return .Switch }
     .More
@@ -217,12 +234,16 @@ priv fn run(move s: State) -> u8 needs { ui.WindowHost, Machine } {
     }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
+    let assets = if s.bin.ends_with(".app/Contents/MacOS") {
+        std.path.join(s.bin, "../Resources")
+    } else { s.bin.clone() }
+    r.font(ui.FACE_USER, std.path.join(assets, "lucide.ttf"))
     let reconnect_at = 0u64
     loop {
         let now = std.sys.Clock.now()
         if reconnect_at > now {
             r.set_idle_wait_ms(150)
-            if !r.next(mut s, windows, draw, update) { return 0 }
+            if !r.next(mut s, windows, draw, dispatch) { flush_notes(mut s); return 0 }
             if r.open_error_count() > 0 { return 2 }
             continue
         }
@@ -240,7 +261,8 @@ priv fn run(move s: State) -> u8 needs { ui.WindowHost, Machine } {
                 else { advance(mut r, mut s, mut child, mut f, address) }
         }
         child.abort()
-        if flow == .Done { return 0 }
+        if flow == .Done { flush_notes(mut s); return 0 }
+        if flow == .Switch { flush_notes(mut s) }
         if flow == .Error { return 2 }
         if flow == .Reconnect {
             offline(mut s)

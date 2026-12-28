@@ -1,0 +1,169 @@
+namespace studio
+
+priv fn history_sample(n: u64) -> State {
+    let s = State { project: 1, thread: 1, live: true, reload: false }
+    s.snapshot = wire.Response { ok: true, thread: 1, project: 1, revision: 2 * n }
+    for j in 0..n {
+        let body = if j % 7 == 4 { "A\nB\nC\nD" } else { "message $j" }
+        s.snapshot.lines.push(wire.Line { id: 2 * (j + 1), body, kind: "user" })
+    }
+    s
+}
+
+priv fn history_draw(s: State, mut v: ui.View<Msg>) {
+    let width = v.width()
+    transcript(s, mut v, width)
+}
+
+priv fn history_receive(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg, mut cmds)
+    cmds
+}
+
+priv fn history_rect(scene: ui.Scene<Msg>, id: u64) -> ui.Rect {
+    let rows = ui.key("transcript-1").child("viewport").child("rows")
+    let .Some(rect) = scene.rect_of(rows.child("message").index(id)) else {
+        assert false
+        return ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    }
+    rect
+}
+
+test "transcript pins long conversations, scrolls continuously and keeps its place on resize" {
+    let s = history_sample(128)
+    let scene = ui.Scene.new<Msg>(751.0, 300.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    assert history_rect(scene, 256).bottom() == 300.0
+    scene.input_with(mut s, .Wheel { x: 300.0, y: 77.0, dy: -7.5, precise: true }, history_draw, history_receive)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    assert s.history.id == 256 && s.history.hidden == 7.5
+    assert history_rect(scene, 256).bottom() == 307.5
+    scene.input_with(mut s, .Wheel { x: 300.0, y: 77.0, dy: -24.0 }, history_draw, history_receive)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    assert history_rect(scene, 256).bottom() == 331.5
+    let reply = wire.Response { ok: true, thread: 1, revision: 260, lines: [wire.Line { id: 260, body: "live" }] }
+    assert receive(mut s, wire.Request { op: "read", thread: 1, after: 256 }, move reply, 1)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    assert history_rect(scene, 256).bottom() == 331.5
+    scene.input_with(mut s, .Resize { width: 600.0, height: 450.0 }, history_draw, history_receive)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    assert history_rect(scene, 256).bottom() == 481.5
+    scene.input_with(mut s, .Key { key: .End, mods: ui.Mods { ctrl: true } }, history_draw, history_receive)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    assert s.history.id == 0 && history_rect(scene, 260).bottom() == 450.0
+}
+
+test "short conversations sit at the top without wheel drift" {
+    let s = history_sample(2)
+    let scene = ui.Scene.new<Msg>(751.0, 520.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    assert history_rect(scene, 2).y == 0.0
+    assert history_shift(s, 751.0, 520.0, -5500.0).id == 0
+    assert history_shift(s, 751.0, 520.0, 500.0).id == 0
+}
+
+test "the transcript realizes only nearby messages and precisely clamps both scroll extents" {
+    let s = history_sample(4096)
+    let tail = history_window(s, 750.0, 300.0)
+    assert tail.first > 4000 && tail.rows.len() < 40 && tail.first + tail.rows.len() == 4096
+    s.history = history_shift(s, 750.0, 300.0, -1000000.0)
+    let first = history_window(s, 750.0, 300.0)
+    assert first.first == 0 && first.height == 300.0 && first.rows.len() < 40
+    s.history = history_shift(s, 750.0, 300.0, -0.5)
+    assert history_window(s, 750.0, 300.0).height == 300.0
+    s.history = history_shift(s, 750.0, 300.0, 0.25)
+    assert history_window(s, 750.0, 300.5).height == 300.25
+    s.history = history_shift(s, 750.0, 300.0, 1000000.0)
+    assert s.history.id == 0
+}
+
+test "loading older messages preserves the reader and latest revision" {
+    let s = history_sample(40)
+    for i in 0..s.snapshot.lines.len() { s.snapshot.lines[i].id += 200 }
+    s.snapshot.before = 202
+    s.snapshot.revision = 280
+    let scene = ui.Scene.new<Msg>(750.0, 310.0)
+    let sh = ui.FakeShell {}
+    s.history = history_shift(s, 750.0, 310.0, -9000.0)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    let before = history_rect(scene, 202)
+    assert before.y == HISTORY_LOAD_H
+    event(mut s, .LoadEarlier)
+    let req = next_request(mut s, 5)
+    assert req.before == 202 && req.after == 0
+    let older = history_sample(100)
+    assert receive(mut s, req, move older.snapshot, 10)
+    assert s.snapshot.lines.len() == 140 && s.snapshot.revision == 280 && s.snapshot.before == 0
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    assert history_rect(scene, 202).y == before.y
+    scene.input_with(mut s, .Wheel { x: 100.0, y: 140.0, dy: -85.0 }, history_draw, history_receive)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    assert history_rect(scene, 202).y == before.y + 85.0
+    assert next_request(mut s, 1000000000).after == 280
+}
+
+test "a live tail advances its cursor without losing a reader in a rapid exchange" {
+    let s = history_sample(128)
+    let more = wire.Response { ok: true, thread: 1, revision: 259, lines: [
+        wire.Line { id: 257, body: "a" }, wire.Line { id: 259, body: "b" },
+    ] }
+    assert apply_snapshot(mut s, move more)
+    assert s.snapshot.lines.len() == 128 && s.snapshot.before == 6 && s.history.id == 0
+    let backlog = history_sample(HISTORY_CAP)
+    backlog.history = HistoryAnchor { id: 42, hidden: 12.5 }
+    let burst = wire.Response { ok: true, thread: 1, revision: 1029, lines: [wire.Line { id: 1029, body: "later" }] }
+    assert apply_snapshot(mut backlog, move burst)
+    assert backlog.previous && backlog.snapshot.lines.len() == HISTORY_CAP && backlog.history.id == 42
+    let newer = wire.Response { ok: true, thread: 1, role: "viewer", revision: 1030, lines: [wire.Line { id: 1030, body: "newer" }] }
+    assert apply_snapshot(mut backlog, move newer)
+    assert backlog.snapshot.lines[HISTORY_CAP - 1].id == 1024 && backlog.snapshot.revision == 1030
+    assert backlog.snapshot.role == "viewer"
+    event(mut backlog, .Latest)
+    assert backlog.history.id == 0 && !backlog.previous && backlog.snapshot.revision == 0
+    assert next_request(mut backlog, 1).after == 0
+}
+
+test "a late older page cannot evict the active reader or replace a newer cursor" {
+    let s = history_sample(HISTORY_CAP)
+    for i in 0..s.snapshot.lines.len() { s.snapshot.lines[i].id += 200 }
+    s.snapshot.before = 202
+    s.snapshot.revision = 1224
+    let older = history_sample(100)
+    let q = wire.Request { op: "read", thread: 1, before: 202 }
+    assert !receive(mut s, q, older.snapshot.clone(), 5)
+    assert !s.previous && s.snapshot.lines[HISTORY_CAP - 1].id == 1224
+    s.history = history_shift(s, 700.0, 370.0, -99999.0)
+    let anchor = s.history
+    assert receive(mut s, q, older.snapshot.clone(), 6)
+    assert s.previous && s.snapshot.lines.len() == HISTORY_CAP && s.history.id == anchor.id
+    assert s.snapshot.lines[0].id == 2 && s.snapshot.lines[history_end(s) - 1].id == anchor.id
+    assert !receive(mut s, q, move older.snapshot, 7)
+    assert s.snapshot.before == 0 && s.snapshot.revision == 1224
+}
+
+test "many mixed-height scrolls match a whole-history reference, including a leading loader" {
+    let s = history_sample(128)
+    s.snapshot.before = 2
+    let view = 391.0
+    let width = 593.0
+    let edges: Vec<f32> = []
+    let total = HISTORY_LOAD_H
+    for line in s.snapshot.lines {
+        total += history_row(s, line, width).height
+        edges.push(total)
+    }
+    let target = total
+    let deltas: Vec<f32> = [-178.75, -0.25, -515.0, 319.0, -85.5, -2400.0, -25000.0, -0.25, 0.5, 120.25, 2048.5, -1024.0, 9000.0, 55.5]
+    for _ in 0..3 {
+        for dy in deltas {
+            s.history = history_shift(s, width, view, dy)
+            target = std.num.min(total, std.num.max(view, target + dy))
+            let shown = edges[history_end(s) - 1] - s.history.hidden
+            assert shown == target && (s.history.id == 0) == (target == total)
+        }
+    }
+}

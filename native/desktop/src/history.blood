@@ -1,0 +1,137 @@
+namespace studio
+
+// The last visible message and how much of its bottom is below the viewport.
+// Id zero follows the live tail. This stays attached across prepends, appends
+// and reflow of any rows above it. The current thread owns this anchor.
+@derive(Copy)
+priv struct HistoryAnchor {
+    id: u64 = 0
+    hidden: f32 = 0.0
+    row_height: f32 = 0.0
+    find_byte: u64 = 0
+}
+
+priv const HISTORY_LOAD_H: f32 = 42.0
+priv const HISTORY_CAP: u64 = 512
+
+priv struct HistoryWindow {
+    first: u64
+    height: f32
+    load: bool
+    rows: Vec<HistoryRow>
+}
+
+// IDs are increasing, but other threads may have claimed intervening IDs.
+priv fn history_end(s: State) -> u64 {
+    let lo = 0u64
+    let hi = s.snapshot.lines.len()
+    if s.history.id == 0 || hi == 0 { return hi }
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if s.snapshot.lines[mid].id <= s.history.id { lo = mid + 1 }
+        else { hi = mid }
+    }
+    std.num.max(1u64, lo)
+}
+
+// Keep one window of rows above the anchor. Reading v.height() gives a safe
+// upper bound without hard-coding header, composer or notification heights.
+priv fn history_window(s: State, width: f32, height: f32, above: f32 = 0.0, metrics: TextWidths = TextWidths {}) -> HistoryWindow {
+    let n = s.snapshot.lines.len()
+    let end = history_end(s)
+    let first = end
+    let h = 0.0
+    let rows: Vec<HistoryRow> = []
+    while first > 0 && h < height + above {
+        first -= 1
+        let row = history_row(s, s.snapshot.lines[first], width, metrics)
+        h += row.height
+        if first + 1 == end && s.history.id == s.snapshot.lines[first].id {
+            // A width change can reflow a long reply. Keep the same fraction
+            // of this message visible, with exact points at unchanged height.
+            let scale = if s.history.row_height > 0.0 { row.height / s.history.row_height } else { 1.0 }
+            let hidden = if s.history.find_byte != 0 { match_hidden(row, s.history.find_byte - 1) }
+                else { s.history.hidden * scale }
+            h -= std.num.min(hidden, row.height - 0.01)
+        }
+        rows.push(move row)
+    }
+    rows.reverse()
+    let load = first == 0 && s.snapshot.before != 0
+    if load { h += HISTORY_LOAD_H }
+    // If a larger window reveals the beginning, fill any remaining space
+    // below the anchor. The list's minimum height still ends at the anchor.
+    let filled = h
+    while end < n && filled < height {
+        let row = history_row(s, s.snapshot.lines[end], width, metrics)
+        filled += row.height
+        rows.push(move row)
+        end += 1
+    }
+    HistoryWindow { first, height: h, load, rows: move rows }
+}
+
+// The viewport from InputEvent.rect is the actual available height. Use
+// point deltas as supplied, including sub-point trackpad movement.
+priv fn history_shift(s: State, width: f32, view: f32, dy: f32, metrics: TextWidths = TextWidths {}) -> HistoryAnchor {
+    if !std.f32.is_finite(dy) || dy == 0.0 || view <= 0.0 { return s.history }
+    let w = history_window(s, width, view, std.num.max(0.0, -dy), metrics)
+    let target = std.num.max(view, std.num.max(view, w.height) + dy)
+    if w.load { target -= HISTORY_LOAD_H }
+    for i in w.first..s.snapshot.lines.len() {
+        let h = if i - w.first < w.rows.len() { w.rows[i - w.first].height }
+            else { history_row(s, s.snapshot.lines[i], width, metrics).height }
+        if target <= h {
+            if i + 1 == s.snapshot.lines.len() && h - target < 0.001 { return HistoryAnchor {} }
+            return HistoryAnchor { id: s.snapshot.lines[i].id, hidden: h - std.num.max(0.01, target), row_height: h }
+        }
+        target -= h
+    }
+    HistoryAnchor {}
+}
+
+priv fn transcript(s: State, mut v: ui.View<Msg>, width: f32) {
+    let n = s.snapshot.lines.len()
+    if n == 0 { empty(s, mut v); return }
+    let viewport = v.height()
+    let metrics = text_widths(mut v)
+    let key = "transcript-${s.thread}"
+    v.stack(key, ui.Box.fill()) { mut v =>
+        let clip = v.style(ui.Style { clip_children: true })
+        v.row("viewport", ui.Box { h: .Fill, align: .End, style: clip }) { mut v =>
+            let w = history_window(s, width, viewport, 0.0, metrics)
+            let extra = if s.snapshot.before != 0 { 1u64 } else { 0u64 }
+            let first = if w.load { 0u64 } else { w.first + extra }
+            let at = ui.ListAt {
+                first, anchor: first, end: w.first + w.rows.len() + extra, count: n + extra,
+                top: 0.0, sticky: .None,
+            }
+            // Short histories fill the viewport from the top. Longer ones
+            // extend above the clipped row with the desired bottom anchor.
+            v.list("rows", ui.Box { h: .Fill, min_h: w.height }, at) { mut v =>
+                if w.load {
+                    v.row("load", ui.Box { h: .Fixed(HISTORY_LOAD_H), justify: .Center }) { mut v =>
+                        action(mut v, "older", "Load older", .Fixed(112.0), .LoadEarlier, .Plain, 28.0)
+                    }
+                }
+                for j in 0..w.rows.len() {
+                    let i = w.first + j
+                    let id = s.snapshot.lines[i].id
+                    v.col_at("message", id, ui.Box { h: .Fixed(w.rows[j].height) }) { mut v =>
+                        history_message(s, mut v, s.snapshot.lines[i], w.rows[j], metrics)
+                    }
+                }
+            }
+        }
+        if s.history.id != 0 || s.previous {
+            v.col("jump", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(6.0) }) { mut v =>
+                action(mut v, "latest", "↓  Latest", .Fixed(99.0), .Latest, .Active, 30.0)
+            }
+        }
+    }
+    // Raw wheel events go to the innermost input node. A single handler on
+    // the viewport keeps text selection and precise scrolling interoperable.
+    v.on_input(|move e| transcript_input(s, width, viewport, metrics, move e))
+    v.key(.End, ui.Mods { ctrl: true }, .Latest)
+    v.key(.End, ui.Mods { cmd: true }, .Latest)
+}

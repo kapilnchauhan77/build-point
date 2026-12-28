@@ -1,0 +1,76 @@
+namespace studio
+
+priv fn local_start() -> State {
+    let s = State { instance: "instance", reload: false }
+    event(mut s, .Open { id: 22, project: 9 })
+    let q = next_request(mut s, 1)
+    assert q.op == "read" && q.resume_draft && q.token.is_empty()
+    assert receive(mut s, q, wire.Response { ok: true, thread: 22, project: 9,
+        draft_version: 4, draft_body: "recovered", draft_agents: ["codex"], codex_account: "work" }, 7)
+    assert s.draft == "recovered" && s.targets == ["codex"] && s.codex == "work"
+    s
+}
+
+test "owner draft changes while an earlier save is in flight survive the receipt" {
+    let s = local_start()
+    assert s.pending.op.is_empty() && saved_label(s) == "Saved locally"
+    compose_edit(mut s, 22, .Insert(" again"))
+    track_draft(mut s, 1000)
+    assert pending_note(s, 1001) is .None
+    let q = next_request(mut s, 600_000_000)
+    assert q.op == "save_draft" && q.body == "recovered again" && q.draft_version == 4 && q.codex_account == "work"
+    compose_edit(mut s, 22, .Insert("!"))
+    track_draft(mut s, 610_000_000)
+    let saved = wire.Response { ok: true, thread: 22, project: 9, draft_version: 5 }
+    assert receive(mut s, q, saved, 620_000_000)
+    assert saved_label(s) == "Saving…"
+    let q2 = next_request(mut s, 1_200_000_000)
+    assert q2.op == "save_draft" && q2.body == "recovered again!" && q2.draft_version == 5
+    assert receive(mut s, q2, wire.Response { ok: true, thread: 22, project: 9, draft_version: 6 }, 1_200_000_001)
+    assert saved_label(s) == "Saved locally"
+    s.accounts = ["codex/work"]
+    event(mut s, .Send)
+    let post = next_request(mut s, 1_300_000_000)
+    assert post.op == "post" && post.draft_version == 6
+    compose_edit(mut s, 22, .Insert("next"))
+    assert receive(mut s, post, wire.Response { ok: true, thread: 22, draft_version: 7 }, 1_400_000_000)
+    assert s.draft == "next"
+    track_draft(mut s, 1_500_000_000)
+    let next = next_request(mut s, 2_000_000_000)
+    assert next.body == "next" && next.draft_version == 7
+}
+
+test "a local draft or login must never enter an SSH guest request even with identical thread IDs" {
+    let s = local_start()
+    event(mut s, .Draft("Private host text"))
+    track_draft(mut s, 1, true)
+    s.trusted = ["west"]
+    s.link = "buildpoint://west/${std.text.repeat("a", 64)}"
+    event(mut s, .Join)
+    assert guest(s) && s.draft.is_empty()
+    let q = next_request(mut s, 2_000_000_000)
+    assert q.op == "read" && !q.resume_draft && q.draft_version == 0 && q.body.is_empty()
+    assert receive(mut s, q, wire.Response { ok: true, thread: 22, revision: 1, role: "contributor" }, 3_000_000_000)
+    event(mut s, .Draft("guest reply"))
+    track_draft(mut s, 1, true)
+    assert pending_note(s, 1_000_000_000) is .None
+    event(mut s, .Send)
+    let sent = next_request(mut s, 3_200_000_000)
+    assert sent.op == "post" && sent.body == "guest reply" && sent.draft_version == 0
+    assert !std.json.encode(sent).contains("Private host text")
+    event(mut s, .Leave)
+    assert s.draft.is_empty() && !guest(s)
+    let local = next_request(mut s, 4_000_000_000)
+    assert local.op == "save_draft" && local.token.is_empty() && local.body == "Private host text"
+}
+
+test "draft conflict retains local edits without retrying or overwriting the other window" {
+    let s = local_start()
+    event(mut s, .Draft("keep me"))
+    track_draft(mut s, 1, true)
+    let q = next_request(mut s, 2)
+    assert receive(mut s, q, wire.Response { draft_changed: true, error: "conflict" }, 3)
+    assert saved_label(s) == "Unsaved" && s.draft == "keep me"
+    track_draft(mut s, 1, true)
+    assert pending_note(s, 90_000_000_000) is .None
+}

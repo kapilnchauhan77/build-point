@@ -1,0 +1,109 @@
+namespace studio
+
+priv const HOVER: u32 = 0x2b2d33
+priv const LINE: u32 = 0x2a2c31
+priv const SELECT: u32 = 0x272a30
+priv const CODE: u32 = 0x101114
+priv const FAINT: u32 = 0xa5a9b2
+
+priv fn slice_text(value: str, start: u64, end: u64) -> str {
+    std.bytes.of_str(value).to_str_range(start, end) ?? ""
+}
+
+// Width is in logical points. Truncation at a byte count both clips wide
+// scripts early and overflows with wide letterforms. Only split clusters.
+priv fn fitted(mut v: ui.View<Msg>, text: str, space: f32, size: f32 = 14.0,
+               face: u8 = ui.FACE_REGULAR) -> str {
+    let font = ui.Font.sized(size, face)
+    if space <= 0.0 || text.is_empty() { return "" }
+    if v.measure_text(text, font) <= space { return text.clone() }
+    let room = space - v.measure_text("…", font)
+    if room < 0.0 { return "" }
+    let lo = 0u64
+    let hi = text.len()
+    while hi > lo {
+        let mid = std.text.floor_char_boundary(text, lo + (hi - lo) / 2)
+        let at = std.num.max(lo, if mid > lo { std.text.prev_grapheme(text, mid) } else { lo })
+        let end = std.text.next_grapheme(text, at)
+        if end <= lo || end > hi { break }
+        if v.measure_text(slice_text(text, 0, end), font) <= room { lo = end }
+        else { hi = at }
+    }
+    "${slice_text(text, 0, lo)}…"
+}
+
+priv fn icon(mut v: ui.View<Msg>, key: str, symbol: str, size: f32 = 16.0,
+             color: u32 = MUTED) {
+    label(mut v, key, glyph(symbol), size, color, ui.FACE_USER)
+    v.decorative()
+}
+
+priv fn hovered(mut v: ui.View<Msg>, key: str) -> bool {
+    v.hover_within(v.scope_id().child(key))
+}
+
+priv fn click(mut v: ui.View<Msg>, name: str, move msg: Msg, chosen: bool = false) {
+    v.on_click(move msg)
+    v.describe_click_label(name)
+    v.describe(if chosen { ui.SELECTED } else { 0u8 }, name)
+}
+
+priv fn button_style(mut v: ui.View<Msg>, tone: Tone, outline: bool = false,
+                     radius: f32 = 7.0) -> ui.StyleId {
+    let bg: Option<ui.Color> = match tone {
+        .Primary => .Some(rgb(PRIMARY)), .Active => .Some(rgb(ACCENT)), .Quiet | .Subtle => .None,
+        .Plain => .Some(rgb(PANEL)), .Danger => .Some(rgb(0x42282d)),
+    }
+    let over = match tone {
+        .Primary => 0x9deed1u32, .Active => 0x2c5046u32, .Danger => 0x573035u32, _ => HOVER,
+    }
+    v.style(ui.Style {
+        bg, radius, hover_bg: .Some(rgb(over)),
+        pressed_bg: .Some(rgb(if tone == .Primary { 0x68cca9u32 } else { EDGE })),
+        border: if outline { .Some(rgb(EDGE)) } else { .None }, border_w: if outline { 1.0 } else { 0.0 },
+    })
+}
+
+priv fn foreground(tone: Tone) -> u32 {
+    match tone {
+        .Quiet => MUTED, .Subtle => SUBTLE, .Plain => TEXT, .Primary => INK, .Active => PRIMARY, .Danger => DANGER,
+    }
+}
+
+priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: str, name: str, move msg: Msg,
+                    tone: Tone = .Quiet, dim: f32 = 32.0, size: f32 = 16.0) {
+    let style = button_style(mut v, tone)
+    let ink = if (tone == .Quiet || tone == .Subtle) && hovered(mut v, key) { TEXT } else { foreground(tone) }
+    v.row(key, ui.Box { w: .Fixed(dim), h: .Fixed(dim), style, align: .Center, justify: .Center }) { mut v =>
+        icon(mut v, "glyph", symbol, size, ink)
+    }
+    click(mut v, name, move msg, tone == .Active)
+}
+
+priv fn command_button(mut v: ui.View<Msg>, key: str, symbol: str, name: str, move msg: Msg,
+                       tone: Tone = .Plain, width: ui.Sizing = .Hug, height: f32 = 34.0,
+                       outlined: bool = false) {
+    let style = button_style(mut v, tone, outlined)
+    let ink = foreground(tone)
+    v.row(key, ui.Box { w: width, h: .Fixed(height), style, gap: 7.0,
+                        pad: ui.Insets.xy(11.0, 0.0), align: .Center, justify: .Center }) { mut v =>
+        if !symbol.is_empty() { icon(mut v, "glyph", symbol, 15.0, ink) }
+        label(mut v, "label", name, if height < 32.0 { 12.5 } else { 13.5 }, ink,
+            if tone == .Quiet || tone == .Subtle { ui.FACE_MEDIUM } else { ui.FACE_SEMIBOLD })
+    }
+    click(mut v, name, move msg, tone == .Active)
+}
+
+priv fn separator(mut v: ui.View<Msg>, key: str, vertical: bool = false) {
+    let style = fill(mut v, LINE)
+    block(mut v, key, if vertical { .Fixed(1.0) } else { .Fill },
+        if vertical { .Fill } else { .Fixed(1.0) }, style)
+}
+
+priv fn badge(mut v: ui.View<Msg>, key: str, value: str, ink: u32 = PRIMARY,
+              color: u32 = ACCENT) {
+    let style = fill(mut v, color, 5.0)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(21.0), pad: ui.Insets.xy(7.0, 0.0), style, align: .Center }) { mut v =>
+        label(mut v, "label", value, 11.5, ink, ui.FACE_MEDIUM)
+    }
+}
