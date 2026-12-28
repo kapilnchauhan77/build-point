@@ -160,6 +160,20 @@ test("the application keeps its rich schemas and recovery rules", () => {
   }
 });
 
+test("misspelled optional keys are sanitized only by the app reference", () => {
+  // Two fresh inputs found by Blood Anything, seed 42.
+  const failed = compare("typo inside a turn", message({ turns: [turn({
+    errZor: "Unavailable", failure: { code: "offline" }, outcome: "failure",
+  })] }), 0, 8);
+  assert.equal(failed.turns[0].failure.code, "offline");
+  assert(!("errZor" in failed.turns[0]));
+  const note = compare("typo in guest metadata", message({
+    uestAuthor: { kind: "guMira", targets: [false] },
+  }), 0, 12);
+  assert.deepEqual(note.author, { kind: "owner" });
+  assert(!("uestAuthor" in note));
+});
+
 test("legacy authors keep the serialized identity used for handoff deduplication", () => {
   const legacy = { name: bot.name, kind: bot.kind, id: bot.id };
   const current = compare("legacy bot key order", message({ author: legacy }), 0);

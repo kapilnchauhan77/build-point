@@ -1,0 +1,1112 @@
+{
+  "revision": "374d6ec20f99d31fa998c1b15df45f8460bf9ad4",
+  "node": "v26.13.1",
+  "v8": "14.6.202.34-node.40",
+  "sqlite": "3.54.1",
+  "platform": "linux",
+  "arch": "x64",
+  "cpu": "Intel(R) Core(TM) i5-8300H CPU @ 2.30GHz",
+  "wasmSha256": "4600b755bb85d75f2ed991d2811860d2061a8f521a23cdca0b50c07f5774a942",
+  "quick": false,
+  "rounds": 8,
+  "blockPages": 8,
+  "warmupPagesPerEngine": 120,
+  "workloads": [
+    {
+      "mode": "mixed",
+      "disjoint": false,
+      "pagesPerRound": 400,
+      "rowsPerEngine": 131200,
+      "fallbacks": {
+        "blood": 0,
+        "bloodReuse": 0
+      },
+      "decodeMs": {
+        "typescript": {
+          "total": 1905.3719530000174,
+          "mean": 0.5954287353125054,
+          "median": 0.5056945000003452,
+          "p95": 0.9329770000003919
+        },
+        "blood": {
+          "total": 1165.1624420000207,
+          "mean": 0.36411326312500647,
+          "median": 0.30074749999948835,
+          "p95": 0.5774380000000292,
+          "pairedSpeedup": 1.6275034649435567,
+          "wins": 8
+        },
+        "typescriptReuse": {
+          "total": 432.94508300000587,
+          "mean": 0.13529533843750183,
+          "median": 0.11391150000008565,
+          "p95": 0.2743460000001505,
+          "pairedSpeedup": 4.422032315684845,
+          "wins": 8
+        },
+        "bloodReuse": {
+          "total": 396.64000900004123,
+          "mean": 0.12395000281251288,
+          "median": 0.10433550000016112,
+          "p95": 0.22829900000033376,
+          "pairedSpeedup": 4.823624949604114,
+          "wins": 8,
+          "matchedSpeedup": 1.0785813199398684,
+          "matchedWins": 8,
+          "reuseSpeedup": 2.936367685313019
+        }
+      },
+      "replayMs": {
+        "typescript": {
+          "total": 4918.907664999988,
+          "mean": 1.5371586453124961,
+          "median": 1.3101659999997537,
+          "p95": 2.4004100000001927
+        },
+        "blood": {
+          "total": 4194.870437999958,
+          "mean": 1.310897011874987,
+          "median": 1.1076320000004216,
+          "p95": 2.050344999999652,
+          "pairedSpeedup": 1.1756940284029667,
+          "wins": 8
+        },
+        "typescriptReuse": {
+          "total": 3448.690580999998,
+          "mean": 1.0777158065624994,
+          "median": 0.9205755000002682,
+          "p95": 1.7143579999992653,
+          "pairedSpeedup": 1.4314802625883356,
+          "wins": 8
+        },
+        "bloodReuse": {
+          "total": 3398.5763890000194,
+          "mean": 1.062055121562506,
+          "median": 0.8974204999994981,
+          "p95": 1.695220000000063,
+          "pairedSpeedup": 1.4522726920230435,
+          "wins": 8,
+          "matchedSpeedup": 1.0214010250395933,
+          "matchedWins": 5,
+          "reuseSpeedup": 1.2182650606757397
+        }
+      },
+      "trials": [
+        {
+          "order": [
+            "typescript",
+            "blood",
+            "bloodReuse",
+            "typescriptReuse"
+          ],
+          "typescript": {
+            "decodeMs": 0.5503255349999933,
+            "replayMs": 1.3454807900000108
+          },
+          "blood": {
+            "decodeMs": 0.31547183499999276,
+            "replayMs": 1.128783892499999
+          },
+          "bloodReuse": {
+            "decodeMs": 0.1104054099999965,
+            "replayMs": 0.9322475874999987
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.11289212749999791,
+            "replayMs": 0.9079965025000143
+          }
+        },
+        {
+          "order": [
+            "blood",
+            "typescriptReuse",
+            "typescript",
+            "bloodReuse"
+          ],
+          "blood": {
+            "decodeMs": 0.3070436799999891,
+            "replayMs": 1.1479443549999986
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.11686672249997969,
+            "replayMs": 0.9219565050000063
+          },
+          "typescript": {
+            "decodeMs": 0.5035674925000171,
+            "replayMs": 1.3010805474999882
+          },
+          "bloodReuse": {
+            "decodeMs": 0.09699754750000807,
+            "replayMs": 0.869673502499976
+          }
+        },
+        {
+          "order": [
+            "typescriptReuse",
+            "bloodReuse",
+            "blood",
+            "typescript"
+          ],
+          "typescriptReuse": {
+            "decodeMs": 0.1114309625000169,
+            "replayMs": 0.9427263349999861
+          },
+          "bloodReuse": {
+            "decodeMs": 0.10460853250001718,
+            "replayMs": 0.9182133050000015
+          },
+          "blood": {
+            "decodeMs": 0.3069445675000088,
+            "replayMs": 1.104416912500003
+          },
+          "typescript": {
+            "decodeMs": 0.5131584775000079,
+            "replayMs": 1.3417666225000062
+          }
+        },
+        {
+          "order": [
+            "bloodReuse",
+            "typescript",
+            "typescriptReuse",
+            "blood"
+          ],
+          "bloodReuse": {
+            "decodeMs": 0.1008671025000217,
+            "replayMs": 0.9116061800000057
+          },
+          "typescript": {
+            "decodeMs": 0.48910890249999966,
+            "replayMs": 1.2719892224999694
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.1068230975000165,
+            "replayMs": 0.881367335000025
+          },
+          "blood": {
+            "decodeMs": 0.305674912500001,
+            "replayMs": 1.1173650499999872
+          }
+        },
+        {
+          "order": [
+            "typescript",
+            "typescriptReuse",
+            "bloodReuse",
+            "blood"
+          ],
+          "typescript": {
+            "decodeMs": 0.48497675250000155,
+            "replayMs": 1.2888383700000077
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.1158787449999818,
+            "replayMs": 0.9301617225000086
+          },
+          "bloodReuse": {
+            "decodeMs": 0.10612151250003535,
+            "replayMs": 0.9154183549999538
+          },
+          "blood": {
+            "decodeMs": 0.2989736975000346,
+            "replayMs": 1.0793460249999975
+          }
+        },
+        {
+          "order": [
+            "typescriptReuse",
+            "blood",
+            "typescript",
+            "bloodReuse"
+          ],
+          "typescriptReuse": {
+            "decodeMs": 0.157693242499995,
+            "replayMs": 1.2477250050000201
+          },
+          "blood": {
+            "decodeMs": 0.3993923074999566,
+            "replayMs": 1.4337089899999638
+          },
+          "typescript": {
+            "decodeMs": 0.6389758874999643,
+            "replayMs": 1.6613915849999876
+          },
+          "bloodReuse": {
+            "decodeMs": 0.13950943750000988,
+            "replayMs": 1.1181086175000154
+          }
+        },
+        {
+          "order": [
+            "blood",
+            "bloodReuse",
+            "typescriptReuse",
+            "typescript"
+          ],
+          "blood": {
+            "decodeMs": 0.4743773625000358,
+            "replayMs": 1.7140047424999603
+          },
+          "bloodReuse": {
+            "decodeMs": 0.1614344275000167,
+            "replayMs": 1.3477225050001016
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.1824553425000431,
+            "replayMs": 1.388038027499988
+          },
+          "typescript": {
+            "decodeMs": 0.7745958075000408,
+            "replayMs": 1.998326775000005
+          }
+        },
+        {
+          "order": [
+            "bloodReuse",
+            "typescript",
+            "blood",
+            "typescriptReuse"
+          ],
+          "bloodReuse": {
+            "decodeMs": 0.1716560524999977,
+            "replayMs": 1.4834509199999957
+          },
+          "typescript": {
+            "decodeMs": 0.8087210275000188,
+            "replayMs": 2.0883952499999943
+          },
+          "blood": {
+            "decodeMs": 0.5050277425000331,
+            "replayMs": 1.7616061274999857
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.17832246749998376,
+            "replayMs": 1.401755019999946
+          }
+        }
+      ]
+    },
+    {
+      "mode": "code",
+      "disjoint": false,
+      "pagesPerRound": 240,
+      "rowsPerEngine": 78720,
+      "fallbacks": {
+        "blood": 0,
+        "bloodReuse": 0
+      },
+      "decodeMs": {
+        "typescript": {
+          "total": 1717.4728430001305,
+          "mean": 0.8945171057292346,
+          "median": 0.8589039999969827,
+          "p95": 1.316197000000102
+        },
+        "blood": {
+          "total": 1330.7644099999743,
+          "mean": 0.6931064635416533,
+          "median": 0.6516144999986864,
+          "p95": 0.9971399999994901,
+          "pairedSpeedup": 1.2966720707761732,
+          "wins": 8
+        },
+        "typescriptReuse": {
+          "total": 414.2568780000074,
+          "mean": 0.21575879062500386,
+          "median": 0.19178150000152527,
+          "p95": 0.4082630000048084,
+          "pairedSpeedup": 4.006709667815803,
+          "wins": 8
+        },
+        "bloodReuse": {
+          "total": 376.1631889999917,
+          "mean": 0.19591832760416233,
+          "median": 0.18157700000119803,
+          "p95": 0.3522849999972095,
+          "pairedSpeedup": 4.556426365173812,
+          "wins": 8,
+          "matchedSpeedup": 1.095499264482202,
+          "matchedWins": 8,
+          "reuseSpeedup": 3.575583867822794
+        }
+      },
+      "replayMs": {
+        "typescript": {
+          "total": 8209.257363999961,
+          "mean": 4.275654877083313,
+          "median": 4.300148000000263,
+          "p95": 5.968781000003219
+        },
+        "blood": {
+          "total": 7825.391334999917,
+          "mean": 4.07572465364579,
+          "median": 4.1830730000001495,
+          "p95": 5.735560000000987,
+          "pairedSpeedup": 1.0502333560639645,
+          "wins": 8
+        },
+        "typescriptReuse": {
+          "total": 6862.935823999851,
+          "mean": 3.574445741666589,
+          "median": 3.6216424999984156,
+          "p95": 5.0485570000018924,
+          "pairedSpeedup": 1.1886835818028523,
+          "wins": 8
+        },
+        "bloodReuse": {
+          "total": 6869.169182999813,
+          "mean": 3.5776922828124023,
+          "median": 3.659559999996418,
+          "p95": 5.031842000000324,
+          "pairedSpeedup": 1.19824811857796,
+          "wins": 8,
+          "matchedSpeedup": 1.0058951958144582,
+          "matchedWins": 5,
+          "reuseSpeedup": 1.142337102113025
+        }
+      },
+      "trials": [
+        {
+          "order": [
+            "typescript",
+            "blood",
+            "bloodReuse",
+            "typescriptReuse"
+          ],
+          "typescript": {
+            "decodeMs": 1.1340608291667953,
+            "replayMs": 5.238676024999995
+          },
+          "blood": {
+            "decodeMs": 0.8688484374998855,
+            "replayMs": 4.950311483333205
+          },
+          "bloodReuse": {
+            "decodeMs": 0.2381756916666139,
+            "replayMs": 4.3583044624999125
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.25343856666683373,
+            "replayMs": 4.244810829166529
+          }
+        },
+        {
+          "order": [
+            "blood",
+            "typescriptReuse",
+            "typescript",
+            "bloodReuse"
+          ],
+          "blood": {
+            "decodeMs": 0.8591892791668063,
+            "replayMs": 4.901418012499926
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.2508733208331705,
+            "replayMs": 4.236720366666607
+          },
+          "typescript": {
+            "decodeMs": 1.111238158333405,
+            "replayMs": 5.101560829166692
+          },
+          "bloodReuse": {
+            "decodeMs": 0.24138552083330372,
+            "replayMs": 4.29781454999996
+          }
+        },
+        {
+          "order": [
+            "typescriptReuse",
+            "bloodReuse",
+            "blood",
+            "typescript"
+          ],
+          "typescriptReuse": {
+            "decodeMs": 0.2513092833333909,
+            "replayMs": 4.277662687499984
+          },
+          "bloodReuse": {
+            "decodeMs": 0.2346188958333035,
+            "replayMs": 4.239571454166586
+          },
+          "blood": {
+            "decodeMs": 0.845075245833156,
+            "replayMs": 4.87147065416672
+          },
+          "typescript": {
+            "decodeMs": 1.0985872583334944,
+            "replayMs": 5.117378083333309
+          }
+        },
+        {
+          "order": [
+            "bloodReuse",
+            "typescript",
+            "typescriptReuse",
+            "blood"
+          ],
+          "bloodReuse": {
+            "decodeMs": 0.23277974583328007,
+            "replayMs": 4.231913241666764
+          },
+          "typescript": {
+            "decodeMs": 1.0806805249997524,
+            "replayMs": 5.150956024999929
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.26698567499997805,
+            "replayMs": 4.361281554166575
+          },
+          "blood": {
+            "decodeMs": 0.8360891833331758,
+            "replayMs": 4.905730258333218
+          }
+        },
+        {
+          "order": [
+            "typescript",
+            "typescriptReuse",
+            "bloodReuse",
+            "blood"
+          ],
+          "typescript": {
+            "decodeMs": 0.724497579166776,
+            "replayMs": 3.6338153500001074
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.18269052916645404,
+            "replayMs": 3.01548473749984
+          },
+          "bloodReuse": {
+            "decodeMs": 0.17106119166695255,
+            "replayMs": 3.135930820833043
+          },
+          "blood": {
+            "decodeMs": 0.5688762625002407,
+            "replayMs": 3.4690485958332524
+          }
+        },
+        {
+          "order": [
+            "typescriptReuse",
+            "blood",
+            "typescript",
+            "bloodReuse"
+          ],
+          "typescriptReuse": {
+            "decodeMs": 0.1750500083332554,
+            "replayMs": 2.8057996291663585
+          },
+          "blood": {
+            "decodeMs": 0.5060323333334054,
+            "replayMs": 3.122607287500159
+          },
+          "typescript": {
+            "decodeMs": 0.6668840541669245,
+            "replayMs": 3.2903510166667425
+          },
+          "bloodReuse": {
+            "decodeMs": 0.14789179166676453,
+            "replayMs": 2.797949416666476
+          }
+        },
+        {
+          "order": [
+            "blood",
+            "bloodReuse",
+            "typescriptReuse",
+            "typescript"
+          ],
+          "blood": {
+            "decodeMs": 0.5468150999999125,
+            "replayMs": 3.1877791374998803
+          },
+          "bloodReuse": {
+            "decodeMs": 0.15160789583333098,
+            "replayMs": 2.765658079166527
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.16977965416678367,
+            "replayMs": 2.8001514125000844
+          },
+          "typescript": {
+            "decodeMs": 0.667035825000039,
+            "replayMs": 3.3035719374998735
+          }
+        },
+        {
+          "order": [
+            "bloodReuse",
+            "typescript",
+            "blood",
+            "typescriptReuse"
+          ],
+          "bloodReuse": {
+            "decodeMs": 0.14982588749974943,
+            "replayMs": 2.7943962374999503
+          },
+          "typescript": {
+            "decodeMs": 0.6731526166666906,
+            "replayMs": 3.368929749999855
+          },
+          "blood": {
+            "decodeMs": 0.5139258666666441,
+            "replayMs": 3.1974317999999586
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.17594328750016455,
+            "replayMs": 2.853654716666733
+          }
+        }
+      ]
+    },
+    {
+      "mode": "mixed",
+      "disjoint": true,
+      "pagesPerRound": 48,
+      "rowsPerEngine": 15744,
+      "fallbacks": {
+        "blood": 0,
+        "bloodReuse": 0
+      },
+      "decodeMs": {
+        "typescript": {
+          "total": 196.61885199999233,
+          "mean": 0.5120282604166467,
+          "median": 0.46772150000106194,
+          "p95": 0.8509669999984908
+        },
+        "blood": {
+          "total": 118.65924999996787,
+          "mean": 0.309008463541583,
+          "median": 0.28254849999939324,
+          "p95": 0.48915699999633944,
+          "pairedSpeedup": 1.6588898331686655,
+          "wins": 8
+        },
+        "typescriptReuse": {
+          "total": 198.4618349999364,
+          "mean": 0.5168276953123344,
+          "median": 0.4778069999993022,
+          "p95": 0.681166000002122,
+          "pairedSpeedup": 1.0149617741531305,
+          "wins": 4
+        },
+        "bloodReuse": {
+          "total": 121.58135800000309,
+          "mean": 0.3166181197916747,
+          "median": 0.29046000000380445,
+          "p95": 0.49955400000180816,
+          "pairedSpeedup": 1.574394105466016,
+          "wins": 8,
+          "matchedSpeedup": 1.6521083176446025,
+          "matchedWins": 8,
+          "reuseSpeedup": 0.9635054271968513
+        }
+      },
+      "replayMs": {
+        "typescript": {
+          "total": 506.3211659999215,
+          "mean": 1.3185447031247957,
+          "median": 1.205851500002609,
+          "p95": 1.9714529999982915
+        },
+        "blood": {
+          "total": 430.3625380000303,
+          "mean": 1.1207357760417456,
+          "median": 1.028326499999821,
+          "p95": 1.6842699999979232,
+          "pairedSpeedup": 1.182610697375228,
+          "wins": 8
+        },
+        "typescriptReuse": {
+          "total": 512.093279000037,
+          "mean": 1.3335762473959296,
+          "median": 1.2235269999982847,
+          "p95": 1.9386389999999665,
+          "pairedSpeedup": 1.018751087198768,
+          "wins": 5
+        },
+        "bloodReuse": {
+          "total": 429.11650899992674,
+          "mean": 1.117490908853976,
+          "median": 1.0261275000011665,
+          "p95": 1.6134120000060648,
+          "pairedSpeedup": 1.1342924414733249,
+          "wins": 8,
+          "matchedSpeedup": 1.2116335384596018,
+          "matchedWins": 8,
+          "reuseSpeedup": 0.9847528030038482
+        }
+      },
+      "trials": [
+        {
+          "order": [
+            "typescript",
+            "blood",
+            "bloodReuse",
+            "typescriptReuse"
+          ],
+          "typescript": {
+            "decodeMs": 0.4942915208328789,
+            "replayMs": 1.3006841249992551
+          },
+          "blood": {
+            "decodeMs": 0.29207179166663383,
+            "replayMs": 1.0685492291671228
+          },
+          "bloodReuse": {
+            "decodeMs": 0.3288342708339466,
+            "replayMs": 1.1448352291668016
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.4998664999995223,
+            "replayMs": 1.3081266458331509
+          }
+        },
+        {
+          "order": [
+            "blood",
+            "typescriptReuse",
+            "typescript",
+            "bloodReuse"
+          ],
+          "blood": {
+            "decodeMs": 0.309449604167033,
+            "replayMs": 1.124559166666586
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.5388261458325966,
+            "replayMs": 1.3769687291660375
+          },
+          "typescript": {
+            "decodeMs": 0.4679987499998788,
+            "replayMs": 1.2393028958328312
+          },
+          "bloodReuse": {
+            "decodeMs": 0.3266759791666421,
+            "replayMs": 1.1388565416664278
+          }
+        },
+        {
+          "order": [
+            "typescriptReuse",
+            "bloodReuse",
+            "blood",
+            "typescript"
+          ],
+          "typescriptReuse": {
+            "decodeMs": 0.5107613541669404,
+            "replayMs": 1.266312000000653
+          },
+          "bloodReuse": {
+            "decodeMs": 0.3302328333334117,
+            "replayMs": 1.1496707708333815
+          },
+          "blood": {
+            "decodeMs": 0.3116695416664091,
+            "replayMs": 1.1290453958329938
+          },
+          "typescript": {
+            "decodeMs": 0.5085639166665411,
+            "replayMs": 1.301947791666862
+          }
+        },
+        {
+          "order": [
+            "bloodReuse",
+            "typescript",
+            "typescriptReuse",
+            "blood"
+          ],
+          "bloodReuse": {
+            "decodeMs": 0.3296202708335538,
+            "replayMs": 1.1401089999994838
+          },
+          "typescript": {
+            "decodeMs": 0.4876775625001149,
+            "replayMs": 1.2512872499996774
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.5777346250003271,
+            "replayMs": 1.5011232499997884
+          },
+          "blood": {
+            "decodeMs": 0.3331653958334755,
+            "replayMs": 1.1951930416663952
+          }
+        },
+        {
+          "order": [
+            "typescript",
+            "typescriptReuse",
+            "bloodReuse",
+            "blood"
+          ],
+          "typescript": {
+            "decodeMs": 0.5188339375004034,
+            "replayMs": 1.3489726458327216
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.48838720833267263,
+            "replayMs": 1.2790606458338516
+          },
+          "bloodReuse": {
+            "decodeMs": 0.2903620416659578,
+            "replayMs": 1.0403559374999531
+          },
+          "blood": {
+            "decodeMs": 0.30961385416609727,
+            "replayMs": 1.1401138958334134
+          }
+        },
+        {
+          "order": [
+            "typescriptReuse",
+            "blood",
+            "typescript",
+            "bloodReuse"
+          ],
+          "typescriptReuse": {
+            "decodeMs": 0.5207181041664626,
+            "replayMs": 1.3396792916670772
+          },
+          "blood": {
+            "decodeMs": 0.28711527083320715,
+            "replayMs": 1.0556423749996309
+          },
+          "typescript": {
+            "decodeMs": 0.5627877708328318,
+            "replayMs": 1.4400509583330556
+          },
+          "bloodReuse": {
+            "decodeMs": 0.3048753958335813,
+            "replayMs": 1.0933641875002043
+          }
+        },
+        {
+          "order": [
+            "blood",
+            "bloodReuse",
+            "typescriptReuse",
+            "typescript"
+          ],
+          "blood": {
+            "decodeMs": 0.311155750000277,
+            "replayMs": 1.1000870833340741
+          },
+          "bloodReuse": {
+            "decodeMs": 0.3175891041657148,
+            "replayMs": 1.1545965416660995
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.49402020833395,
+            "replayMs": 1.2882769583331235
+          },
+          "typescript": {
+            "decodeMs": 0.5109284583339407,
+            "replayMs": 1.3003362291669873
+          }
+        },
+        {
+          "order": [
+            "bloodReuse",
+            "typescript",
+            "blood",
+            "typescriptReuse"
+          ],
+          "bloodReuse": {
+            "decodeMs": 0.3047550625005897,
+            "replayMs": 1.0781390624994553
+          },
+          "typescript": {
+            "decodeMs": 0.5451441666665838,
+            "replayMs": 1.3657757291669743
+          },
+          "blood": {
+            "decodeMs": 0.3178264999995311,
+            "replayMs": 1.152696020833749
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.5043074166662033,
+            "replayMs": 1.3090624583337558
+          }
+        }
+      ]
+    },
+    {
+      "mode": "code",
+      "disjoint": true,
+      "pagesPerRound": 48,
+      "rowsPerEngine": 15744,
+      "fallbacks": {
+        "blood": 0,
+        "bloodReuse": 0
+      },
+      "decodeMs": {
+        "typescript": {
+          "total": 253.58027599999332,
+          "mean": 0.6603653020833159,
+          "median": 0.6149489999988873,
+          "p95": 0.9379170000029262
+        },
+        "blood": {
+          "total": 198.36162999999942,
+          "mean": 0.5165667447916652,
+          "median": 0.47234299999763607,
+          "p95": 0.7142010000025039,
+          "pairedSpeedup": 1.2733527726014493,
+          "wins": 8
+        },
+        "typescriptReuse": {
+          "total": 256.00379499998235,
+          "mean": 0.6666765494791207,
+          "median": 0.6128274999973655,
+          "p95": 0.9256289999975706,
+          "pairedSpeedup": 0.9906505135191979,
+          "wins": 4
+        },
+        "bloodReuse": {
+          "total": 195.0331800001004,
+          "mean": 0.5078989062502615,
+          "median": 0.47454349999679835,
+          "p95": 0.6465969999990193,
+          "pairedSpeedup": 1.2873931169586172,
+          "wins": 8,
+          "matchedSpeedup": 1.314490585476927,
+          "matchedWins": 8,
+          "reuseSpeedup": 1.0110628472187106
+        }
+      },
+      "replayMs": {
+        "typescript": {
+          "total": 1267.86565599998,
+          "mean": 3.3017334791666144,
+          "median": 3.126096999996662,
+          "p95": 4.213013000000501
+        },
+        "blood": {
+          "total": 1234.073709000062,
+          "mean": 3.213733617187662,
+          "median": 3.0061010000026727,
+          "p95": 4.202371999999741,
+          "pairedSpeedup": 1.013546080132961,
+          "wins": 6
+        },
+        "typescriptReuse": {
+          "total": 1263.988239000013,
+          "mean": 3.2916360390625337,
+          "median": 3.1073060000016994,
+          "p95": 4.177481999999145,
+          "pairedSpeedup": 0.9930016333982461,
+          "wins": 4
+        },
+        "bloodReuse": {
+          "total": 1191.3836500000107,
+          "mean": 3.1025615885416946,
+          "median": 2.9304784999985714,
+          "p95": 3.9440430000031483,
+          "pairedSpeedup": 1.0613388885343995,
+          "wins": 8,
+          "matchedSpeedup": 1.0627678309089665,
+          "matchedWins": 7,
+          "reuseSpeedup": 1.0303660082188149
+        }
+      },
+      "trials": [
+        {
+          "order": [
+            "typescript",
+            "blood",
+            "bloodReuse",
+            "typescriptReuse"
+          ],
+          "typescript": {
+            "decodeMs": 0.6451187916674522,
+            "replayMs": 3.2576804166662137
+          },
+          "blood": {
+            "decodeMs": 0.5449672708333916,
+            "replayMs": 3.2763628541668672
+          },
+          "bloodReuse": {
+            "decodeMs": 0.49472606250022483,
+            "replayMs": 3.05032006249985
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.6330962916657276,
+            "replayMs": 3.2389693333328373
+          }
+        },
+        {
+          "order": [
+            "blood",
+            "typescriptReuse",
+            "typescript",
+            "bloodReuse"
+          ],
+          "blood": {
+            "decodeMs": 0.5184102083332315,
+            "replayMs": 3.2033655208339646
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.6356765833324971,
+            "replayMs": 3.1798684583333547
+          },
+          "typescript": {
+            "decodeMs": 0.6554849583332422,
+            "replayMs": 3.2257422708338104
+          },
+          "bloodReuse": {
+            "decodeMs": 0.5322544166663951,
+            "replayMs": 3.1916086041668073
+          }
+        },
+        {
+          "order": [
+            "typescriptReuse",
+            "bloodReuse",
+            "blood",
+            "typescript"
+          ],
+          "typescriptReuse": {
+            "decodeMs": 0.6571749166670694,
+            "replayMs": 3.214046562500092
+          },
+          "bloodReuse": {
+            "decodeMs": 0.5016791041668208,
+            "replayMs": 3.035660562500501
+          },
+          "blood": {
+            "decodeMs": 0.47138681249983466,
+            "replayMs": 3.0536578958329605
+          },
+          "typescript": {
+            "decodeMs": 0.6872717083325975,
+            "replayMs": 3.4012724375000594
+          }
+        },
+        {
+          "order": [
+            "bloodReuse",
+            "typescript",
+            "typescriptReuse",
+            "blood"
+          ],
+          "bloodReuse": {
+            "decodeMs": 0.49860631250051785,
+            "replayMs": 3.0240872499995626
+          },
+          "typescript": {
+            "decodeMs": 0.6473606874998646,
+            "replayMs": 3.221176416665609
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.6762533750003664,
+            "replayMs": 3.389837625000079
+          },
+          "blood": {
+            "decodeMs": 0.5099784583332317,
+            "replayMs": 3.1839994374995513
+          }
+        },
+        {
+          "order": [
+            "typescript",
+            "typescriptReuse",
+            "bloodReuse",
+            "blood"
+          ],
+          "typescript": {
+            "decodeMs": 0.6334669791675273,
+            "replayMs": 3.2168100000003506
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.7032212500009033,
+            "replayMs": 3.3434857708331642
+          },
+          "bloodReuse": {
+            "decodeMs": 0.5129692708336128,
+            "replayMs": 3.143289854166293
+          },
+          "blood": {
+            "decodeMs": 0.4908746041661895,
+            "replayMs": 3.167972625000251
+          }
+        },
+        {
+          "order": [
+            "typescriptReuse",
+            "blood",
+            "typescript",
+            "bloodReuse"
+          ],
+          "typescriptReuse": {
+            "decodeMs": 0.7549088749994249,
+            "replayMs": 3.572482916667468
+          },
+          "blood": {
+            "decodeMs": 0.5408560416667569,
+            "replayMs": 3.1808524791672426
+          },
+          "typescript": {
+            "decodeMs": 0.6908447499995418,
+            "replayMs": 3.4627099791673572
+          },
+          "bloodReuse": {
+            "decodeMs": 0.5412252500006313,
+            "replayMs": 3.285940187500273
+          }
+        },
+        {
+          "order": [
+            "blood",
+            "bloodReuse",
+            "typescriptReuse",
+            "typescript"
+          ],
+          "blood": {
+            "decodeMs": 0.5159048125002906,
+            "replayMs": 3.36076420833327
+          },
+          "bloodReuse": {
+            "decodeMs": 0.4842946041671894,
+            "replayMs": 3.0585670625003636
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.6169475833336643,
+            "replayMs": 3.12442158333306
+          },
+          "typescript": {
+            "decodeMs": 0.6919700208336508,
+            "replayMs": 3.423159437499635
+          }
+        },
+        {
+          "order": [
+            "bloodReuse",
+            "typescript",
+            "blood",
+            "typescriptReuse"
+          ],
+          "bloodReuse": {
+            "decodeMs": 0.49743622916669966,
+            "replayMs": 3.0310191249999057
+          },
+          "typescript": {
+            "decodeMs": 0.631404520832651,
+            "replayMs": 3.2053168749998804
+          },
+          "blood": {
+            "decodeMs": 0.5401557500003946,
+            "replayMs": 3.2828939166671867
+          },
+          "typescriptReuse": {
+            "decodeMs": 0.6561335208333124,
+            "replayMs": 3.269976062500215
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -16,9 +16,13 @@ if ! command -v blood-anything >/dev/null; then
 fi
 
 export BLOOD_DAEMON=0
-export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/build-point/blood-0.0.25}"
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/build-point-verify.XXXXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
+# Each mutation builds a separate package with the same name. Pointing them
+# at a single explicit store can replay a binary from a different checkout.
+unset BLOOD_DB
+work=$(mktemp -d "${TMPDIR:-/tmp}/build-point-verify.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+scratch="$work/project"
+export XDG_CACHE_HOME="$work/cache"
 mkdir -p "$scratch"/{.work/reference,test,blood/room/{src,cases}}
 cp .work/reference/room-exports.cjs "$scratch/.work/reference/"
 cp test/{fixtures,reference}.mjs "$scratch/test/"
@@ -35,6 +39,16 @@ blood-anything diff room
 blood-anything canary room
 blood-anything drift room
 blood-anything shadow room
-blood-anything fuzz room --iterations 100 --seed 42
 blood-anything gate room --seed 42
 blood-anything confidence room
+# Keep the raw CLI comparator against the unmodified TypeScript oracle.
+# A refusal only counts as a successful host read after the fallback is
+# observed and its full result equals that oracle. Reject tool failures.
+status=0
+blood-anything fuzz room --iterations 100 --seed 42 --json > "$work/fuzz.json" || status=$?
+node "$root/test/check-fuzz.mjs" "$work/fuzz.json" "$status"
+if [[ "${1:-}" == "--mutate" ]]; then
+  node test/fixtures.mjs --with-boundary
+  blood-anything record room --cases .work/cases/inputs.jsonl --cmd 'node test/reference.mjs' --no-edge-cases
+  blood-anything mutate room --limit 10 --strict
+fi

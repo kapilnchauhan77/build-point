@@ -47,6 +47,9 @@ function examples() {
     ["guest-direct", 3, message({ author: guest })],
     ["guest-proxy", 4, stored({ author: guest, images: [image] })],
     ["guest-note", 5, stored({ author: { ...guest, targets: [] }, text: unicode })],
+    ["queued", 17, message({ followUps: "queue" })],
+    ["no-pause", 18, message({ pausedAfter: 0 })],
+    ["non-guest-proxy", 19, message({ guestAuthor: bot })],
     ["pending", 6, message({ turns: [turn()] })],
     ["stopped", 7, message({ turns: [turn({ reply: null, outcome: "cancellation" })] })],
     ["agent-error", 8, message({
@@ -99,6 +102,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const dir = new URL("../.work/cases/", import.meta.url);
   mkdirSync(dir, { recursive: true });
   const rows = cliCases();
+  if (process.argv[2] === "--with-boundary") {
+    // Keep the 1 MiB generated input out of Git. Padding *inside* the object
+    // counts towards the record cap and produces a small decoded message.
+    const body = JSON.stringify(message());
+    const padding = " ".repeat(2 ** 20 - Buffer.byteLength(body));
+    rows.push({ id: "max-record", input: "[20,{" + padding + body.slice(1) + "]" });
+  }
   writeFileSync(new URL("inputs.jsonl", dir), rows.map(row => JSON.stringify(row)).join("\n") + "\n");
   console.log("Wrote %d synthetic inputs to .work/cases/inputs.jsonl", rows.length);
 }

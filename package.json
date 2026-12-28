@@ -17,7 +17,8 @@
     "build": "bash tools/build.sh",
     "test": "bash tools/build.sh --check && node --test --test-concurrency=1 test/runtime.test.mjs",
     "test:parity": "node --test --test-concurrency=1 test/parity.mjs",
-    "benchmark": "node tools/benchmark.mjs"
+    "benchmark": "node tools/benchmark.mjs",
+    "demo": "node examples/guest-room.mjs"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

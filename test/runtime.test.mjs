@@ -161,3 +161,64 @@ test("only repeated validated rows are retained, with bounded slots and explicit
   }
   assert.equal(calls, 14);
 });
+
+test("the Wasm ABI rejects short output buffers and invalid UTF-8 without partial writes", () => {
+  const api = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
+  api.__wasm_call_ctors?.();
+  const size = 4096;
+  const ptr = api.blood_alloc(size, 16) >>> 0;
+  const destination = ptr + size / 2;
+  const input = new TextEncoder().encode(row().record);
+  const expected = new TextEncoder().encode(JSON.stringify({ ...example, sequence: 1 }));
+  assert(ptr > 0);
+  function write(bytes) {
+    new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes);
+  }
+  function output() {
+    return new Uint8Array(api.memory.buffer, destination, expected.length);
+  }
+  try {
+    write(input);
+    output().fill(0x5a);
+    assert.equal(api.bp_decode(ptr, input.length, 1n, destination, expected.length - 1), 0);
+    assert(output().every((byte) => byte === 0x5a));
+    const invalid = input.slice();
+    invalid[row().record.indexOf("hello")] = 0xff;
+    write(invalid);
+    assert.equal(api.bp_plan(ptr, invalid.length), 0);
+    assert.equal(api.bp_decode(ptr, invalid.length, 1n, destination, expected.length), 0);
+    assert(output().every((byte) => byte === 0x5a));
+    write(input);
+    assert.equal(api.bp_decode(ptr, input.length, 1n, destination, expected.length), expected.length);
+    assert.deepEqual(output(), expected);
+  } finally {
+    api.blood_free(ptr, size);
+  }
+});
+
+test("repeated native projections reuse WebAssembly memory", () => {
+  const api = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
+  api.__wasm_call_ctors?.();
+  const sample = cases.find((item) => item.id === "handoff");
+  const [sequence, value] = JSON.parse(sample.input);
+  const input = new TextEncoder().encode(JSON.stringify(value));
+  const size = input.length * 2 + 64;
+  const ptr = api.blood_alloc(size, 16) >>> 0;
+  assert(ptr > 0);
+  try {
+    new Uint8Array(api.memory.buffer, ptr, input.length).set(input);
+    const count = Buffer.byteLength(sample.expected);
+    function replay() {
+      assert.equal(api.bp_plan(ptr, input.length), 2);
+      assert.equal(api.bp_decode(ptr, input.length, BigInt(sequence),
+        ptr + input.length, size - input.length), count);
+    }
+    for (let i = 0; i < 500; i++) replay();
+    const warm = api.memory.buffer.byteLength;
+    for (let i = 0; i < 20_000; i++) replay();
+    assert(api.memory.buffer.byteLength <= warm + 65536, "unexpected linear memory growth");
+    assert.equal(Buffer.from(api.memory.buffer, ptr + input.length, count).toString(), sample.expected);
+  } finally {
+    api.blood_free(ptr, size);
+  }
+});

@@ -9,7 +9,7 @@ case "$(uname -s)-$(uname -m)" in
 esac
 export PATH="$PWD/.tools/blood-0.0.25-$target:$PATH"
 export BLOOD_DAEMON=0
-export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/build-point/blood-0.0.25}"
+# Let Blood choose a distinct store for each checkout.
 if ! command -v blood >/dev/null || [[ "$(blood --version)" != "blood 0.0.25 "* ]]; then
   echo "Run bash tools/bootstrap.sh to install Blood 0.0.25 in this checkout." >&2
   exit 1

@@ -9,7 +9,7 @@ Build Point brings a [Blood](https://github.com/anomalyco/blood) room history de
 
 The port targets the [message decoder](https://github.com/kapilnchauhan77/orca/blob/374d6ec20f99d31fa998c1b15df45f8460bf9ad4/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts#L44). It runs as a native command or a self-contained WebAssembly module. The desktop integration is experimental. Use synthetic conversations when testing it.
 
-[Try the desktop integration](docs/desktop.md) · [Reproduce the benchmark](docs/benchmark.md) · [Contribute a case](CONTRIBUTING.md)
+[Try the desktop integration](docs/desktop.md) · [Two-machine checks](docs/verification.md) · [Measurements](docs/results/README.md) · [Contribute a case](CONTRIBUTING.md)
 
 ## Try it
 
@@ -20,9 +20,18 @@ git clone https://github.com/kapilnchauhan77/build-point.git
 cd build-point
 npm run bootstrap
 npm test
+npm run demo
 ```
 
-The core tests build both targets and replay the recorded fixtures. They need no app checkout or npm dependencies. Try a row with a separate SQLite sequence number and a JSON record.
+The core tests build both targets and replay the recorded fixtures. They need no app checkout or npm dependencies. The [demo](examples/guest-room.mjs) decodes a saved guest post with two agent turns. It uses a synthetic transcript and calls no model services.
+
+```text
+#7  Mira (guest)  Can we ship the release?
+    Scout (success)  The migration checks pass.
+    Forge (interruption)  No reply recorded.
+```
+
+You can also pass the native CLI a separate SQLite sequence number and a JSON record.
 
 ```sh
 echo '[7,{"id":"m1","groupId":"r","author":{"kind":"owner"},"text":"Ready?","createdAt":0,"turns":[]}]' | blood/room/target/room
@@ -76,7 +85,7 @@ npm run benchmark -- --quick
 
 Tests use synthetic records and an in-memory database. The reference builder verifies the source digest before writing a local bundle. The replay measures validation, SQLite reads, guest projection, wire serialization and message parsing. It excludes network latency, model generation and screen painting.
 
-For an independent CLI check, put [Blood Anything 0.5.0](https://github.com/agnogad/blood-anything/releases/tag/v0.5.0) on your PATH and run `bash tools/verify-blood.sh` after building the reference. It captures a fresh set of outputs, checks the committed cases byte for byte, tests deliberately altered answers and exit codes, and runs differential fuzzing in a disposable directory.
+For an independent CLI check, put [Blood Anything 0.5.0](https://github.com/agnogad/blood-anything/releases/tag/v0.5.0) on your PATH and run `bash tools/verify-blood.sh --mutate` after building the reference. It captures fresh outputs, checks the committed cases byte for byte, tests deliberately changed answers and exit codes, and runs differential fuzzing in a disposable directory. [Verification notes](docs/verification.md#independent-cli-verification) explain two intentional fallback cases.
 
 ## Contribute
 

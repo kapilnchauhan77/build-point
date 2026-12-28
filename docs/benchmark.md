@@ -2,6 +2,8 @@
 
 This benchmark measures how long it takes to decode 41 database rows and to produce and parse a guest page. It compares TypeScript and Blood both with and without snapshot reuse, so you can distinguish the effect of switching languages from the effect of caching.
 
+Read the [Linux and Mac results](results/README.md) for paired speedups, median and p95 times, and the raw per-round reports.
+
 ## Run it
 
 Start at the Build Point repository root. Build `dist/room.wasm` with the [build instructions](../README.md). The replay uses Node 22.13 or later, including its built-in SQLite module.
