@@ -1,0 +1,68 @@
+namespace viewer
+
+priv fn same_file(a: std.sys.Stat, b: std.sys.Stat) -> bool {
+    a.inode != 0 && a.inode == b.inode && a.inode_hi == b.inode_hi && a.dev == b.dev && a.kind == b.kind
+}
+
+priv fn save_parent(dir: std.os.DirFd, path: str, device: u64, at: u64 = 0)
+    -> std.os.DirFd needs { std.os.Libc, Platform } fails { Issue } {
+    let raw = dir.fstatat(".", std.os.AT_SYMLINK_NOFOLLOW) catch { _ => fail .Conflict }
+    let .Some(uid) = std.os.current_euid() else { fail .ReadOnly }
+    let mode = std.sys.stat_mode(raw)
+    if std.sys.stat_uid(raw) != uid || (mode & 0o022) != 0 || (mode & 0o500) != 0o500 { fail .ReadOnly }
+    let slash = std.bytes.find_byte(path, at, path.len(), '/')
+    if slash == path.len() {
+        if (mode & 0o7000) != 0 || (mode & 0o200) == 0 || !volume_ok(dir.raw_fd()) { fail .ReadOnly }
+        return directory(dir, "", device)?
+    }
+    let child = directory(dir, path[at..slash], device)?
+    defer std.os.DirFd.close_quiet(move child)
+    save_parent(child, path, device, slash + 1)?
+}
+
+priv fn ordinary(file: std.os.Fd, expected: std.sys.Stat, device: u64) -> u32
+    needs { std.os.Libc, Platform } fails { Issue } {
+    let raw = file.fstat() catch { _ => fail .Conflict }
+    let info = std.sys.stat_meta(raw)
+    if info != expected { fail .Conflict }
+    let .Some(uid) = std.os.current_euid() else { fail .ReadOnly }
+    if !regular(info, device) || (info.mode & 0o7000) != 0 || (info.mode & 0o600) != 0o600 ||
+        (info.mode & 0o022) != 0 || info.len > PREVIEW_BYTES || std.sys.stat_uid(raw) != uid ||
+        std.sys.stat_flags(raw) != 0 || !metadata_ok(file.borrow().raw_fd()) { fail .ReadOnly }
+    std.sys.stat_gid(raw)
+}
+
+// Optimistic concurrency guard, not a grant. The private registry, current
+// owner, rooted path and original inode are independently checked on save.
+priv fn version_for(id: u64, project: point.RegisteredRoot, path: str, parent: std.sys.Stat,
+                    info: std.sys.Stat, gid: u32, bytes: [u8]) -> str {
+    let token = std.bytes.Bytes.with_capacity(bytes.len + 512)
+    token.push_str("Build Point file v1\n$id\n${project.path}\n${project.device} ${project.inode}\n$path\n")
+    token.push_str("${parent.dev} ${parent.inode} ${info.dev} ${info.inode} ${info.mode} $gid\n")
+    token.push_str("${info.len} ${info.modified.ns} ${info.changed.ns}\n")
+    token.push_bytes(bytes)
+    std.enc.hex_32(std.crypto.sha256(token.view_of()))
+}
+
+priv fn writable_version(root: std.os.DirFd, project: point.RegisteredRoot, q: wire.ProjectRequest, data: Data)
+    -> str needs { std.os.Libc, Platform } fails { Issue } {
+    if !project.writable { fail .ReadOnly }
+    let parent = save_parent(root, q.path, project.device)?
+    defer std.os.DirFd.close_quiet(move parent)
+    let leaf = q.path[last_part(q.path)..q.path.len()]
+    if metadata(parent, leaf)? != data.info { fail .Changed }
+    let opts = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let file = parent.open_at_bytes(leaf, opts, 0) catch { _ => fail .ReadOnly }
+    defer std.os.close_quiet(move file)
+    let gid = ordinary(file, data.info, project.device)?
+    version_for(q.project, project, q.path, descriptor(parent)?, data.info, gid, data.bytes.view_of())
+}
+
+priv fn open_file(root: std.os.DirFd, project: point.RegisteredRoot, q: wire.ProjectRequest)
+    -> wire.ProjectResponse needs { std.os.Libc, Platform } fails { Issue } {
+    let data = selected_file(root, q.path, project.device)?
+    let text = inspect_bytes(data.bytes.view_of())?
+    let version = writable_version(root, project, q, data) catch { Issue.ReadOnly => "", e => fail e }
+    let writable = !version.is_empty()
+    wire.ProjectResponse { ok: true, text: move text, version: move version, writable }
+}

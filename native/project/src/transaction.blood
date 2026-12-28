@@ -1,0 +1,125 @@
+namespace viewer
+
+@derive(Copy)
+priv struct Exchange {
+    old: std.sys.Stat
+    draft: std.sys.Stat
+    gid: u32
+}
+
+// Exchange can advance ctime on both sides. Verify all other identity,
+// content and mode fields, then verify the bytes through a pinned directory.
+priv fn after_move(current: std.sys.Stat, before: std.sys.Stat) -> bool {
+    same_file(current, before) && current.nlink == before.nlink && current.mode == before.mode &&
+        current.len == before.len && current.modified == before.modified
+}
+
+priv fn locked(fd: std.os.Fd) needs { std.os.Libc } fails { Issue } {
+    std.os.flock(fd, .ExclusiveNonBlocking) catch { _ => fail .Conflict }
+    if std.os.target() == .Linux {
+        std.os.flock(fd, .RangeExclusive { start: 0, len: PREVIEW_BYTES + 1 }) catch { _ => fail .Conflict }
+    }
+}
+
+priv fn stage_matches(parent: std.os.DirFd, stage: std.os.DirFd, label: str)
+    needs { std.os.Libc } fails { Issue } {
+    let raw = stage.fstatat(".", std.os.AT_SYMLINK_NOFOLLOW) catch { _ => fail .Conflict }
+    let .Some(uid) = std.os.current_euid() else { fail .ReadOnly }
+    let info = std.sys.stat_meta(raw)
+    if std.sys.stat_uid(raw) != uid || (info.mode & 0o7777) != 0o700 ||
+        metadata(parent, label)? != info { fail .Conflict }
+}
+
+priv fn revalidate(parent: std.os.DirFd, project: point.RegisteredRoot, q: wire.ProjectRequest)
+    needs { Access } fails { Issue } {
+    let .Some(current) = point.registered_root(point.workspace_home(), q.project) else { fail .Conflict }
+    if !current.writable || project != current { fail .Conflict }
+    let root = root_fd(current)?
+    defer std.os.DirFd.close_quiet(move root)
+    let check = save_parent(root, q.path, project.device)?
+    defer std.os.DirFd.close_quiet(move check)
+    if !same_file(descriptor(parent)?, descriptor(check)?) { fail .Conflict }
+    let ig = walk.Ignore.empty()
+    selectable(root, q.path, project.device, mut ig)?
+}
+
+// Delete only our own single-link inode, never an unknown entry. If the
+// private directory contains anything else, leave it intact for recovery.
+priv fn discard(stage: std.os.DirFd, own: std.os.Fd) needs { std.os.Libc } fails { Issue } {
+    let raw = own.fstat() catch { _ => fail .Recovery }
+    let info = std.sys.stat_meta(raw)
+    if info.kind != .File || info.nlink != 1 || metadata(stage, DRAFT)? != info { fail .Recovery }
+    stage.unlink_at(DRAFT, 0) catch { _ => fail .Recovery }
+}
+
+priv fn remove_stage(parent: std.os.DirFd, stage: std.os.DirFd, label: str)
+    needs { std.os.Libc } fails { Issue } {
+    stage_matches(parent, stage, label)?
+    parent.unlink_at(label, std.os.AT_REMOVEDIR) catch { _ => fail .Recovery }
+    let _ = try parent.sync()
+}
+
+priv fn moved_data(dir: std.os.DirFd, name: str, before: std.sys.Stat, content: [u8]) -> std.sys.Stat
+    needs { std.os.Libc } fails { Issue } {
+    let stamp = metadata(dir, name)?
+    if !after_move(stamp, before) { fail .Conflict }
+    let actual = read_leaf(dir, name, before.dev, PREVIEW_BYTES)?
+    if actual.info != stamp || !std.bytes.eq(actual.bytes.view_of(), content) { fail .Conflict }
+    stamp
+}
+
+@derive(Copy)
+priv struct Swapped {
+    displaced: std.sys.Stat
+    published: std.sys.Stat
+}
+
+priv fn observed(parent: std.os.DirFd, stage: std.os.DirFd, leaf: str)
+    -> Swapped needs { std.os.Libc } fails { Issue } {
+    Swapped { displaced: metadata(stage, DRAFT)?, published: metadata(parent, leaf)? }
+}
+
+// Restore the *actual* displaced entry, including a concurrently swapped
+// symlink, without opening it. Never exchange over a subsequent writer. If
+// the names moved again, leave the private recovery entry alone.
+priv fn restore(parent: std.os.DirFd, stage: std.os.DirFd, label: str, leaf: str,
+                draft: std.sys.Stat, seen: Swapped, text: str) needs { std.os.Libc, Platform } fails { Issue } {
+    stage_matches(parent, stage, label)?
+    let published = moved_data(parent, leaf, draft, text)?
+    if published != seen.published { fail .Recovery }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let current = parent.open_at_bytes(leaf, flags, 0) catch { _ => fail .Recovery }
+    defer std.os.close_quiet(move current)
+    let _ = ordinary(current, published, draft.dev)?
+    if metadata(stage, DRAFT)? != seen.displaced || metadata(parent, leaf)? != published { fail .Recovery }
+    exchange(stage, parent, leaf)?
+    if !after_move(metadata(parent, leaf)?, seen.displaced) || !after_move(metadata(stage, DRAFT)?, published) {
+        fail .Recovery
+    }
+    parent.sync() catch { _ => fail .Recovery }
+    stage.sync() catch { _ => fail .Recovery }
+}
+
+// Both source and draft descriptors remain locked across the exchange.
+// Keep the displaced entry until both names and exact byte strings have
+// been checked after publication and both directories have been synced.
+priv fn confirm(parent: std.os.DirFd, stage: std.os.DirFd, label: str, original: std.os.Fd, candidate: std.os.Fd,
+                project: point.RegisteredRoot, q: wire.ProjectRequest, plan: Exchange, seen: Swapped,
+                previous: [u8], text: str)
+    -> wire.ProjectResponse needs { Access } fails { Issue } {
+    let leaf = q.path[last_part(q.path)..q.path.len()]
+    let old = moved_data(stage, DRAFT, plan.old, previous)?
+    let new = moved_data(parent, leaf, plan.draft, text)?
+    if old != seen.displaced || new != seen.published { fail .Conflict }
+    if ordinary(original, old, project.device)? != plan.gid ||
+        ordinary(candidate, new, project.device)? != plan.gid { fail .Conflict }
+    parent.sync() catch { _ => fail .Save }
+    stage.sync() catch { _ => fail .Save }
+    revalidate(parent, project, q)?
+    stage_matches(parent, stage, label)?
+    let version = version_for(q.project, project, q.path, descriptor(parent)?, new, plan.gid, text)
+    if metadata(parent, leaf)? != new || metadata(stage, DRAFT)? != old { fail .Conflict }
+    stage.unlink_at(DRAFT, 0) catch { _ => fail .Save }
+    let _ = try stage.sync()
+    wire.ProjectResponse { ok: true, writable: true, version: move version }
+}

@@ -1,0 +1,100 @@
+namespace viewer
+
+test "A save requires explicit text, including an intentional empty buffer" {
+    let absent = std.json.decode<wire.ProjectRequest>("{\"op\":\"save\"}")?
+    assert absent.text.is_none()
+    let empty = wire.ProjectRequest { op: "save", text: .Some("") }
+    let decoded = std.json.decode<wire.ProjectRequest>(std.json.encode(empty))?
+    assert decoded.text == .Some("")
+}
+
+test "An exchange that catches a different inode restores exactly that inode" {
+    provide { std.sys.Host, std.os.Libc, Platform } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-restore")?
+        defer tmp.close_quiet()
+        let dir = std.os.DirFd.open_dir_nofollow(tmp.path())?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.mkdir_at_bytes(".stage", 0o700)?
+        let stage = dir.open_dir_at_nofollow(".stage")?
+        defer std.os.DirFd.close_quiet(move stage)
+        std.sys.Fs.write_atomic(tmp.join(".stage/content")?, b"draft")?
+        std.sys.Fs.write_atomic(tmp.join("file")?, b"before")?
+        let expected = metadata(dir, "file")?
+        let draft = metadata(stage, DRAFT)?
+        // An independent writer replaces the name at the final check boundary.
+        std.sys.Fs.write_atomic(tmp.join("file")?, b"other writer")?
+        let other = metadata(dir, "file")?
+        exchange(stage, dir, "file")?
+        let seen = observed(dir, stage, "file")?
+        assert (try moved_data(stage, DRAFT, expected, b"before")).is_err()
+        restore(dir, stage, ".stage", "file", draft, seen, "draft")?
+        assert same_file(metadata(dir, "file")?, other)
+        assert std.sys.Fs.read_text(tmp.join("file")?)? == "other writer"
+        assert same_file(metadata(stage, DRAFT)?, draft)
+    }
+}
+
+test "Rolling back an exchanged link restores the link itself without opening its target" {
+    provide { std.sys.Host, std.os.Libc, Platform } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-link")?
+        defer tmp.close_quiet()
+        let dir = std.os.DirFd.open_dir_nofollow(tmp.path())?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.mkdir_at_bytes(".stage", 0o700)?
+        let stage = dir.open_dir_at_nofollow(".stage")?
+        defer std.os.DirFd.close_quiet(move stage)
+        std.sys.Fs.write_atomic(tmp.join(".stage/content")?, b"draft")?
+        std.sys.Fs.write_atomic(tmp.join("outside")?, b"unchanged")?
+        std.os.symlink("outside", tmp.join("file")?)?
+        let link = metadata(dir, "file")?
+        let draft = metadata(stage, DRAFT)?
+        exchange(stage, dir, "file")?
+        let seen = observed(dir, stage, "file")?
+        restore(dir, stage, ".stage", "file", draft, seen, "draft")?
+        assert same_file(metadata(dir, "file")?, link)
+        assert std.sys.Fs.read_text(tmp.join("outside")?)? == "unchanged"
+    }
+}
+
+test "A second independent replacement blocks rollback and leaves the first displaced file recoverable" {
+    provide { std.sys.Host, std.os.Libc, Platform } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-recover")?
+        defer tmp.close_quiet()
+        let dir = std.os.DirFd.open_dir_nofollow(tmp.path())?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.mkdir_at_bytes(".stage", 0o700)?
+        let stage = dir.open_dir_at_nofollow(".stage")?
+        defer std.os.DirFd.close_quiet(move stage)
+        std.sys.Fs.write_atomic(tmp.join(".stage/content")?, b"draft")?
+        std.sys.Fs.write_atomic(tmp.join("file")?, b"displaced")?
+        let draft = metadata(stage, DRAFT)?
+        exchange(stage, dir, "file")?
+        let seen = observed(dir, stage, "file")?
+        std.sys.Fs.write_atomic(tmp.join("file")?, b"later")?
+        assert (try restore(dir, stage, ".stage", "file", draft, seen, "draft")).is_err()
+        assert std.sys.Fs.read_text(tmp.join("file")?)? == "later"
+        assert std.sys.Fs.read_text(tmp.join(".stage/content")?)? == "displaced"
+        assert (try remove_stage(dir, stage, ".stage")).is_err()
+    }
+}
+
+test "Rollback never promotes a second substitution in the private staging slot" {
+    provide { std.sys.Host, std.os.Libc, Platform } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-stage-race")?
+        defer tmp.close_quiet()
+        let dir = std.os.DirFd.open_dir_nofollow(tmp.path())?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.mkdir_at_bytes(".stage", 0o700)?
+        let stage = dir.open_dir_at_nofollow(".stage")?
+        defer std.os.DirFd.close_quiet(move stage)
+        std.sys.Fs.write_atomic(tmp.join(".stage/content")?, b"draft")?
+        std.sys.Fs.write_atomic(tmp.join("file")?, b"original")?
+        let draft = metadata(stage, DRAFT)?
+        exchange(stage, dir, "file")?
+        let seen = observed(dir, stage, "file")?
+        std.sys.Fs.write_atomic(tmp.join(".stage/content")?, b"unrelated")?
+        assert (try restore(dir, stage, ".stage", "file", draft, seen, "draft")).is_err()
+        assert std.sys.Fs.read_text(tmp.join("file")?)? == "draft"
+        assert std.sys.Fs.read_text(tmp.join(".stage/content")?)? == "unrelated"
+    }
+}

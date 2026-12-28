@@ -1,8 +1,11 @@
 """Black-box checks with disposable paths, a fresh profile and synthetic objects only."""
 
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,8 +26,8 @@ def invoke(exe, data):
     return json.loads(out.stdout)
 
 
-def register(root):
-    reply = invoke(CORE, dict(op="project", path=str(root), title="Synthetic review"))
+def register(root, writable=False):
+    reply = invoke(CORE, dict(op="project", path=str(root), title="Synthetic review", write=writable))
     assert reply["ok"], reply
     return reply["project"]
 
@@ -82,8 +85,9 @@ with tempfile.TemporaryDirectory() as tmp:
     put("unsafe\u202ename")
     put("unsafe\x1bname")
     put("unsafe\x7fname")
-    with open(os.fsencode(root) + b"/invalid\xff", "wb") as f:
-        f.write(b"SUPPRESSED_CANARY")
+    if sys.platform != "darwin":
+        with open(os.fsencode(root) + b"/invalid\xff", "wb") as f:
+            f.write(b"SUPPRESSED_CANARY")
     hidden = home / "other"
     hidden.mkdir()
     (hidden / "outside").write_text("SUPPRESSED_CANARY")
@@ -441,3 +445,246 @@ with tempfile.TemporaryDirectory() as tmp:
     assert paths(summary) == [last] and not summary["partial"], summary
     assert selected["added"] == 1 and selected["removed"] == 1, selected
     print(f"2,500 packed tracked files passed. Status {(middle - start) * 1000:.0f} ms, patch {(end - middle) * 1000:.0f} ms.")
+
+    def opening(path="main.txt"):
+        return view("open", path=path)
+
+    root = home / "edit"
+    root.mkdir()
+    project = register(root, writable=True)
+    original = "first\r\nsecond\nUnicode • κόσμος\nlast"
+    put("main.txt", original)
+    opened = opening()
+    assert opened["ok"] and opened["text"] == original, opened
+    assert len(opened["version"]) == 64 and opened["writable"], opened
+    print("Complete mixed-ending UTF-8 open and version creation passed.")
+
+    def save(version, text, path="main.txt"):
+        return view("save", path=path, version=version, text=text)
+
+    edited = "a complete edit\r\nline 2\n"
+    result = save(opened["version"], edited)
+    assert result["ok"] and result["writable"] and result["version"] != opened["version"], result
+    assert (root / "main.txt").read_bytes() == edited.encode()
+    assert opening()["version"] == result["version"]
+    assert not list(root.glob(".build-point-save-*"))
+    print("Atomic save, complete replacement, current version and cleanup passed.")
+
+    def rejected(reply):
+        assert not reply["ok"] and reply["error"] and not reply["writable"], reply
+        assert not reply["version"] and not reply["text"] and not reply["lines"] and not reply["files"], reply
+        assert not list(root.glob(".build-point-save-*"))
+
+    target = root / "main.txt"
+    version = result["version"]
+    stamp = target.stat()
+    assert save(version, edited)["version"] == version and target.stat().st_ino == stamp.st_ino
+    rejected(save(opened["version"], "stale"))
+    rejected(view("save", path="main.txt", version=version))
+    rejected(view("save", path="main.txt", text="no version"))
+    rejected(view("save", path="main.txt", text=None, version=version))
+    rejected(view("open", path="main.txt", start=1))
+    rejected(view("save", path="main.txt", version=version, text="paged", limit=1))
+    rejected(view("read", path="main.txt", version=version, text="anything"))
+    for body in ["x" * 524289, "a\0b", "bad\rline", "\x1b", "password = SUPPRESSED_CANARY",
+                 "-----BEGIN PRIVATE KEY-----\nSUPPRESSED_CANARY\n", "token: SUPPRESSED_CANARY"]:
+        rejected(save(version, body))
+    for name in ["../other/outside", ".git/config", ".env", "missing"]:
+        rejected(save(version, "outside", name))
+    put("copy.txt", edited)
+    rejected(save(version, "different name", "copy.txt"))
+    assert (root / "copy.txt").read_bytes() == edited.encode()
+    with target.open("r+b") as locked_file:
+        fcntl.flock(locked_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        rejected(save(version, "locked"))
+    assert target.read_bytes() == edited.encode()
+    result = save(version, "")
+    assert result["ok"] and target.read_bytes() == b""
+    assert opening()["text"] == ""
+    big = "🐝" * 131072
+    result = save(result["version"], big)
+    assert result["ok"] and opening()["text"] == big
+    assert target.stat().st_size == 524288
+    put("large", b"x" * 524289)
+    rejected(opening("large"))
+    put("binary-data", b"bad\x00bytes")
+    rejected(opening("binary-data"))
+    print("Explicit empty save, 512 KiB UTF-8 boundary, contention, exclusions and paging refusal passed.")
+
+    target.write_text("origin")
+    version = opening()["version"]
+    previous = target.stat()
+    target.write_text("edited")
+    os.utime(target, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    rejected(save(version, "overwrite"))
+    assert target.read_text() == "edited"
+    version = opening()["version"]
+    put("new-name", "edited")
+    os.replace(root / "new-name", target)
+    rejected(save(version, "same bytes, replaced inode"))
+    assert target.read_text() == "edited"
+    for mode in (0o400, 0o444, 0o622, 0o660, 0o2600):
+        target.chmod(mode)
+        reply = opening()
+        assert reply["ok"] and not reply["version"] and not reply["writable"], (mode, reply)
+        rejected(save(version, "permissions"))
+    for mode in (0o600, 0o644, 0o750, 0o755):
+        target.chmod(mode)
+        result = save(opening()["version"], f"mode {mode}\r\n")
+        assert result["ok"] and target.stat().st_mode & 0o7777 == mode, (mode, result)
+        assert target.read_bytes() == f"mode {mode}\r\n".encode()
+    target.chmod(0o600)
+    if hasattr(os, "setxattr"):
+        os.setxattr(target, "user.fixture", b"property")
+        assert not opening()["writable"]
+        rejected(save(version, "xattr"))
+        assert os.getxattr(target, "user.fixture") == b"property"
+        os.removexattr(target, "user.fixture")
+    if sys.platform == "linux":
+        # Confirm that replacing the file cannot silently discard nodump.
+        version = opening()["version"]
+        with target.open("rb") as fd:
+            get_flags = lambda: struct.unpack("Q", fcntl.ioctl(fd, 0x80086601, bytes(8)))[0]
+            initial = get_flags()
+            try:
+                fcntl.ioctl(fd, 0x40086602, struct.pack("Q", initial | 0x40))
+                assert not opening()["writable"]
+                rejected(save(version, "drop nodump"))
+                assert get_flags() & 0x40
+            finally:
+                fcntl.ioctl(fd, 0x40086602, struct.pack("Q", initial))
+        print("Linux inode flags preserved by refusing unsupported metadata.")
+    if sys.platform == "darwin":
+        # These fixed platform utilities only set metadata on the disposable
+        # fixture. No helper or system utility is invoked by the viewer.
+        if (root / "MAIN.txt").exists():
+            rejected(opening("MAIN.txt"))
+        version = opening()["version"]
+        subprocess.run(["/bin/chmod", "+a", "everyone deny execute", target], check=True)
+        try:
+            assert not opening()["writable"]
+            rejected(save(version, "acl"))
+        finally:
+            subprocess.run(["/bin/chmod", "-N", target], check=True)
+        version = opening()["version"]
+        key = "com.example.buildpoint.fixture"
+        subprocess.run(["/usr/bin/xattr", "-w", key, "fixture", target], check=True)
+        try:
+            assert not opening()["writable"]
+            rejected(save(version, "xattr"))
+        finally:
+            subprocess.run(["/usr/bin/xattr", "-d", key, target], check=True)
+        print("macOS exact spelling, ACL and extended-attribute checks passed.")
+    version = opening()["version"]
+    root.chmod(0o770)
+    assert not opening()["writable"]
+    rejected(save(version, "group parent"))
+    root.chmod(0o700)
+    os.link(target, root / "alias")
+    rejected(opening())
+    rejected(save(version, "link"))
+    (root / "alias").unlink()
+    target.unlink()
+    target.symlink_to(hidden / "outside")
+    rejected(opening())
+    rejected(save(version, "swap"))
+    assert (hidden / "outside").read_text() == "SUPPRESSED_CANARY"
+    target.unlink()
+    print("Changed bytes, identity, extended metadata, links and mode preservation passed.")
+
+    put("src/main.txt", "once")
+    sub = root / "src"
+    version = opening("src/main.txt")["version"]
+    saved = root / "previous"
+    sub.rename(saved)
+    sub.symlink_to(hidden)
+    rejected(save(version, "bypass", "src/main.txt"))
+    sub.unlink()
+    sub.mkdir()
+    (saved / "main.txt").rename(sub / "main.txt")
+    rejected(save(version, "moved parent", "src/main.txt"))
+    assert (sub / "main.txt").read_text() == "once"
+    version = opening("src/main.txt")["version"]
+    put("src/.gitignore", "main.txt\n")
+    rejected(save(version, "now ignored", "src/main.txt"))
+    (sub / ".gitignore").unlink()
+    put("src/.git/HEAD", "ref: refs/heads/main\n")
+    rejected(save(version, "now nested", "src/main.txt"))
+    assert (sub / "main.txt").read_text() == "once"
+
+    put("main.txt", "base")
+    version = opening()["version"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda value: save(version, value), ["first writer", "second writer"]))
+    assert sum(o["ok"] for o in outcomes) == 1, outcomes
+    winner = next(i for i, o in enumerate(outcomes) if o["ok"])
+    assert target.read_text() == ["first writer", "second writer"][winner]
+    assert opening()["version"] == outcomes[winner]["version"]
+    assert not list(root.glob(".build-point-save-*"))
+    readonly = home / "read-only"
+    readonly.mkdir()
+    (readonly / "main.txt").write_text("base")
+    project = register(readonly)
+    opened = opening()
+    assert opened["ok"] and not opened["writable"] and not opened["version"] and opened["text"] == "base"
+    rejected(save(version, "other project"))
+    assert (readonly / "main.txt").read_text() == "base"
+    print("Parent and policy changes, competing writers and registry permissions passed.")
+
+    root = home / "tracked-edit"
+    root.mkdir()
+    project = register(root, writable=True)
+    repo = Fixture(root)
+    initial = {"src/demo.txt": b"line\n"}
+    repo.commit(initial)
+    repo.index(initial)
+    repo.write_loose()
+    repo.work(initial)
+    before = manifest(repo.common), manifest(profile)
+    version = opening("src/demo.txt")["version"]
+    result = save(version, "next\n", "src/demo.txt")
+    assert result["ok"] and safe_lines(patch()) == ["@@ -1,1 +1,1 @@", "line", "next"]
+    status = view("status")
+    assert paths(status) == ["src/demo.txt"] and not status["files"][0]["staged"]
+    assert (manifest(repo.common), manifest(profile)) == before
+    print("Only the selected working file changed. Git metadata and the private registry stayed intact.")
+
+    root = home / "save-race"
+    root.mkdir()
+    project = register(root, writable=True)
+    target = root / "main.txt"
+    before_text = "A" * 524288
+    after_text = "B" * 524288
+    put("main.txt", before_text)
+    version = opening()["version"]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(save, version, after_text)
+        while not future.done():
+            # Concurrent readers must never see a partial or absent file.
+            assert target.read_bytes() in [before_text.encode(), after_text.encode()]
+        assert future.result()["ok"]
+    assert target.read_bytes() == after_text.encode()
+
+    # Replace the target while the saver prepares its private directory.
+    # Preserve the independent writer even if it wins on the last syscall.
+    fired = False
+    for attempt in range(4):
+        put("main.txt", before_text)
+        put("incoming", "independent")
+        version = opening()["version"]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(save, version, after_text)
+            while not future.done():
+                if any(root.glob(".build-point-save-*")):
+                    os.replace(root / "incoming", target)
+                    fired = True
+                    break
+            result = future.result()
+        if fired:
+            assert target.read_bytes() == b"independent", result
+            for recovery in root.glob(".build-point-save-*"):
+                assert recovery.stat().st_mode & 0o777 == 0o700
+                assert (recovery / "content").read_bytes() in [before_text.encode(), after_text.encode()]
+            break
+    assert fired, "The fixture did not reach the exchange window"
+    print("Concurrent readers saw complete files and an in-flight independent replacement survived.")

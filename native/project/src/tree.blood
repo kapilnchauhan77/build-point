@@ -29,6 +29,24 @@ priv fn rules(dir: std.os.DirFd, prefix: str, device: u64, mut ig: walk.Ignore)
     ig.add_bytes_tiered(prefix, .UnderRoot, data.bytes.view_of(), .Gitignore)
 }
 
+// A case-insensitive volume can resolve a supplied spelling that the ignore
+// matcher never saw. Accept only the exact entry bytes the browser listed.
+priv fn exact_name(dir: std.os.DirFd, name: str) needs { std.os.Libc } fails { Issue } {
+    let entries = dir.open_dir_at_nofollow(".") catch { _ => fail .Denied }
+    defer std.os.DirFd.close_quiet(move entries)
+    let cursor = std.os.DirCursor.new()
+    let buf = std.bytes.Bytes.new()
+    for _ in 0..MAX_ENTRIES {
+        let found = cursor.next(entries, mut buf, 16_384) catch { _ => fail .Changed }
+        let .Some(raw) = found else {
+            if (try metadata(dir, name)) is .Err(.Missing) { fail .Missing }
+            fail .Denied
+        }
+        if std.bytes.eq(buf.view_range(raw.name_off, raw.name_off + raw.name_len), name) { return }
+    }
+    fail .Limit
+}
+
 // Apply the same path gates to direct selection as to browsing. Checking
 // ignore rules alone would let a typed path escape through a nested repo.
 priv fn selectable(dir: std.os.DirFd, path: str, device: u64, mut ig: walk.Ignore, at: u64 = 0)
@@ -38,6 +56,7 @@ priv fn selectable(dir: std.os.DirFd, path: str, device: u64, mut ig: walk.Ignor
     let end = std.bytes.find_byte(path, at, path.len(), '/')
     let last = end == path.len()
     if ig.ignored(path[0..end], if last { .File } else { .Dir }) { fail .Denied }
+    exact_name(dir, path[at..end])?
     if last { return }
     let child = directory(dir, path[at..end], device)?
     defer std.os.DirFd.close_quiet(move child)

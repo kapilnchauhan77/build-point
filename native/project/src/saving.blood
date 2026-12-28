@@ -1,0 +1,100 @@
+namespace viewer
+
+priv fn write_draft(stage: std.os.DirFd, file: std.os.Fd, expected: std.sys.Stat, gid: u32, text: str)
+    -> std.sys.Stat needs { std.os.Libc, Platform } fails { Issue } {
+    locked(file)?
+    let empty = metadata(stage, DRAFT)?
+    if empty.len != 0 || ordinary(file, empty, expected.dev)? != gid { fail .ReadOnly }
+    std.os.write_all(file, text) catch { _ => fail .Save }
+    let mode = (expected.mode & 0o777).to_u32()
+    std.os.fchmod(file.borrow().raw_fd(), mode) catch { _ => fail .Save }
+    std.os.sync(file) catch { _ => fail .Save }
+    let written = read_leaf(stage, DRAFT, expected.dev, PREVIEW_BYTES)?
+    if written.info.mode != expected.mode || ordinary(file, written.info, expected.dev)? != gid ||
+       !std.bytes.eq(written.bytes.view_of(), text) { fail .Save }
+    stage.sync() catch { _ => fail .Save }
+    written.info
+}
+
+priv fn publish(parent: std.os.DirFd, stage: std.os.DirFd, label: str, original: std.os.Fd, candidate: std.os.Fd,
+                project: point.RegisteredRoot, q: wire.ProjectRequest, previous: Data, gid: u32, text: str)
+    -> wire.ProjectResponse needs { Access } fails { Issue } {
+    let leaf = q.path[last_part(q.path)..q.path.len()]
+    let draft = write_draft(stage, candidate, previous.info, gid, text)?
+    parent.sync() catch { _ => fail .Save }
+    revalidate(parent, project, q)?
+    let check = read_leaf(parent, leaf, project.device, PREVIEW_BYTES)?
+    if check.info != previous.info || ordinary(original, previous.info, project.device)? != gid ||
+        !std.bytes.eq(check.bytes.view_of(), previous.bytes.view_of()) { fail .Conflict }
+    let plan = Exchange { old: previous.info, draft, gid }
+    stage_matches(parent, stage, label)?
+    if metadata(stage, DRAFT)? != draft || metadata(parent, leaf)? != plan.old { fail .Conflict }
+    exchange(stage, parent, leaf)?
+    let seen = observed(parent, stage, leaf) catch { _ => fail .Recovery }
+    confirm(parent, stage, label, original, candidate, project, q, plan, seen, previous.bytes.view_of(), text) catch {
+        _ => {
+            restore(parent, stage, label, leaf, draft, seen, text) catch { _ => fail .Recovery }
+            fail .Conflict
+        },
+    }
+}
+
+priv fn stage_edit(parent: std.os.DirFd, stage: std.os.DirFd, label: str, original: std.os.Fd,
+                   project: point.RegisteredRoot, q: wire.ProjectRequest, previous: Data, gid: u32, text: str)
+    -> wire.ProjectResponse needs { Access } fails { Issue } {
+    stage_matches(parent, stage, label)?
+    let opts = std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let candidate = stage.open_at_bytes(DRAFT, opts, 0o600) catch { _ => fail .Save }
+    defer std.os.close_quiet(move candidate)
+    publish(parent, stage, label, original, candidate, project, q, previous, gid, text) catch {
+        Issue.Recovery => fail .Recovery,
+        issue => {
+            discard(stage, candidate) catch { _ => fail .Recovery }
+            fail issue
+        },
+    }
+}
+
+priv fn save_file(root: std.os.DirFd, project: point.RegisteredRoot, q: wire.ProjectRequest)
+    -> wire.ProjectResponse needs { Access } fails { Issue } {
+    if !project.writable { fail .ReadOnly }
+    let .Some(text) = q.text else { fail .Invalid }
+    if q.version.len() != 64 { fail .Invalid }
+    if text.len() > PREVIEW_BYTES { fail .Large }
+    if unsafe_text(text, true) || sensitive(text) { fail .Denied }
+    let previous = selected_file(root, q.path, project.device)?
+    let _ = inspect_bytes(previous.bytes.view_of())?
+    let parent = save_parent(root, q.path, project.device)?
+    defer std.os.DirFd.close_quiet(move parent)
+    let leaf = q.path[last_part(q.path)..q.path.len()]
+    if metadata(parent, leaf)? != previous.info { fail .Conflict }
+    let opts = std.os.O_RDWR | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let original = parent.open_at_bytes(leaf, opts, 0) catch { _ => fail .ReadOnly }
+    defer std.os.close_quiet(move original)
+    locked(original)?
+    let gid = ordinary(original, previous.info, project.device)?
+    let version = version_for(q.project, project, q.path, descriptor(parent)?, previous.info, gid, previous.bytes.view_of())
+    if q.version != version { fail .Conflict }
+    revalidate(parent, project, q)?
+    if std.bytes.eq(previous.bytes.view_of(), text) {
+        return wire.ProjectResponse { ok: true, writable: true, version: move version }
+    }
+    // The stage is a private directory, even when the original mode is 0644.
+    // Only an explicit save reaches this first mutating operation.
+    let nonce = std.sys.Random.bytes(16) catch { _ => fail .Save }
+    let label = ".build-point-save-${std.enc.hex_str(nonce)}"
+    parent.mkdir_at_bytes(label, 0o700) catch { _ => fail .Save }
+    let stage = directory(parent, label, project.device) catch { _ => fail .Recovery }
+    defer std.os.DirFd.close_quiet(move stage)
+    let result = stage_edit(parent, stage, label, original, project, q, previous, gid, text) catch {
+        Issue.Recovery => fail .Recovery,
+        issue => {
+            remove_stage(parent, stage, label) catch { _ => fail .Recovery }
+            fail issue
+        },
+    }
+    remove_stage(parent, stage, label) catch {
+        _ => result.note = "Saved. A private staging folder could not be removed.",
+    }
+    move result
+}

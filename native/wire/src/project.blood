@@ -6,13 +6,15 @@ namespace wire
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 pub struct ProjectRequest {
-    pub op: str = ""             // status, tree, read or diff
+    pub op: str = ""             // status, tree, read, diff, open or save
     pub project: u64 = 0
-    pub path: str = ""           // exact project-relative path for read or diff
+    pub path: str = ""           // exact project-relative path for read, diff, open or save
     pub query: str = ""          // literal path search for status or tree
     pub start: u64 = 0
     pub limit: u64 = 0
     pub mode: str = "combined"  // combined, staged or unstaged for diff
+    pub version: str = ""       // required by save, from a complete open
+    pub text: Option<str> = .None // save requires .Some, even for an empty file
 }
 
 @derive(std.Json)
@@ -52,4 +54,7 @@ pub struct ProjectResponse {
     pub removed: u64 = 0
     pub files: Vec<ProjectFile> = []
     pub lines: Vec<ProjectLine> = []
+    pub text: str = ""          // exact full UTF-8 contents for open
+    pub version: str = ""       // bound to one file snapshot
+    pub writable: bool = false  // open/save only, never inferred from a project title
 }

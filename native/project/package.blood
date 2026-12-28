@@ -1,7 +1,7 @@
 Package {
     name: "viewer"
     entry: "viewer.main"
-    ffi: Ffi { symbols: [] }
+    ffi: Ffi { symbols: ["renameat2", "renameatx_np", "flistxattr", "fstatfs", "fgetattrlist"] }
     deps: [
         Dep { name: "wire", source: .Path { path: "../wire" } }
         Dep { name: "point", source: .Path { path: "../engine" }, allow_ffi: true }

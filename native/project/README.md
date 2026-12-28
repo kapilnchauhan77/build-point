@@ -15,6 +15,8 @@ added to the core, guest, agent or remote dispatch tables.
 | tree | project | Sorted visible project-relative file paths |
 | read | project, path | Selected text with 1-based source lines |
 | diff | project, path | Unified hunks and numbered lines for one change |
+| open | project, path | Complete bounded text and an optional version for editing |
+| save | project, path, version, text | Conditional replacement of an existing file and a fresh version |
 
 The project ID is resolved against the existing private owner registry in
 read-only mode. An arbitrary root, executable or token is never accepted.
@@ -36,6 +38,41 @@ that side has no line. The UI supplies the leading plus or minus from kind.
 If git is false, show the note and keep file browsing available. A partial
 result or skipped count means some data was unavailable within the limits.
 Excluded private paths never contribute to the displayed totals.
+
+## Owner editing
+
+Only offer Save after a successful open with writable true and a nonempty
+version. Opening returns the full UTF-8 text without converting LF, CRLF,
+mixed line endings or a missing final newline. Edit that buffer and preserve
+its line endings. Never reconstruct it from a clipped or paginated preview.
+Open and save reject page offsets, limits, queries and comparison modes.
+The save request needs explicit text, including an intentional empty string.
+Allow up to 3,211,264 bytes for JSON input with escapes. Keep the user's
+unsaved text on any error. Reopen after a conflict and compare before retrying.
+
+A save requires an existing regular file in an owner-registered writable
+project. The version covers the project, path, parent and file identities,
+mode, group, timestamps and exact contents. Each save repeats authorization
+and path checks. It refuses non-owner files, unexpected links, unsupported
+metadata, ACLs, extended attributes, special permission bits and unsafe
+parent permissions. Inspection is available even when editing is disabled.
+The binary does not stage changes in Git or run any tooling.
+
+An explicit save locks the original and the replacement, writes the complete
+new bytes in a private same-filesystem directory, preserves permissions and
+syncs before atomic exchange. Both actual entries are checked after exchange
+before deleting the displaced file. A mismatch restores the displaced entry
+only while the checked names are intact. A further concurrent change prevents
+rollback. If a recovery warning appears, preserve the private
+.build-point-save-*/content entry next to the file and inspect both versions
+before any retry. A crash can also leave a private staging directory. The
+application never sweeps unrelated staging directories.
+
+Locks are advisory. A separate process ignoring locks can still race the
+filesystem between checks. The exchange operation itself has no conditional
+inode argument. The implementation detects stale versions and revalidates
+both sides, and cannot serialize arbitrary hostile writes from the same
+operating-system user. The editor is for a local owner, never a guest or agent.
 
 ## Boundaries and limits
 
@@ -60,7 +97,11 @@ Excluded private paths never contribute to the displayed totals.
   entries and 16,384 visible files, to depth 32. Bounds on elapsed time,
   packed data (32 MiB), individual objects (1 MiB), worktree hashing
   (32 MiB) and counted changes (512) keep a request finite. Snapshots are
-  read-only point-in-time observations. Refresh to reflect later changes.
+  point-in-time observations. Refresh to reflect later changes.
+- Saving requires atomic exchange on a supported local filesystem. Current
+  gates allow Linux ext-family, XFS, Btrfs and tmpfs and Apple silicon APFS.
+  Save also requires support for locks, metadata verification and directory
+  synchronization. Unsupported cases remain read-only or refuse the save.
 
 Run `blood test -k viewer.` here. For end-to-end coverage, pass the two local binaries to
 `python3 -IB test/integration.py /path/to/build-point-core /path/to/build-point-project`.

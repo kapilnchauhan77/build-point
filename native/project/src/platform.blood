@@ -1,0 +1,119 @@
+namespace viewer
+
+// Exchange both existing directory entries. A plain replace would discard
+// the old name before we can verify the inode that actually moved.
+priv extern service Platform {
+    @target(os: "linux")
+    priv fn exchange_linux(old_dir: i32, old_name: std.ffi.CStr, new_dir: i32, new_name: std.ffi.CStr, flags: u32)
+        -> i32 = "renameat2"
+    @target(os: "linux")
+    priv fn list_linux(fd: i32, ptr: u64, size: u64) -> i64 = "flistxattr"
+    @target(os: "linux")
+    priv fn volume_linux(fd: i32, mut info: LinuxVolume) -> i32 = "fstatfs"
+    @target(os: "macos")
+    priv fn exchange_mac(old_dir: i32, old_name: std.ffi.CStr, new_dir: i32, new_name: std.ffi.CStr, flags: u32)
+        -> i32 = "renameatx_np"
+    @target(os: "macos")
+    priv fn list_mac(fd: i32, ptr: u64, size: u64, options: i32) -> i64 = "flistxattr"
+    @target(os: "macos")
+    priv fn volume_mac(fd: i32, mut info: MacVolume) -> i32 = "fstatfs"
+    @target(os: "macos")
+    priv fn attributes_mac(fd: i32, mut query: MacQuery, mut reply: MacReply, size: u64, options: u32)
+        -> i32 = "fgetattrlist"
+}
+
+@repr(C) @derive(Copy)
+priv struct LinuxVolume {
+    kind: u64 = 0
+    fields: [u64; 9] = [0; 9]
+    flags: u64 = 0
+    spare: [u64; 9] = [0; 9]
+}
+
+// Public Darwin arm64 statfs and attrlist layouts. Request only the
+// returned-attribute bitmap and the presence of extended security metadata.
+@repr(C) @derive(Copy)
+priv struct MacVolume {
+    fields: [u64; 8] = [0; 8]
+    flags: u32 = 0
+    subtype: u32 = 0
+    name: [u8; 16] = [0; 16]
+    rest: [u8; 2080] = [0; 2080]
+}
+
+@repr(C) @derive(Copy)
+priv struct MacQuery {
+    count: u16 = 5
+    reserved: u16 = 0
+    common: u32 = 0x80400000u32
+    rest: [u32; 4] = [0; 4]
+}
+
+@repr(C) @derive(Copy)
+priv struct MacReply {
+    length: u32 = 0
+    common: u32 = 0
+    rest: [u32; 4] = [0; 4]
+    offset: i32 = 0
+    security: u32 = 0
+    data: [u8; 512] = [0; 512]
+}
+
+priv const DRAFT: str = "content"
+
+priv fn exchange(stage: std.os.DirFd, parent: std.os.DirFd, name: str)
+    needs { Platform } fails { Issue } {
+    if !component(name) { fail .Save }
+    provide { std.mem.Arena } {
+        let from = std.ffi.CStr.from_str(DRAFT) catch { _ => fail .Save }
+        let to = std.ffi.CStr.from_str(name) catch { _ => fail .Save }
+        if std.os.target() == .Linux {
+            if Platform.exchange_linux(stage.raw_fd(), from, parent.raw_fd(), to, std.os.RENAME_EXCHANGE) != 0 {
+                fail .Save
+            }
+        } else if std.os.target() == .MacOs {
+            if Platform.exchange_mac(stage.raw_fd(), from, parent.raw_fd(), to, std.os.RENAME_SWAP) != 0 {
+                fail .Save
+            }
+        } else { fail .ReadOnly }
+    }
+}
+
+// Permit known local filesystems. Exclude read-only volumes and files
+// whose ACLs, extended attributes or other metadata would be lost.
+priv fn volume_ok(fd: i32) -> bool needs { Platform } {
+    if std.os.target() == .Linux {
+        let info = LinuxVolume {}
+        if Platform.volume_linux(fd, mut info) != 0 || (info.flags & 1) != 0 { return false }
+        // ext, XFS, Btrfs, tmpfs.
+        return info.kind == 0xef53 || info.kind == 0x58465342 || info.kind == 0x9123683e || info.kind == 0x01021994
+    } else if std.os.target() == .MacOs {
+        if std.os.host_cpu() != .Aarch64 || std.mem.size_of<MacVolume>() != 2168 { return false }
+        let info = MacVolume {}
+        if Platform.volume_mac(fd, mut info) != 0 || (info.flags & 0x1001) != 0x1000 { return false }
+        return info.name[0] == 'a' && info.name[1] == 'p' && info.name[2] == 'f' &&
+            info.name[3] == 's' && info.name[4] == 0
+    }
+    false
+}
+
+priv fn metadata_ok(fd: i32) -> bool needs { std.os.Libc, Platform } {
+    if std.os.target() == .Linux {
+        if Platform.list_linux(fd, 0, 0) != 0 { return false }
+        // FS_IOC_GETFLAGS on Linux x86_64 and arm64. Keep only the ordinary
+        // extents layout bit. In particular, do not drop nodump, encryption,
+        // immutable, append-only, no-COW or other inode-specific settings.
+        let flags = std.os.SockValue { bytes: [0u8; 128] }
+        let _ = std.os.Libc.ioctl(fd, 0x80086601u64, mut flags) catch { _ => return false }
+        let value = std.bytes.load_u32_le(flags.bytes, 0)
+        return value == 0 || value == 0x00080000u32
+    }
+    if std.os.target() == .MacOs {
+        if Platform.list_mac(fd, 0, 0, 0) != 0 { return false }
+        let request = MacQuery {}
+        let reply = MacReply {}
+        if Platform.attributes_mac(fd, mut request, mut reply, std.mem.size_of<MacReply>(), 0) != 0 { return false }
+        return reply.common == 0x80000000u32 && reply.security == 0 && reply.length == 32
+    }
+    false
+}
