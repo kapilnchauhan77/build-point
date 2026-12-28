@@ -1,15 +1,31 @@
 namespace browser
 
-// Navigation accepts local development URLs. Outbound references are stricter.
-// Keep just the origin for IP literals, intranet names and non-public paths.
-priv fn public_path(url: std.url.Url) -> str {
+// Local development pages are valid destinations, but their origin and port
+// are never part of a reference. No DNS lookup is needed to apply this rule.
+priv fn private_origin(url: std.url.Url) -> bool {
     let host = url.host
-    if !host.contains(".") || host.starts_with("[") || std.text.is_ascii_digit(host.byte(host.len() - 1)) ||
-        url.path.len() > 512 || url.path.contains("//") { return "/" }
-    for suffix in [".localhost", ".lan", ".local", ".home", ".internal", ".home.arpa", ".corp", ".localdomain"] {
-        if host.ends_with(suffix) { return "/" }
+    if !host.contains(".") || host.starts_with("[") || std.text.is_ascii_digit(host.byte(host.len() - 1)) {
+        return true
     }
+    for suffix in [".localhost", ".lan", ".local", ".home", ".internal", ".home.arpa", ".corp", ".localdomain"] {
+        if host.ends_with(suffix) { return true }
+    }
+    false
+}
+
+priv fn reflects_origin(url: std.url.Url, lower: str) -> bool {
+    if lower.contains(url.host) { return true }
+    if url.host.starts_with("[") && lower.contains(url.host.replace("[", "").replace("]", "")) { return true }
+    if url.port is .Some(n) && lower.contains("$n") { return true }
+    false
+}
+
+// Apply exactly the same restrictions to public and explicitly included
+// local paths. A checkbox never overrides a sensitive-path decision.
+priv fn screened_path(url: std.url.Url) -> str {
+    if url.path.len() > 512 || url.path.contains("//") { return "/" }
     let path = std.text.lower(url.path)
+    if private_origin(url) && reflects_origin(url, path) { return "/" }
     if reflected(path, url.query ?? "") || reflected(path, url.fragment ?? "") { return "/" }
     for part in url.path.split("/") {
         if part.len() > 40 || part.starts_with(".") { return "/" }
@@ -67,6 +83,7 @@ priv fn reflected(lower: str, component: str) -> bool {
 priv fn clean_title(url: std.url.Url, title: str) -> str {
     if title.is_empty() || title.len() > TITLE_LIMIT { return "" }
     let lower = std.text.lower(title)
+    if private_origin(url) && reflects_origin(url, lower) { return "" }
     if sensitive(lower) || reflected(lower, url.query ?? "") || reflected(lower, url.fragment ?? "") { return "" }
     for symbol in ["/", "\\", "?", "#", "@", "=", "%", "://"] {
         if title.contains(symbol) { return "" }

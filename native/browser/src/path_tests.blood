@@ -1,0 +1,70 @@
+namespace browser
+
+test "Only the exact private page can contribute a reviewed path" {
+    let shown = "http://127.0.0.1:18883/access.html?check=blueberry#synthetic"
+    let offered = path_offer(shown)
+    assert offered == .Some("/access.html")
+    let plain = capture(shown, "Permissions", "Demo quote", true) ?? ""
+    let initial = std.json.decode<Capture>(plain)?
+    assert initial.url == "Local page (address hidden)" && initial.selection == "Demo quote"
+    assert !plain.contains("access.html") && !plain.contains("127.0") && !plain.contains("18883")
+    let result = capture(shown, "Permissions", "Demo quote", true, shown) ?? ""
+    let reply = std.json.decode<Capture>(result)?
+    assert reply.url == "Local page · /access.html"
+    assert reply.title == "Permissions" && reply.selection == "Demo quote"
+    assert !result.contains("127.0") && !result.contains("18883")
+    assert !result.contains("blueberry") && !result.contains("synthetic")
+    assert outbound(shown, "Permissions", shown).contains(reply.url)
+    for edited in ["http://127.0.0.1:18883/access.html", "http://localhost:18883/access.html",
+                   "http://127.0.0.1:18883/access.html?check=blueberry#changed", "http://127.0.0.1:18883/other"] {
+        assert capture(edited, "", "", false, shown).is_none()
+        assert (try change("", 0, edited, "", "", shown)) is .Err(.Invalid)
+    }
+}
+
+test "A local path choice cannot expose private or reflected values" {
+    for path in ["/", "/files/sample.txt", "/.config/settings", "/session/secret", "/login/code",
+                 "/access-key", "/user%20name", "/abc//def", "/de305d54-75b4-431b-adb2-eb6b9e546014",
+                 "/report/weekly.html?code=week%6Cy", "/access.html#access", "/127.0.0.1/addr", "/port/18883"] {
+        let raw = "http://127.0.0.1:18883$path"
+        assert path_offer(raw) == .Some("")
+        assert capture(raw, "Preview", "", false, raw).is_none()
+        assert (try change("", 0, raw, "Preview", "", raw)) is .Err(.Invalid)
+    }
+    for bad in ["http://name:pass@localhost/test", "https://@private.lan/check", "file:///doc"] {
+        assert path_offer(bad).is_none()
+        assert capture(bad, "", "", false, bad).is_none()
+    }
+    let url = "https://example.org/docs/start?key=test#section"
+    assert path_offer(url).is_none()
+    assert capture(url, "", "", false, url).is_none()
+    let item = reference(url, "Guide", "", false) ?? Capture { url: "", title: "" }
+    assert item.url == "https://example.org/docs/start"
+}
+
+test "Local titles cannot repeat the current address, port or query value" {
+    for host in ["127.0.0.1", "[::1]", "localhost", "intranet", "internal.lan", "service.localhost",
+                 "staging.corp", "app.internal", "desk.home.arpa"] {
+        let raw = "http://$host:8080/doc/help.html?q=Blue%62erry#draft"
+        for title in ["Dashboard $host", "Site 8080", "Dashboard BLUEBERRY", "Draft review", "Address $raw"] {
+            let item = reference(raw, title, "Quote", true, raw) ?? Capture { url: "", title: "" }
+            assert item.url == "Local page · /doc/help.html" && item.title.is_empty()
+        }
+    }
+    let url = "http://[::1]/index.html"
+    let text = capture(url, "This address ::1", "", false) ?? ""
+    assert std.json.decode<Capture>(text)?.title.is_empty()
+}
+
+test "Only kept references preserve the reviewed path" {
+    let first = "http://localhost:5555/first.html?q=example"
+    let next = "http://localhost:5555/second.html"
+    let kept = change("", 0, first, "One", "Quote", first)?
+    let both = change(std.json.encode(kept), 0, next, "Two", "Second")?
+    let returned = packet(both)?
+    assert returned.contains("/first.html") && !returned.contains("second.html")
+    assert !returned.contains("localhost") && !returned.contains("5555") && !returned.contains("example")
+    assert preview(both).contains("Local page · /first.html") && !preview(both).contains("second.html")
+    let remove = change(std.json.encode(both), 1, "", "", "")?
+    assert !packet(remove)?.contains("first.html")
+}

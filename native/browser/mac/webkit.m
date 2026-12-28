@@ -6,8 +6,8 @@
 #import <math.h>
 
 typedef int32_t (*BPAllowed)(const char *);
-typedef int32_t (*BPSend)(const char *, const char *, const char *, int32_t);
-typedef int32_t (*BPResearch)(void *, const char *, int32_t, const char *, const char *, const char *);
+typedef int32_t (*BPSend)(const char *, const char *, const char *, int32_t, const char *);
+typedef int32_t (*BPResearch)(void *, const char *, int32_t, const char *, const char *, const char *, const char *);
 
 // A suggested search belongs to one explicitly requested main-frame load.
 // Later manual browsing can still use ordinary Find.
@@ -76,6 +76,11 @@ static NSString *fieldText(NSTextField *field) {
 @property(nonatomic) NSInteger preset;
 @property(nonatomic) BOOL landscape, opening;
 @property(nonatomic, strong) NSTextField *address, *notice, *selection;
+@property(nonatomic, strong) NSButton *includePath;
+@property(nonatomic, strong) NSTextField *pathPreview;
+@property(nonatomic, strong) NSView *pathRow;
+@property(nonatomic, strong) NSLayoutConstraint *pathHeight;
+@property(nonatomic, copy) NSString *pathAddress;
 @property(nonatomic, strong) NSTextField *findInput, *findStatus;
 @property(nonatomic, strong) NSButton *findButton, *findPrevious, *findDone;
 @property(nonatomic, strong) NSView *findRow;
@@ -274,6 +279,64 @@ static NSString *fieldText(NSTextField *field) {
     if (self.nextSource.enabled) [self reviewSource:self.sourceIndex + 1];
 }
 
+// The entire candidate is available in a selectable native field before
+// the owner decides whether to include it. It never enters the web view.
+- (NSView *)makePathRow {
+    self.includePath = [NSButton checkboxWithTitle:@"Include path" target:self action:@selector(choosePath:)];
+    self.includePath.toolTip = @"Include only this page path in the next reference. The host and port stay hidden.";
+    self.pathPreview = [self entry:@"No shareable path for this page"];
+    self.pathPreview.editable = NO;
+    self.pathPreview.selectable = YES;
+    [self.pathPreview setAccessibilityLabel:@"Proposed page path"];
+    NSTextField *privacy = [NSTextField labelWithString:@"Host hidden"];
+    privacy.textColor = NSColor.secondaryLabelColor;
+    NSStackView *bar = [NSStackView stackViewWithViews:@[self.includePath, self.pathPreview, privacy]];
+    self.pathRow = [NSView new];
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.pathRow addSubview:bar];
+    self.pathHeight = [self.pathRow.heightAnchor constraintEqualToConstant:0];
+    [NSLayoutConstraint activateConstraints:@[self.pathHeight,
+        [bar.leadingAnchor constraintEqualToAnchor:self.pathRow.leadingAnchor],
+        [bar.trailingAnchor constraintEqualToAnchor:self.pathRow.trailingAnchor],
+        [bar.centerYAnchor constraintEqualToAnchor:self.pathRow.centerYAnchor constant:3]]];
+    self.pathRow.hidden = YES;
+    return self.pathRow;
+}
+
+- (void)stagePath:(NSString *)url path:(NSString *)path {
+    if (!self.agent) return;
+    BOOL visible = url.length && self.opened && self.sendURL.enabled && !self.web.loading &&
+        [url isEqualToString:self.web.URL.absoluteString] && [url isEqualToString:fieldText(self.address)];
+    BOOL offered = visible && path.length;
+    if (!offered || ![self.pathAddress isEqualToString:url]) self.includePath.state = NSControlStateValueOff;
+    self.pathAddress = offered ? url : nil;
+    self.pathRow.hidden = !visible;
+    self.pathHeight.constant = visible ? 32 : 0;
+    self.sendURL.title = visible ? @"Add page to draft" : @"Add link to draft";
+    self.includePath.enabled = self.pathPreview.enabled = offered;
+    NSString *value = offered ? path : @"";
+    if (![self.pathPreview.stringValue isEqualToString:value]) {
+        self.pathPreview.currentEditor.string = value;
+        self.pathPreview.stringValue = value;
+        self.pathPreview.toolTip = value;
+    }
+}
+
+- (NSString *)reviewedPath {
+    if (self.includePath.state != NSControlStateValueOn || !self.includePath.enabled) return @"";
+    return self.pathAddress ?: @"";
+}
+
+- (void)choosePath:(NSButton *)sender {
+    if (!self.agent || sender != self.includePath || !sender.enabled || self.sent || self.web.loading ||
+        ![self.pathAddress isEqualToString:self.web.URL.absoluteString] ||
+        ![self.pathAddress isEqualToString:fieldText(self.address)]) {
+        [self stagePath:nil path:nil];
+        return;
+    }
+    [self showTitle];
+}
+
 - (NSView *)makeFindRow {
     self.findInput = [self entry:@"Find on this page"];
     self.findInput.delegate = self;
@@ -373,6 +436,10 @@ static NSString *fieldText(NSTextField *field) {
 - (void)controlTextDidChange:(NSNotification *)note {
     if (note.object == self.findInput) [self resetMatch];
     if (note.object == self.address) {
+        if (self.opened && self.agent) {
+            [self stagePath:nil path:nil];
+            self.notice.stringValue = @"Check the address and choose Open.";
+        }
         if (self.opened && self.web.loading) self.editedDuringLoad = YES;
         [self invalidateCheck];
     }
@@ -436,7 +503,7 @@ static NSString *fieldText(NSTextField *field) {
         return;
     }
     if (self.research((__bridge void *)self, utf8(self.saved), self.resultAction,
-                      utf8(self.approvedAddress), utf8(self.web.title), utf8(query))) {
+                      utf8(self.approvedAddress), utf8(self.web.title), utf8(query), utf8(self.reviewedPath))) {
         self.resultAction = 0;
         self.keepResult.hidden = YES;
     }
@@ -491,6 +558,7 @@ static NSString *fieldText(NSTextField *field) {
             [rows addObject:[NSStackView stackViewWithViews:@[self.previousSource, self.sourcePosition,
                 self.nextSource, self.notice, self.pasteSelection]]];
         } else [rows addObject:[NSStackView stackViewWithViews:@[self.notice, self.pasteSelection]]];
+        [rows addObject:[self makePathRow]];
         self.saved = @"";
         self.review = [NSTextView scrollableTextView];
         NSTextView *list = (NSTextView *)self.review.documentView;
@@ -504,10 +572,10 @@ static NSString *fieldText(NSTextField *field) {
         self.review.hidden = YES;
         [rows addObject:self.review];
         self.sendURL = [self button:@"Add link to draft" action:@selector(send:)];
-        self.sendURL.toolTip = @"Add only the page address and title, excluding any pasted text.";
+        self.sendURL.toolTip = @"Add only the displayed reference, excluding pasted text.";
         self.selection = [self entry:@"Copy text on the page, then paste or type here"];
         self.sendText = [self button:@"Add text to draft" action:@selector(send:)];
-        self.sendText.toolTip = @"Add this text with the page address and title.";
+        self.sendText.toolTip = @"Add this text with the displayed reference.";
         self.keep = [self button:@"Keep page" action:@selector(keepPage:)];
         self.keep.toolTip = @"Keep this reference and any pasted text, then browse another page.";
         self.remove = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
@@ -527,7 +595,7 @@ static NSString *fieldText(NSTextField *field) {
         [NSLayoutConstraint activateConstraints:@[
             [row.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:inset],
             [row.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-inset],
-            [row.topAnchor constraintEqualToAnchor:last constant:(row == self.findRow ? 0 : 8)]
+            [row.topAnchor constraintEqualToAnchor:last constant:(row == self.findRow || row == self.pathRow ? 0 : 8)]
         ]];
         last = row.bottomAnchor;
     }
@@ -542,7 +610,7 @@ static NSString *fieldText(NSTextField *field) {
     [self showPageMessage:self.agent ? @"Review the address above. Choose Open to load this source." : nil];
     [self.web addObserver:self forKeyPath:@"URL" options:0 context:NULL];
     [self.web addObserver:self forKeyPath:@"title" options:0 context:NULL];
-    if (self.suggestedTerm.length) [self.web addObserver:self forKeyPath:@"loading" options:0 context:NULL];
+    if (self.agent) [self.web addObserver:self forKeyPath:@"loading" options:0 context:NULL];
     [self update:NO];
     [self installMenu];
     [self.window center];
@@ -554,7 +622,7 @@ static NSString *fieldText(NSTextField *field) {
 }
 
 - (void)update:(BOOL)ready {
-    if (!ready) [self dismissFind:nil];
+    if (!ready) { [self dismissFind:nil]; [self stagePath:nil path:nil]; }
     if (@available(macOS 11.0, *)) self.findButton.enabled = ready;
     else self.findButton.enabled = NO;
     self.back.enabled = self.opened && self.web.canGoBack;
@@ -573,7 +641,9 @@ static NSString *fieldText(NSTextField *field) {
     if (!self.opened) { self.notice.stringValue = @"Check address"; return; }
     NSString *title = self.web.title ?: @"";
     if (self.agent) {
-        self.research((__bridge void *)self, utf8(self.saved), -3, utf8(self.web.URL.absoluteString), utf8(title), "");
+        NSString *url = self.web.URL.absoluteString;
+        if (!self.sendURL.enabled || self.web.loading || ![url isEqualToString:fieldText(self.address)]) return;
+        self.research((__bridge void *)self, utf8(self.saved), -3, utf8(url), utf8(title), "", utf8(self.reviewedPath));
         if (self.checkSkipped) {
             self.notice.stringValue = [@"Check skipped · Verify the page   " stringByAppendingString:self.notice.stringValue];
         }
@@ -598,15 +668,24 @@ static NSString *fieldText(NSTextField *field) {
 - (void)observeValueForKeyPath:(NSString *)key ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     if (!self.opened) return;
     if ([key isEqualToString:@"loading"]) {
-        if (self.web.loading && self.checkState == BPCheckReady) [self invalidateCheck];
-        else [self checkWhenReady];
+        if (self.web.loading) {
+            [self stagePath:nil path:nil];
+            if (self.checkState == BPCheckReady) [self invalidateCheck];
+        } else {
+            [self showTitle];
+            [self checkWhenReady];
+        }
     } else if ([key isEqualToString:@"URL"]) {
         NSString *url = self.web.URL.absoluteString;
         if (self.checkState == BPCheckReady && [self.approvedAddress isEqualToString:url]) return;
         if (![self.approvedAddress isEqualToString:url]) [self invalidateCheck];
+        [self stagePath:nil path:nil];
         [self dismissFind:nil];
         [self clearSelectionField];
-        if (self.allowed(utf8(url))) [self syncAddress:url];
+        if (self.allowed(utf8(url))) {
+            [self syncAddress:url];
+            if (self.agent) [self showTitle];
+        }
         else [self update:NO];
     } else if (!self.web.loading && self.opened) [self showTitle];
 }
@@ -617,7 +696,7 @@ static NSString *fieldText(NSTextField *field) {
 - (void)refresh:(id)sender {
     if (!self.opened || self.sent) return;
     [self invalidateCheck];
-    if (self.pageMessage.hidden) { [self.web reload]; return; }
+    if (self.pageMessage.hidden) { [self stagePath:nil path:nil]; [self.web reload]; return; }
     // A failed first load has no committed history item to reload.
     if (![self.retryAddress isEqualToString:fieldText(self.address)]) {
         self.notice.stringValue = @"Check the address and choose Open.";
@@ -674,7 +753,8 @@ static NSString *fieldText(NSTextField *field) {
         return;
     }
     BOOL text = sender == self.sendText;
-    if (!self.capture(utf8(url), utf8(self.web.title), text ? utf8(fieldText(self.selection)) : "", text)) {
+    if (!self.capture(utf8(url), utf8(self.web.title), text ? utf8(fieldText(self.selection)) : "", text,
+                      utf8(self.reviewedPath))) {
         self.notice.stringValue = @"Paste up to 4096 bytes of selected text, then try again.";
         return;
     }
@@ -711,18 +791,19 @@ static NSString *fieldText(NSTextField *field) {
         self.notice.stringValue = @"Open the edited address before keeping it.";
         return;
     }
-    if (self.research((__bridge void *)self, utf8(self.saved), 0, utf8(url), utf8(self.web.title), utf8(fieldText(self.selection))))
+    if (self.research((__bridge void *)self, utf8(self.saved), 0, utf8(url), utf8(self.web.title),
+                      utf8(fieldText(self.selection)), utf8(self.reviewedPath)))
         [self clearSelectionField];
 }
 
 - (void)removePage:(NSMenuItem *)item {
     if (!self.agent || self.sent || item.tag < 1 || item.tag > self.count) return;
-    self.research((__bridge void *)self, utf8(self.saved), (int32_t)item.tag, "", "", "");
+    self.research((__bridge void *)self, utf8(self.saved), (int32_t)item.tag, "", "", "", "");
 }
 
 - (void)clearPages:(id)sender {
     if (!self.agent || self.sent || !self.count) return;
-    if (self.research((__bridge void *)self, utf8(self.saved), -1, "", "", ""))
+    if (self.research((__bridge void *)self, utf8(self.saved), -1, "", "", "", ""))
         [self clearSelectionField];
 }
 
@@ -732,7 +813,7 @@ static NSString *fieldText(NSTextField *field) {
         self.notice.stringValue = @"Keep the current page to include the pasted text, or clear the text first.";
         return;
     }
-    if (!self.research((__bridge void *)self, utf8(self.saved), -2, "", "", "")) {
+    if (!self.research((__bridge void *)self, utf8(self.saved), -2, "", "", "", "")) {
         self.notice.stringValue = @"Could not return the references. Try again.";
         return;
     }
@@ -873,11 +954,16 @@ static NSString *fieldText(NSTextField *field) {
     [self invalidateCheck];
     [self.web removeObserver:self forKeyPath:@"URL"];
     [self.web removeObserver:self forKeyPath:@"title"];
-    if (self.suggestedTerm.length) [self.web removeObserver:self forKeyPath:@"loading"];
+    if (self.agent) [self.web removeObserver:self forKeyPath:@"loading"];
     [self.web stopLoading];
     [NSApp stop:nil];
 }
 @end
+
+void bp_browser_path(void *owner, const char *address, const char *path) {
+    BPBrowser *host = (__bridge BPBrowser *)owner;
+    [host stagePath:[NSString stringWithUTF8String:address] path:[NSString stringWithUTF8String:path]];
+}
 
 void bp_browser_report(void *owner, const char *message) {
     BPBrowser *host = (__bridge BPBrowser *)owner;

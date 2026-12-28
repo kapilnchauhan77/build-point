@@ -33,7 +33,7 @@ priv fn research_controls(win: u64, column: u64) needs { Gtk } {
     }
     let controls = row(column)
     let link = button(win, controls, c"send", c"Add link to draft")
-    Gtk.tooltip(link, c"Add only the page address and title, excluding any pasted text.")
+    Gtk.tooltip(link, c"Add only the displayed reference, excluding pasted text.")
     let label = Gtk.label(c"")
     Gtk.put(win, c"count_text", label)
     Gtk.visible(label, 0)
@@ -42,7 +42,7 @@ priv fn research_controls(win: u64, column: u64) needs { Gtk } {
     let keep = button(win, controls, c"keep", c"Keep page")
     Gtk.tooltip(keep, c"Keep this reference and any pasted text, then browse another page.")
     let text = button(win, controls, c"send_text", c"Add text to draft")
-    Gtk.tooltip(text, c"Add this text with the page address and title.")
+    Gtk.tooltip(text, c"Add this text with the displayed reference.")
     Gtk.visible(button(win, controls, c"clear", c"Clear all"), 0)
     let finish = button(win, controls, c"finish", c"Add to draft")
     Gtk.style(finish, c"suggested-action")
@@ -112,7 +112,7 @@ priv fn edit_research(win: u64, action: i32, finding: str = "") needs { Gtk } {
     }
     let old = Gtk.get(win, c"saved")
     let raw = read_text(old, STATE_LIMIT)
-    let saved = change(raw, action, uri, title, text) catch {
+    let saved = change(raw, action, uri, title, text, reviewed_path(win)) catch {
         issue => {
             provide { std.mem.Arena } {
                 let .Ok(message) = try std.ffi.CStr.from_str(issue_text(issue)) else { return }

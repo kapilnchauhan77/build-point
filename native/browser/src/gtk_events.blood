@@ -19,7 +19,7 @@ priv fn show_title(win: u64, view: u64) needs { Gtk } {
     if Gtk.get(win, c"opened") == 0 { status(win, c"Check address"); return }
     let title = read_text(Gtk.title(view), TITLE_LIMIT)
     let metadata = if Gtk.get(win, c"send") == 0 { "Private   $title" }
-        else { outbound(read_text(Gtk.uri(view), ADDRESS_LIMIT), title) }
+        else { outbound(read_text(Gtk.uri(view), ADDRESS_LIMIT), title, reviewed_path(win)) }
     if Gtk.get(win, c"check_skipped") != 0 { metadata = "Check skipped · Verify the page   $metadata" }
     provide { std.mem.Arena } {
         let .Ok(text) = try std.ffi.CStr.from_str(metadata) else { return }
@@ -40,6 +40,7 @@ priv fn ready(win: u64, allowed: bool) needs { Gtk } {
         if Gtk.get(win, c"source_count") > 1 { Gtk.enable(Gtk.get(win, c"selection"), enabled) }
     }
     Gtk.put(win, c"ready", if allowed { 1 } else { 0 })
+    stage_path(win, allowed)
 }
 
 priv fn show_address(win: u64, view: u64) needs { Gtk } {
@@ -93,8 +94,9 @@ priv fn share(win: u64, include_text: bool) needs { Gtk, std.os.Libc } {
     }
     let title = read_text(Gtk.title(view), TITLE_LIMIT)
     let text = if include_text { read_text(Gtk.value(field), SELECTION_LIMIT) } else { "" }
+    let reviewed = reviewed_path(win)
     ready(win, false)
-    if send_capture(uri, title, text, include_text) {
+    if send_capture(uri, title, text, include_text, reviewed) {
         Gtk.put(win, c"sent", 1)
         Gtk.quit(Gtk.get(win, c"events"))
     } else {
@@ -147,6 +149,7 @@ pub fn click(source: u64, win: u64) needs { Gtk, std.os.Libc } {
         else if source == Gtk.get(win, c"find_prev") { find_on_page(win, true) }
         else if source == Gtk.get(win, c"find_done") { dismiss_find(win, true) }
         else if source == Gtk.get(win, c"keep_check") { keep_check(win) }
+        else if source == Gtk.get(win, c"include_path") { choose_path(win) }
         else if source == Gtk.get(win, c"paste") { paste_selection(win) }
         else if source == Gtk.get(win, c"keep") { edit_research(win, 0) }
         else if source == Gtk.get(win, c"clear") { edit_research(win, -1) }
@@ -250,6 +253,9 @@ pub fn uri_changed(view: u64, _spec: u64, win: u64) needs { Gtk } {
         let field = Gtk.get(win, c"selection")
         if field != 0 { Gtk.set(field, c"") }
         show_address(win, view)
+        let live = Gtk.get(win, c"ready") != 0 && Gtk.loading(view) == 0
+        stage_path(win, live)
+        if live { show_title(win, view) }
     }
 }
 

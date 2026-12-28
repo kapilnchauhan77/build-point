@@ -34,6 +34,10 @@ priv fn arm_check(win: u64, url: std.ffi.CStr) needs { Gtk } {
 pub fn address_edited(_entry: u64, win: u64) needs { Gtk } {
     if std.os.target() is .Linux {
         if Gtk.get(win, c"opened") == 0 || Gtk.get(win, c"sync_address") != 0 { return }
+        if Gtk.get(win, c"send") != 0 {
+            stage_path(win, Gtk.get(win, c"ready") != 0)
+            status(win, c"Check the address and choose Open.")
+        }
         // Preserve edits during this load without pinning a stale address
         // over subsequent history or link navigation.
         if Gtk.loading(Gtk.get(win, c"view")) != 0 { Gtk.put(win, c"address_edited", 1) }

@@ -68,7 +68,7 @@ priv fn packet(saved: Research) -> str fails { ClipIssue } {
 
 // 0 keeps a page, positive values remove the corresponding one-based entry,
 // and -1 clears the list. Only a separate final action writes to stdout.
-priv fn change(raw: str, action: i32, url: str, title: str, text: str) -> Research fails { ClipIssue } {
+priv fn change(raw: str, action: i32, url: str, title: str, text: str, reviewed: str = "") -> Research fails { ClipIssue } {
     if action == -1 { return Research {} }
     let saved = restore(raw)?
     if action > 0 {
@@ -81,7 +81,7 @@ priv fn change(raw: str, action: i32, url: str, title: str, text: str) -> Resear
     }
     if action != 0 { fail .Invalid }
     if saved.items.len() == REFERENCE_COUNT { fail .Full }
-    let .Some(item) = reference(url, title, text, !text.is_empty()) else { fail .Invalid }
+    let .Some(item) = reference(url, title, text, !text.is_empty(), reviewed) else { fail .Invalid }
     for kept in saved.items {
         if kept.url == item.url && kept.title == item.title && kept.selection == item.selection { fail .Duplicate }
     }
@@ -96,8 +96,8 @@ priv fn submit(raw: str) -> bool needs { std.os.Libc } {
     (try std.os.print("$line\n")).is_ok()
 }
 
-priv fn outbound(url: str, title: str) -> str {
-    let .Some(item) = reference(url, title, "", false) else { return "This page cannot be shared." }
+priv fn outbound(url: str, title: str, reviewed: str = "") -> str {
+    let .Some(item) = reference(url, title, "", false, reviewed) else { return "This page cannot be shared." }
     if item.title.is_empty() { return "Reference · ${item.url}" }
     "Reference · ${item.url}   ${item.title}"
 }

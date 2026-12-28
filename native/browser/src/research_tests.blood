@@ -41,8 +41,9 @@ test "Private or credential-like paths and titles are omitted before saving" {
                 "https://example.org/some%20path", "https://example.org/.config/private",
                 "https://example.org/abcdefghijklmnopqrstu", "https://example.org/login/123"] {
         let item = reference(raw, "Reading /home/test/demo", "", false) ?? Capture { url: "", title: "" }
-        let .Some(url) = address(item.url) else { assert false; return }
-        assert url.path == "/" && item.title.is_empty()
+        let .Some(url) = address(raw) else { assert false; return }
+        assert item.url == (if private_origin(url) { "Local page (address hidden)" } else { "https://example.org/" })
+        assert item.title.is_empty()
     }
     let item = change("", 0, "https://example.org/docs/start?code=qwerty#secret", "qwerty", "")?
     let payload = packet(item)?

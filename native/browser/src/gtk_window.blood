@@ -108,6 +108,7 @@ priv fn widgets(win: u64, view: u64, start: std.ffi.CStr, agent: bool) needs { G
     if agent {
         let paste = button(win, footer, c"paste", c"Paste selection")
         Gtk.tooltip(paste, c"Copy text on the page, then paste it into the field below for review.")
+        path_controls(win, column)
         research_controls(win, column)
         ready(win, false)
     }
@@ -140,6 +141,7 @@ priv fn linux(start: std.ffi.CStr, agent: bool, list: std.ffi.CStr, count: u64, 
     let win = Gtk.window()
     defer Gtk.destroy(win)
     defer Gtk.free(Gtk.get(win, c"saved"))
+    defer Gtk.free(Gtk.get(win, c"path_address"))
     defer Gtk.free(Gtk.get(win, c"check_url"))
     defer Gtk.free(Gtk.get(win, c"retry_address"))
     if agent && Gtk.bounded_len(term.as_ptr(), 1) != 0 {

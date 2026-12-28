@@ -1,0 +1,82 @@
+namespace browser
+
+// This row is part of the native window, never the page. A read-only entry
+// lets the owner select or scroll through the whole proposed path.
+priv fn path_controls(win: u64, column: u64) needs { Gtk } {
+    let bar = row(column)
+    Gtk.top(bar, 0)
+    Gtk.bottom(bar, 0)
+    Gtk.put(win, c"path_row", bar)
+    Gtk.visible(bar, 0)
+    let include = Gtk.check(c"Include path")
+    Gtk.put(win, c"include_path", include)
+    Gtk.tooltip(include, c"Include only this page path in the next reference. The host and port stay hidden.")
+    Gtk.add(bar, include)
+    let path = field(win, bar, c"path_preview", c"No shareable path for this page")
+    Gtk.editable(path, 0)
+    let privacy = Gtk.label(c"Host hidden")
+    Gtk.style(privacy, c"dim-label")
+    Gtk.add(bar, privacy)
+    let _ = Gtk.connect(include, c"toggled", Gtk.clicked().raw(), win, 0)
+}
+
+priv fn reviewed_path(win: u64) -> str needs { Gtk } {
+    let include = Gtk.get(win, c"include_path")
+    if include == 0 || Gtk.checked(include) == 0 { return "" }
+    read_text(Gtk.get(win, c"path_address"), ADDRESS_LIMIT)
+}
+
+// Reset on every navigation, including same-document changes, and every
+// edit of the native address. Keep the original URL only inside this window.
+priv fn stage_path(win: u64, available: bool) needs { Gtk } {
+    let include = Gtk.get(win, c"include_path")
+    if include == 0 { return }
+    Gtk.put(win, c"path_sync", 1)
+    defer Gtk.put(win, c"path_sync", 0)
+    let old = Gtk.get(win, c"path_address")
+    Gtk.put(win, c"path_address", 0)
+    Gtk.free(old)
+    Gtk.choose(include, 0)
+    Gtk.enable(include, 0)
+    let field = Gtk.get(win, c"path_preview")
+    Gtk.set(field, c"")
+    Gtk.tooltip(field, c"")
+    Gtk.enable(field, 0)
+    let row = Gtk.get(win, c"path_row")
+    Gtk.visible(row, 0)
+    Gtk.request_size(Gtk.get(win, c"page_scroll"), -1, 96)
+    Gtk.button_text(Gtk.get(win, c"send"), c"Add link to draft")
+    let view = Gtk.get(win, c"view")
+    if !available || Gtk.get(win, c"committed") == 0 || Gtk.loading(view) != 0 { return }
+    let uri = read_text(Gtk.uri(view), ADDRESS_LIMIT)
+    if uri != read_text(Gtk.value(Gtk.get(win, c"address")), ADDRESS_LIMIT) { return }
+    let .Some(path) = path_offer(uri) else { return }
+    Gtk.button_text(Gtk.get(win, c"send"), c"Add page to draft")
+    // Reserve the same total height with Find and a kept list at 640 × 420.
+    Gtk.request_size(Gtk.get(win, c"page_scroll"), -1, 62)
+    Gtk.visible(row, 1)
+    if path.is_empty() { return }
+    provide { std.mem.Arena } {
+        let .Ok(address) = try std.ffi.CStr.from_str(uri) else { return }
+        let .Ok(text) = try std.ffi.CStr.from_str(path) else { return }
+        Gtk.put(win, c"path_address", Gtk.duplicate(address))
+        Gtk.set(field, text)
+        Gtk.tooltip(field, text)
+        Gtk.position(field, 0)
+        Gtk.enable(field, 1)
+        Gtk.enable(include, 1)
+    }
+}
+
+priv fn choose_path(win: u64) needs { Gtk } {
+    if Gtk.get(win, c"path_sync") != 0 { return }
+    let view = Gtk.get(win, c"view")
+    let uri = read_text(Gtk.uri(view), ADDRESS_LIMIT)
+    if Gtk.get(win, c"ready") == 0 || Gtk.loading(view) != 0 ||
+        uri != read_text(Gtk.get(win, c"path_address"), ADDRESS_LIMIT) ||
+        uri != read_text(Gtk.value(Gtk.get(win, c"address")), ADDRESS_LIMIT) {
+        stage_path(win, false)
+        return
+    }
+    show_title(win, view)
+}

@@ -5,9 +5,10 @@ priv extern service Mac {
     @c_symbol("bp_browser_allowed")
     fn allowed() -> std.ffi.CFn<fn(std.ffi.CStr) -> i32>
     @c_symbol("bp_browser_capture")
-    fn capture() -> std.ffi.CFn<fn(std.ffi.CStr, std.ffi.CStr, std.ffi.CStr, i32) -> i32>
+    fn capture() -> std.ffi.CFn<fn(std.ffi.CStr, std.ffi.CStr, std.ffi.CStr, i32, std.ffi.CStr) -> i32>
     @c_symbol("bp_browser_research")
-    fn research() -> std.ffi.CFn<fn(u64, std.ffi.CStr, i32, std.ffi.CStr, std.ffi.CStr, std.ffi.CStr) -> i32>
+    fn research() -> std.ffi.CFn<fn(u64, std.ffi.CStr, i32, std.ffi.CStr, std.ffi.CStr, std.ffi.CStr, std.ffi.CStr) -> i32>
+    fn path(host: u64, address: std.ffi.CStr, path: std.ffi.CStr) = "bp_browser_path"
     fn report(host: u64, text: std.ffi.CStr) = "bp_browser_report"
     fn review(host: u64, state: std.ffi.CStr, preview: std.ffi.CStr, count: i32) = "bp_browser_review"
     fn open(sources: std.ffi.CStr, agent: i32, allowed: u64, send: u64, research: u64,
@@ -24,12 +25,14 @@ pub fn mac_allowed(raw: std.ffi.CStr) -> i32 {
 }
 
 @c_fn("bp_browser_capture")
-pub fn mac_capture(raw: std.ffi.CStr, heading: std.ffi.CStr, text: std.ffi.CStr, include_text: i32) -> i32 needs { std.os.Libc } {
-    if raw.len() > ADDRESS_LIMIT || text.len() > SELECTION_LIMIT { return 0 }
+pub fn mac_capture(raw: std.ffi.CStr, heading: std.ffi.CStr, text: std.ffi.CStr,
+    include_text: i32, reviewed: std.ffi.CStr) -> i32 needs { std.os.Libc } {
+    if raw.len() > ADDRESS_LIMIT || reviewed.len() > ADDRESS_LIMIT || text.len() > SELECTION_LIMIT { return 0 }
     let .Ok(uri) = try raw.to_str() else { return 0 }
     let title = if heading.len() > TITLE_LIMIT { "" } else { heading.to_str() ?? "" }
     let .Ok(selection) = try text.to_str() else { return 0 }
-    if send_capture(uri, title, selection, include_text == 1) { 1 } else { 0 }
+    let .Ok(approved) = try reviewed.to_str() else { return 0 }
+    if send_capture(uri, title, selection, include_text == 1, approved) { 1 } else { 0 }
 }
 
 priv fn mac_report(host: u64, message: str) needs { Mac } {
@@ -44,15 +47,22 @@ priv fn mac_report(host: u64, message: str) needs { Mac } {
 // clipboard. Other actions edit the same opaque snapshot as the GTK window.
 @c_fn("bp_browser_research")
 pub fn mac_research(host: u64, state: std.ffi.CStr, action: i32, raw: std.ffi.CStr,
-    heading: std.ffi.CStr, text: std.ffi.CStr) -> i32 needs { Mac, std.os.Libc } {
+    heading: std.ffi.CStr, text: std.ffi.CStr, reviewed: std.ffi.CStr) -> i32 needs { Mac, std.os.Libc } {
     if std.os.target() is .MacOs {
-        if state.len() > STATE_LIMIT || raw.len() > ADDRESS_LIMIT { return 0 }
+        if state.len() > STATE_LIMIT || raw.len() > ADDRESS_LIMIT || reviewed.len() > ADDRESS_LIMIT { return 0 }
         let .Ok(old) = try state.to_str() else { return 0 }
         if action == -2 { return if submit(old) { 1 } else { 0 } }
         let .Ok(uri) = try raw.to_str() else { return 0 }
         let title = if heading.len() > TITLE_LIMIT { "" } else { heading.to_str() ?? "" }
+        let .Ok(approved) = try reviewed.to_str() else { return 0 }
         if action == -3 {
-            mac_report(host, outbound(uri, title))
+            if path_offer(uri) is .Some(path) {
+                provide { std.mem.Arena } {
+                    let .Ok(text) = try std.ffi.CStr.from_str(path) else { return 0 }
+                    Mac.path(host, raw, text)
+                }
+            } else { Mac.path(host, c"", c"") }
+            mac_report(host, outbound(uri, title, approved))
             return 1
         }
         if text.len() > SELECTION_LIMIT {
@@ -66,7 +76,7 @@ pub fn mac_research(host: u64, state: std.ffi.CStr, action: i32, raw: std.ffi.CS
             if note.is_empty() { return 0 }
             keep = 0
         }
-        let saved = change(old, keep, uri, title, note) catch {
+        let saved = change(old, keep, uri, title, note, approved) catch {
             issue => {
                 mac_report(host, issue_text(issue))
                 return 0
