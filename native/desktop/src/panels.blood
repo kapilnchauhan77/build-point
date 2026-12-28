@@ -1,0 +1,251 @@
+namespace studio
+
+priv fn help(mut v: ui.View<Msg>, key: str, value: str) {
+    label(mut v, key, value, 13.5, MUTED)
+}
+
+priv fn entry(s: State, mut v: ui.View<Msg>) {
+    let style = card(mut v)
+    v.col("entry", ui.Box { gap: 14.0, style, pad: ui.Insets.all(20.0) }) { mut v =>
+        match s.page {
+            .Project => {
+                v.row("source", row()) { mut v =>
+                    title(mut v, "local", "Local folder", 18.0)
+                    gap(mut v, "spacer")
+                    action(mut v, "choose", "Browse…", .Fixed(92.0), .Tool("folder"), .Quiet)
+                }
+                help(mut v, "explain", "Paste the absolute path of an existing folder. Your files stay in place.")
+                let path = field(mut v)
+                v.field("path", "/absolute/path/to/project", s.path, path, |move text| .Path(move text))
+                v.on_key(.Enter, ui.Mods {}, .CreateProject)
+                let spec = field(mut v)
+                v.field("name", "Project name (optional)", s.title, spec, |move text| .Title(move text))
+                v.on_key(.Enter, ui.Mods {}, .CreateProject)
+                rule(mut v, "sep")
+                v.row("write", row()) { mut v =>
+                    let status = if s.writable { "Allow Codex edits" } else { "Read only" }
+                    action(mut v, "toggle", status, .Fixed(158.0), .ToggleWrite, if s.writable { .Danger } else { .Active })
+                    help(mut v, "mode", "Toggle to set Codex permissions for this folder.")
+                }
+                help(mut v, "others", "Claude, Review and Navigator have read-only access.")
+                v.row("cta", row()) { mut v =>
+                    action(mut v, "save", "Open project", .Fixed(141.0), .CreateProject, .Primary, 38.0)
+                }
+            },
+            .Thread => {
+                title(mut v, "head", short(project_name(s, s.project), 44), 19.0)
+                help(mut v, "hint", "A thread keeps its messages, participants and agent sessions together.")
+                let spec = field(mut v)
+                v.field("topic", "Name this thread", s.title, spec, |move text| .Title(move text))
+                v.on_key(.Enter, ui.Mods {}, .CreateThread)
+                v.row("cta", row()) { mut v =>
+                    action(mut v, "create", "Create thread", .Fixed(145.0), .CreateThread, .Primary, 38.0)
+                }
+            },
+            .Join => {
+                title(mut v, "head", "Private invitation", 18.0)
+                help(mut v, "hint", "Paste the link you received from the thread owner.")
+                let spec = field(mut v)
+                v.field("invite-link", "buildpoint://host/…", s.link, spec, |move text| .Link(move text))
+                v.on_key(.Enter, ui.Mods {}, .Join)
+                let known = if s.trusted.is_empty() { "This computer" } else { std.text.join(s.trusted, ", ") }
+                help(mut v, "via", "Trusted SSH peers   ·   ${short(known, 47)}")
+                v.row("cta", row()) { mut v =>
+                    action(mut v, "connect", "Join thread", .Fixed(130.0), .Join, .Primary, 38.0)
+                }
+            },
+            .Browser => {
+                title(mut v, "head", "Private browser", 18.0)
+                help(mut v, "hint", "Open a clean browser window. Cookies are discarded when it closes.")
+                let spec = field(mut v)
+                v.field("url", "https://…", s.url, spec, |move text| .Address(move text))
+                v.on_key(.Enter, ui.Mods {}, .LaunchBrowser)
+                v.row("cta", row()) { mut v =>
+                    action(mut v, "open", "Open browser", .Fixed(139.0), .LaunchBrowser, .Primary, 38.0)
+                    if s.thread != 0 {
+                        action(mut v, "agent", "Use with thread", .Fixed(163.0), .CaptureBrowser, .Quiet, 38.0)
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn sharing(s: State, mut v: ui.View<Msg>) {
+    let style = card(mut v)
+    v.col("sharing", ui.Box { style, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v =>
+        title(mut v, "heading", short(thread_name(s, s.thread), 45), 18.0)
+        help(mut v, "note", "Anyone with this invite gets this thread’s history and future messages.")
+        let spec = field(mut v)
+        v.field("person", "Guest display name", s.name, spec, |move text| .Name(move text))
+        v.row("role", row()) { mut v =>
+            let access = if s.contributor { "Contributor" } else { "Viewer" }
+            action(mut v, "role", access, .Fixed(121.0), .ToggleRole, .Active)
+            let desc = if s.contributor { "Can read and post." } else { "Read only. Click to allow posting." }
+            help(mut v, "hint", desc)
+            gap(mut v, "spaces")
+            action(mut v, "duration", if s.long_lived { "7 days" } else { "24 hours" }, .Fixed(102.0), .ToggleDuration, .Quiet)
+        }
+        if s.contributor {
+            let agents = if s.offline { "Review + Navigator allowed" } else { "Allow Review + Navigator" }
+            v.row("agents", row()) { mut v =>
+                action(mut v, "toggle", agents, .Fixed(222.0), .ToggleOffline, if s.offline { .Active } else { .Quiet })
+                help(mut v, "note", "Local checks only.")
+            }
+        }
+        v.row("invite", row()) { mut v =>
+            action(mut v, "grant", "Create invite", .Fixed(130.0), .Invite, .Primary, 38.0)
+            if s.code != "" {
+                action(mut v, "copy", "Copy link", .Fixed(114.0), .CopyLink, .Active, 38.0)
+                action(mut v, "phone", "Copy mobile code", .Fixed(155.0), .CopyCode, .Quiet, 38.0)
+            }
+        }
+        if s.code != "" {
+            let granted = if s.issued.agents.is_empty() { "" } else { " · local agents" }
+            label(mut v, "issued", "Ready for ${short(s.issued.name, 23)} · ${s.issued.role}$granted", 13.0, PRIMARY)
+            help(mut v, "secret", "Copy before leaving. The secret cannot be recovered later.")
+        }
+    }
+    kicker(mut v, "active", "ACTIVE INVITES")
+    if s.snapshot.grants.is_empty() { help(mut v, "empty", "No one else has access.") }
+    for g in s.snapshot.grants {
+        v.row("grant-${g.id}", row(8.0)) { mut v =>
+            label(mut v, "name", short(g.name, 23), 14.0, TEXT, ui.FACE_MEDIUM)
+            let scope = if g.agents.is_empty() { g.role.clone() } else { "${g.role} · local agents" }
+            label(mut v, "role", scope, 13.0, MUTED)
+            gap(mut v, "space")
+            action(mut v, "revoke", "Revoke", .Fixed(88.0), .Revoke(g.id), .Danger, 30.0)
+        }
+    }
+}
+
+priv fn tasks(s: State, mut v: ui.View<Msg>, data: wire.Response) {
+    v.row("queue", row(8.0)) { mut v =>
+        title(mut v, "count", "${active_count(data.jobs)} active", 19.0)
+        gap(mut v, "gap")
+        if s.page != .Fleet || s.aux.peer == "" { action(mut v, "wake", "Run queued tasks", .Fixed(155.0), .Wake) }
+    }
+    if data.jobs.is_empty() { help(mut v, "empty", "No tasks yet. Select an agent when sending a message.") }
+    let remote = s.page == .Fleet && s.aux.peer != ""
+    for job in data.jobs {
+        let style = card(mut v)
+        v.col("job-${job.id}", ui.Box { gap: 7.0, style, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+            v.row("status", row(9.0)) { mut v =>
+                label(mut v, "provider", agent_label(job.agent), 14.0, agent_color(job.agent), ui.FACE_SEMIBOLD)
+                if job.account != "" { help(mut v, "account", short(job.account, 18)) }
+                label(mut v, "state", job.state, 13.0, status_color(job.state))
+                gap(mut v, "gap")
+                if !remote && (job.state == "failed" || job.state == "expired") {
+                    action(mut v, "retry", "Retry", .Fixed(67.0), .Retry(job.id), .Active, 28.0)
+                } else if !remote && (job.state == "running" || job.state == "queued") {
+                    action(mut v, "cancel", "Cancel", .Fixed(75.0), .Cancel(job.id), .Danger, 28.0)
+                }
+            }
+            if s.page == .Fleet {
+                let name = "${short(project_name(s, job.project), 20)}   /   ${short(thread_name(s, job.thread), 29)}"
+                if remote {
+                    help(mut v, "thread", remote_job(data, job))
+                } else { nav(mut v, "thread", name, false, .Open { id: job.thread, project: job.project }) }
+            }
+            if !job.error.is_empty() { label(mut v, "err", short(job.error, 65), 13.0, DANGER) }
+        }
+    }
+}
+
+priv fn active_alias(s: State, provider_id: str) -> str {
+    let name = if provider_id == "claude" { s.claude.clone() } else { s.codex.clone() }
+    if name.is_empty() { "Default" } else { name.clone() }
+}
+
+priv fn profiles(s: State, mut v: ui.View<Msg>) {
+    title(mut v, "title", "Accounts for this thread", 18.0)
+    help(mut v, "hint", "Each provider resumes its own session for the selected login.")
+    for provider_id in ["claude", "codex"] {
+        v.row("current-$provider_id", row(8.0)) { mut v =>
+            label(mut v, "provider", agent_label(provider_id), 14.0, agent_color(provider_id), ui.FACE_MEDIUM)
+            label(mut v, "active", active_alias(s, provider_id), 14.0, TEXT)
+            gap(mut v, "sp")
+            action(mut v, "reset", "Use default", .Fixed(116.0), .UseAlias("$provider_id/"), .Plain, 32.0)
+        }
+    }
+    rule(mut v, "line")
+    kicker(mut v, "available", "LOCAL PROFILES")
+    for value in s.accounts {
+        let .Ok(parts) = try value.split_once("/") else { continue }
+        v.row(value, row()) { mut v =>
+            label(mut v, "provider", agent_label(parts.before), 13.0, agent_color(parts.before))
+            label(mut v, "name", parts.after, 14.0, TEXT)
+            gap(mut v, "gap")
+            action(mut v, "choose", "Select", .Fixed(74.0), .UseAlias(value.clone()), .Plain, 31.0)
+        }
+    }
+    if s.accounts.is_empty() {
+        help(mut v, "default", "Only default logins are available. You can link more below.")
+    }
+    help(mut v, "privacy", "Each provider uses its own login and separate sessions for each account.")
+    account_setup(s, mut v)
+}
+
+priv fn detail(s: State, mut v: ui.View<Msg>) {
+    let cols = std.num.max(34u64, ((v.width() - 350.0) / 8.7).to_u64())
+    for line in s.snapshot.lines {
+        if line.id != s.detail { continue }
+        v.row("by", row()) { mut v =>
+            title(mut v, "author", short(line.author, 38), 17.0)
+            gap(mut v, "gap")
+            action(mut v, "copy", "Copy", .Fixed(73.0), .CopyText(line.id))
+        }
+        let lines = wrap(line.body, cols, 1800)
+        v.col("all", ui.Box { gap: 5.0 }) { mut v =>
+            for i in 0..lines.len() { label(mut v, "row$i", lines[i], 14.0, TEXT) }
+        }
+        if lines.len() == 1800 { help(mut v, "limit", "Preview limit reached. Copy for the full message.") }
+        else if !guest(s) && line.kind == "guest" {
+            rule(mut v, "divide")
+            title(mut v, "approve", "Run this guest request", 17.0)
+            help(mut v, "why", "Review the whole message first. Selected agents use your host and accounts.")
+            help(mut v, "audience", "Their replies are visible to everyone in this thread.")
+            v.row("agents", row(6.0)) { mut v =>
+                chip(s, mut v, "claude", 78.0)
+                chip(s, mut v, "codex", 71.0)
+                chip(s, mut v, "review", 74.0)
+                chip(s, mut v, "navigator", 92.0)
+            }
+            if !s.targets.is_empty() {
+                let .Some(writes) = approval_mode(s) else {
+                    help(mut v, "unknown", "Refresh the project to verify permissions before approval.")
+                    return
+                }
+                for id in ["claude", "codex"] {
+                    if s.targets.contains(id) {
+                        help(mut v, "profile-$id", "${agent_label(id)}    ${active_alias(s, id)}")
+                    }
+                }
+                help(mut v, "where", "Project    ${short(project_name(s, s.project), 40)}")
+                let label_text = if writes { "Approve with Codex write access" } else { "Approve read-only work" }
+                action(mut v, "confirm", label_text, .Fixed(286.0), .Approve { id: line.id, write: writes },
+                       if writes { .Danger } else { .Primary })
+            }
+        }
+        return
+    }
+    help(mut v, "lost", "Message is outside this window of history.")
+}
+
+priv fn panel(s: State, mut v: ui.View<Msg>) {
+    match s.page {
+        .Project | .Thread | .Join | .Browser => entry(s, mut v),
+        .Share => sharing(s, mut v),
+        .Fleet => fleet_view(s, mut v),
+        .Tasks => tasks(s, mut v, s.snapshot),
+        .Accounts => profiles(s, mut v),
+        .Detail => detail(s, mut v),
+        .Tools => toolbox(s, mut v),
+        .Extensions => extension_view(s, mut v),
+        .Mobile => mobile_view(s, mut v),
+        .Events => event_view(s, mut v),
+        .Computer => device_view(s, mut v),
+        .Chat => {},
+    }
+}

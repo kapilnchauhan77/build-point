@@ -1,0 +1,92 @@
+namespace mobile
+
+test "Mobile rejects rewritten destinations, forged origins and ambiguous framing" {
+    let base = "POST /mobile/post HTTP/1.1\r\nHost: $HOST\r\nContent-Length: 1\r\nContent-Type: application/x-www-form-urlencoded"
+    let valid = "$base\r\nOrigin: $ORIGIN"
+    let cookie = std.text.repeat("a", 64)
+    assert parse_head("$valid\r\nCookie: pref=ok; bp_mobile=$cookie")?.cookie == cookie
+    for malformed in [
+        base.clone(), "$base\r\nOrigin: null", "$base\r\nOrigin: http://127.0.0.1:6780",
+        "$valid\r\nOrigin: $ORIGIN", "$valid\r\nHOST: $HOST",
+        "$valid\r\nCookie: bp_mobile=$cookie; bp_mobile=$cookie",
+        "$valid\r\nTransfer-Encoding: chunked", "$valid\r\ncontent-length: 1",
+        "$valid\r\nSec-Fetch-Site: same-site", "$valid\r\nX-Forwarded-Host: $HOST",
+        "$valid\r\n Host: $HOST", "$valid\r\nX-Test: one\ntwo",
+        valid.replace(HOST, "other.invalid:6779"), valid.replace("Length: 1", "Length: 01"),
+        valid.replace("Length: 1", "Length: 50001"), valid.replace("application/x-www-form-urlencoded", "application/json"),
+        "GET /mobile/?token=x HTTP/1.1\r\nHost: $HOST",
+        "GET /mobile/ HTTP/1.1\r\nHost: $HOST\r\nContent-Length: 4",
+        "GET /health HTTP/1.0\r\nHost: $HOST", "GET /health HTTP/1.1\r\nHost: localhost:6779",
+        "POST /mobile/claim HTTP/1.1\r\nHost: $HOST",
+    ] {
+        assert (try parse_head(malformed)).is_err()
+    }
+}
+
+test "Mobile fragmented form decode, exact length and allowlisted dispatch" {
+    let id = std.text.repeat("b", 64)
+    let fields = "csrf=$id&client=$id&body=Hi+%26+%E2%98%85%0D%0Anext"
+    let form = "$fields&review=1&navigator=1"
+    let start = "POST /mobile/post HTTP/1.1\r\nHost: $HOST\r\nOrigin: $ORIGIN\r\nContent-Length: ${form.len()}\r\nContent-Type: application/x-www-form-urlencoded"
+    let client = Connection { raw: -1, token: std.sys.Token { raw: 1 }, until: 1 }
+    for piece in [start, "\r", "\n", "\r", "\n", fields.clone()] {
+        client.input.push_str(piece)
+        assert received(mut client)?.is_none()
+    }
+    client.input.push_str("&review=1&navigator=1")
+    let .Some(parsed) = received(mut client)? else { assert false; return }
+    assert parsed.agents.len() == 2 && parsed.body == "Hi & ★\nnext"
+    client.input.push_str("GET /health HTTP/1.1\r\n\r\n")
+    assert (try received(mut client)).is_err()
+    for injected in ["token=secret", "codex=1", "account=work", "client=abc", "agent=review",
+                     "thread=2", "body=x", "review=2", "review=1&review=1", "csrf=abc", "op=claim"] {
+        let encoded = "$fields&$injected"
+        let head = Head { route: .Post, size: encoded.len() }
+        assert (try parse_form(head, encoded)).is_err()
+    }
+    for bad in ["%00","%FF","%8","%xx"] {
+        let encoded = "csrf=$id&client=$id&body=$bad"
+        let head = Head { route: .Post, size: encoded.len() }
+        assert (try parse_form(head, encoded)).is_err()
+    }
+}
+
+test "Mobile server handles a real ephemeral loopback connection without a profile" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-mobile-socket")?
+        defer tmp.close_quiet()
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let visitor = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer std.sys.Net.close_quiet(move visitor)
+        std.sys.Net.send(visitor, "GET /health HTTP/1.1\r\nHost: $HOST\r\n\r\n")?
+        let socket = std.sys.Net.accept_nonblocking(listener)?
+        let poll = std.sys.Poll.open() catch { e => { std.sys.Net.close_quiet(move socket); fail e } }
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        let token = std.sys.Token { raw: 1 }
+        let clients: Vec<Connection> = [Connection { raw: std.os.into_raw(move socket), token, until: 1 }]
+        defer close_client(mut clients, mut poll, 0)
+        std.sys.Poll.register(mut poll, clients[0].raw, token, std.sys.Interest.of(.Readable))?
+        let state = State { home: tmp.join("absent")? }
+        let events: Vec<std.sys.PollEvent> = []
+        assert std.sys.Poll.wait(mut poll, mut events, .Some(1_000_000_000))? == 1
+        assert !advance(mut clients[0], mut poll, mut state)?
+        let data = std.bytes.Bytes.new()
+        assert std.sys.Net.recv_upto(visitor, mut data, 4096)? > 0
+        let answer = data.to_str()?
+        assert answer.starts_with("HTTP/1.1 200 OK\r\n")
+        assert answer.ends_with("\r\n\r\nok\n")
+        assert !answer.contains("Cookie") && !std.sys.Fs.exists(state.home)?
+    }
+}
+test "Mobile exact HTTP request and form" {
+    let body = "csrf=${std.text.repeat("a",64)}&token=hello+world"
+    let s = "POST /mobile/join HTTP/1.1\r\nHost: $HOST\r\nOrigin: $ORIGIN\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${body.len()}"
+    let head = parse_head(s)?
+    assert head.route == .Join
+    let form = parse_form(head, body)?
+    assert form.token == "hello world"
+    let wire_data = packed(Page { cookie: form.csrf.clone() }).to_str()?
+    assert wire_data.contains("HttpOnly; SameSite=Strict")
+}

@@ -1,0 +1,215 @@
+namespace studio
+
+priv fn tool_link(mut v: ui.View<Msg>, key: str, caption: str, hint: str, page: Page) {
+    let style = card(mut v)
+    v.row(key, ui.Box { style, pad: ui.Insets.xy(14.0, 12.0), gap: 9.0, align: .Center }) { mut v =>
+        v.col("about", ui.Box { gap: 6.0 }) { mut v =>
+            title(mut v, "name", caption, 15.0)
+            help(mut v, "hint", hint)
+        }
+        action(mut v, "open", "Open", .Fixed(69.0), .Show(page), .Active)
+    }
+}
+
+priv fn toolbox(s: State, mut v: ui.View<Msg>) {
+    tool_link(mut v, "mobile", "Mobile control", "Read, post and run local agents from a phone.", .Mobile)
+    tool_link(mut v, "events", "Event bots", "Add project and task updates to a thread.", .Events)
+    tool_link(mut v, "extensions", "Skills & plugins", "Review local instructions and run trusted plugins.", .Extensions)
+    tool_link(mut v, "device", "Computer & voice", "Capture a region, type, speak or dictate locally.", .Computer)
+    kicker(mut v, "machine", "THIS WORKSPACE")
+    help(mut v, "local", "Host    ${short(s.me, 42)}")
+    help(mut v, "home", "Data    ${short(s.profile, 59)}")
+}
+
+priv fn account_setup(s: State, mut v: ui.View<Msg>) {
+    let style = card(mut v)
+    v.col("settings", ui.Box { style, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+        title(mut v, "title", "Link an existing login", 17.0)
+        help(mut v, "instructions", "Enter an alias, then choose the provider and its private config folder.")
+        let name = field(mut v)
+        v.field("alias", "Account alias", s.account, name, |move text| .Account(move text))
+        v.row("location", row()) { mut v =>
+            action(mut v, "provider", agent_label(provider(s)), .Fixed(84.0), .ToggleProvider, .Active)
+            let spec = field(mut v, .Fill, 36.0)
+            v.field("directory", "Existing provider folder", s.path, spec, |move text| .Path(move text))
+            action(mut v, "browse", "Browse…", .Fixed(88.0), .Tool("folder"), .Quiet)
+        }
+        v.row("link", row()) { mut v =>
+            action(mut v, "attach", "Link account", .Fixed(129.0), .Tool("attach"), .Primary)
+            let key = "${provider(s)}/${s.account.trim()}"
+            if s.accounts.contains(key) {
+                action(mut v, "unlink", "Retire ${short(s.account, 16)}", .Fixed(205.0), .Tool("unlink"), .Danger)
+            }
+        }
+        help(mut v, "warning", "Retiring an alias is permanent. Login files stay in their original folder.")
+    }
+}
+
+priv fn mobile_view(s: State, mut v: ui.View<Msg>) {
+    let style = card(mut v)
+    v.col("mobile", ui.Box { style, gap: 14.0, pad: ui.Insets.all(18.0) }) { mut v =>
+        title(mut v, "title", if s.server_live { "Mobile access is on" } else { "Mobile access is off" }, 19.0)
+        help(mut v, "about", "The local server listens only on this computer. Closing this app stops it.")
+        v.row("run", row()) { mut v =>
+            if s.server_live {
+                action(mut v, "stop", "Stop server", .Fixed(139.0), .Mobile, .Danger)
+            } else {
+                action(mut v, "start", "Start server", .Fixed(143.0), .Mobile, .Primary)
+            }
+        }
+    }
+    kicker(mut v, "instructions", "CONNECT A PHONE")
+    help(mut v, "one", "1. In your phone’s SSH app, forward local port 6779 to this computer’s")
+    label(mut v, "forward", "    127.0.0.1:6779", 14.0, BLUE, ui.FACE_MONO)
+    help(mut v, "two", "2. Open this address on the phone through the tunnel.")
+    label(mut v, "address", "    http://127.0.0.1:6779/mobile/", 14.0, BLUE, ui.FACE_MONO)
+    help(mut v, "three", "3. Share a thread and send its mobile code privately. Paste it on the phone.")
+    help(mut v, "revoke", "Revoke the invitation in Share to end access. Sessions last 15 minutes.")
+    if s.thread != 0 {
+        v.row("share", row()) { mut v =>
+            action(mut v, "go", "Share this thread", .Fixed(158.0), .Show(.Share), .Active)
+        }
+    }
+}
+
+priv fn trigger(s: State, mut v: ui.View<Msg>, key: str, caption: str) {
+    let on = s.aux.events.contains(key)
+    v.row(key, row(12.0)) { mut v =>
+        action(mut v, "toggle", if on { "On" } else { "Off" }, .Fixed(66.0), .Event(key.clone()), if on { .Active } else { .Quiet })
+        label(mut v, "label", caption, 14.0, if on { TEXT } else { MUTED })
+    }
+}
+
+priv fn event_view(s: State, mut v: ui.View<Msg>) {
+    if s.thread == 0 { help(mut v, "open", "Open a thread first. Events will be posted there."); return }
+    let style = card(mut v)
+    v.col("event", ui.Box { style, pad: ui.Insets.all(17.0), gap: 13.0 }) { mut v =>
+        title(mut v, "thread", short(thread_name(s, s.thread), 44), 19.0)
+        let state = if s.aux.configured { "Watching this thread" } else { "No event bot is enabled" }
+        help(mut v, "state", state)
+        trigger(s, mut v, "head", "Git HEAD changes in this project")
+        trigger(s, mut v, "failed", "A project task fails")
+        trigger(s, mut v, "completed", "A project task completes")
+        if s.aux.events.contains("head") {
+            v.row("auto", row()) { mut v =>
+                action(mut v, "local", if s.aux.bots { "On" } else { "Off" }, .Fixed(66.0),
+                    .ToggleBots, if s.aux.bots { .Active } else { .Quiet })
+                help(mut v, "about", "Ask Review and Navigator to check new commits.")
+            }
+        }
+        rule(mut v, "line")
+        help(mut v, "guests", "People in this thread can see event notes and any resulting replies.")
+        help(mut v, "persistent", "The watcher keeps running after the app closes until you disable it.")
+        v.row("save", row()) { mut v =>
+            action(mut v, "save", "Save & watch", .Fixed(143.0), .Tool("configure"), .Primary)
+            if s.aux.configured {
+                action(mut v, "check", "Check all rules", .Fixed(134.0), .Tool("run"), .Quiet)
+                action(mut v, "stop", "Disable", .Fixed(94.0), .Tool("remove"), .Danger)
+            }
+        }
+    }
+}
+
+priv fn preview(s: State, mut v: ui.View<Msg>) {
+    if s.aux.preview.is_empty() { return }
+    v.row("actions", row()) { mut v =>
+        if s.thread != 0 {
+            action(mut v, "add", "Add to draft", .Fixed(130.0), .AddContext, .Primary)
+        }
+        action(mut v, "copy", "Copy", .Fixed(85.0), .Tool("copy-output"))
+        help(mut v, "size", "${s.aux.preview.len()} bytes")
+    }
+    let cols = std.num.max(36u64, ((v.width() - 362.0) / 8.6).to_u64())
+    let lines = wrap(s.aux.preview, cols, 360)
+    let style = card(mut v)
+    v.col("preview", ui.Box { style, pad: ui.Insets.all(13.0), gap: 4.0 }) { mut v =>
+        for i in 0..lines.len() { label(mut v, "line$i", lines[i], 13.0, MUTED) }
+        if lines.len() == 360 { help(mut v, "more", "Preview limit reached. Use Copy for the full text.") }
+    }
+}
+
+priv fn extension_view(s: State, mut v: ui.View<Msg>) {
+    v.row("top", row()) { mut v =>
+        title(mut v, "heading", "Local extensions", 18.0)
+        gap(mut v, "align")
+        action(mut v, "refresh", "Refresh list", .Fixed(120.0), .Tool("inventory"))
+    }
+    if !s.aux.selection.is_empty() {
+        rule(mut v, "rule")
+        title(mut v, "selected", short(s.aux.selection, 52), 16.0)
+        if s.aux.plugin {
+            help(mut v, "risk", "This executable can access your files with your user permissions.")
+            let spec = field(mut v)
+            v.field("input", "Optional input for the plugin", s.aux.input, spec, |move text| .EditInput(move text))
+            v.row("run", row()) { mut v =>
+                action(mut v, "confirm", "Trust & run once", .Fixed(158.0), .Tool("plugin"), .Danger)
+            }
+        }
+        preview(s, mut v)
+    }
+    kicker(mut v, "p", "PLUGINS")
+    if s.aux.plugins.is_empty() { help(mut v, "none", "No approved executables in your private plugins folder.") }
+    for name in s.aux.plugins {
+        nav(mut v, "p-$name", short(name, 53), s.aux.selection == name && s.aux.plugin, .PickPlugin(name.clone()))
+    }
+    kicker(mut v, "s", "SKILLS")
+    if s.aux.skills.is_empty() { help(mut v, "empty", "No local skills found.") }
+    for name in s.aux.skills {
+        nav(mut v, "s-$name", short(name, 53), s.aux.selection == name && !s.aux.plugin, .PickSkill(name.clone()))
+    }
+}
+
+priv fn device_view(s: State, mut v: ui.View<Msg>) {
+    let cap = s.aux.devices.contains("capture")
+    let dictate = s.aux.devices.contains("dictate")
+    let speak = s.aux.devices.contains("say")
+    let type = s.aux.devices.contains("type")
+    let style = card(mut v)
+    v.col("device", ui.Box { style, gap: 12.0, pad: ui.Insets.all(17.0) }) { mut v =>
+        title(mut v, "title", "Local controls", 18.0)
+        help(mut v, "notice", "Each action requires a click here. Guests and bots have no access.")
+        if cap {
+            v.row("capture", row()) { mut v =>
+                action(mut v, "capture", "Capture region", .Fixed(149.0), .Tool("capture"), .Active)
+                if s.aux.capture != "" {
+                    action(mut v, "copy", "Copy file path", .Fixed(126.0), .Tool("copy-path"), .Quiet)
+                }
+            }
+        }
+        rule(mut v, "line")
+        let spec = field(mut v)
+        v.field("text", "Text to speak or insert", s.aux.input, spec, |move text| .EditInput(move text))
+        v.row("actions", row()) { mut v =>
+            if dictate { action(mut v, "voice", "Dictate · 8s", .Fixed(126.0), .Tool("dictate"), .Primary) }
+            if speak { action(mut v, "say", "Speak", .Fixed(96.0), .Tool("say"), .Active) }
+            if type { action(mut v, "type", "Insert in 3s", .Fixed(135.0), .Tool("type"), .Danger) }
+        }
+        if type { help(mut v, "type-note", "Switch to the target field within 3 seconds. Enter is never pressed.") }
+        if !dictate { help(mut v, "voice-note", "Use system dictation or add whisper-cli and a local speech model.") }
+        if !speak { help(mut v, "speech-note", "No local speech output is available.") }
+    }
+    preview(s, mut v)
+}
+
+priv fn remote_job(data: wire.Response, job: wire.Job) -> str {
+    let project = "Project"
+    let thread = "Thread"
+    for row in data.projects { if row.id == job.project { project = short(row.title, 21); break } }
+    for row in data.threads { if row.id == job.thread { thread = short(row.title, 32); break } }
+    "$project   /   $thread"
+}
+
+priv fn fleet_view(s: State, mut v: ui.View<Msg>) {
+    v.row("hosts", row()) { mut v =>
+        action(mut v, "local", "This computer", .Fixed(131.0), .Peer(""), if s.aux.peer.is_empty() { .Active } else { .Plain })
+        for name in s.trusted {
+            action(mut v, "peer-$name", short(name, 15), .Fixed(131.0), .Peer(name.clone()),
+                   if s.aux.peer == name { .Active } else { .Plain })
+        }
+    }
+    if !s.aux.peer.is_empty() {
+        help(mut v, "source", "Read-only SSH view. Manage these tasks on the host.")
+        if !s.fleet.ok { help(mut v, "loading", "No snapshot available yet."); return }
+    }
+    tasks(s, mut v, s.fleet)
+}

@@ -1,0 +1,85 @@
+namespace point
+
+priv fn explanation(issue: Issue) -> str {
+    match issue {
+        .Storage => "Cannot open or update the private workspace database.",
+        .Busy => "The workspace is busy. Try again.",
+        .Invalid => "Check the request and try again.",
+        .Missing => "This item is no longer available.",
+        .Denied => "This link is invalid, expired or revoked.",
+        .Restricted => "This link does not allow that action.",
+        .Conflict => "This project or provider session is already in use.",
+        .Path => "Choose an existing project directory outside the app profile.",
+        .Overlap => "Choose a separate folder. A writable project cannot overlap another project.",
+        .Name => "Enter a short title or name on one line.",
+        .Agent => "Check the agent, account and session settings.",
+        .Client => "Each new message needs its own client ID.",
+        .Expiry => "Choose a link duration of up to 30 days.",
+        .Lease => "This worker no longer holds the job. Check its status before retrying.",
+        .Retry => "Only failed or interrupted jobs can be retried.",
+        .Cancel => "Only queued or running jobs can be cancelled.",
+        .Approval => "Review the original guest message in the selected thread and choose an agent.",
+        .WriteConfirmation => "Confirm that Codex may write to this project before approving the message.",
+        .Body => "The message is empty or too long.",
+    }
+}
+
+priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str) -> wire.Response
+    needs { Access } fails { Issue } {
+    if guest {
+        let who = authenticate(db, q, now)?
+        // No owner dispatch, even when a caller supplies extra owner fields.
+        if !q.account.is_empty() || !q.codex_account.is_empty() || !q.claude_account.is_empty() ||
+            !q.session.is_empty() || !q.lease.is_empty() || q.write { fail .Restricted }
+        if q.op == "read" { return snapshot(db, who, q.after, now, q.before)? }
+        if q.op == "post" { return post(db, q, who, now)? }
+        fail .Restricted
+    }
+    let owner = Principal { thread: q.thread }
+    match q.op {
+        "list" => catalog(db)?,
+        "fleet" => {
+            let result = catalog(db, true)?
+            result.jobs = statuses(db, 0, now)?
+            result
+        },
+        "project" => project(db, q, root)?,
+        "thread" => thread(db, q, now)?,
+        "read" => snapshot(db, owner, q.after, now, q.before)?,
+        "post" => post(db, q, owner, now)?,
+        "approve" => approve(db, q, now)?,
+        "grant" => grant(db, q, now)?,
+        "revoke" => revoke(db, q, now)?,
+        "claim" => claim(db, now)?,
+        "complete" | "fail" | "heartbeat" => finish_job(db, q, now)?,
+        "retry" => retry_job(db, q, now)?,
+        "cancel" => cancel_job(db, q, now)?,
+        _ => fail .Invalid,
+    }
+}
+
+priv fn execute(q: wire.Request, home: str, guest: bool) -> wire.Response needs { Access } fails { Issue } {
+    if guest && !token_format(q.token) { fail .Denied }
+    if guest && q.op != "read" && q.op != "post" { fail .Restricted }
+    let path = profile(home, guest)?
+    let root = std.path.parent(path) catch { _ => fail .Storage }
+    let db = connect(path)?
+    defer disconnect(db)
+    migrate(db, guest)?
+    let start = if q.op == "list" || q.op == "read" || q.op == "fleet" { "BEGIN" } else { "BEGIN IMMEDIATE" }
+    apply(db, start, [])?
+    errdefer rollback(db)
+    let now = now_ms()
+    if now == 0 { fail .Storage }
+    let answer = route(db, q, guest, now, root)?
+    apply(db, "COMMIT", [])?
+    answer
+}
+
+// The trusted transport selects guest mode. No request field can elevate it.
+pub fn request(q: wire.Request, home: str, guest: bool) -> wire.Response needs { Access } {
+    execute(q, home, guest) catch { issue => wire.Response {
+        error: explanation(issue),
+        denied: guest && (issue == .Denied || issue == .Missing),
+    } }
+}

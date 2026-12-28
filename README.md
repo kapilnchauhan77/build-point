@@ -1,102 +1,66 @@
 # Build Point
 
-**The focal point for creative building.**
+**The focal point for creative building.** Work in a project thread with people and agents. Keep the repository, agent accounts and durable work queue on one host. Share the conversation with a teammate and let them join from a second computer or phone.
 
-[![Room decoder checks](https://github.com/kapilnchauhan77/build-point/actions/workflows/checks.yml/badge.svg)](https://github.com/kapilnchauhan77/build-point/actions/workflows/checks.yml)
-[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+This is the native preview for Linux x86-64 on Wayland and Apple silicon macOS. Build Point runs as compiled Blood programs. It uses Vulkan through wgpu-native on Linux and Metal on macOS. The optional browser uses system WebKit. Two Objective-C adapters connect to macOS. The desktop and service processes need no Electron, Node.js, JavaScript or TypeScript. External provider tools have their own dependencies.
 
-Build Point brings a [Blood](https://github.com/anomalyco/blood) room history decoder to the [shared sessions branch of Kapil Code](https://github.com/kapilnchauhan77/orca/tree/374d6ec20f99d31fa998c1b15df45f8460bf9ad4). A person joining a room should see the same authors, agent replies, interrupted turns and conversation order as everyone else.
+## Try it
 
-The port targets the [message decoder](https://github.com/kapilnchauhan77/orca/blob/374d6ec20f99d31fa998c1b15df45f8460bf9ad4/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts#L44). It runs as a native command or a self-contained WebAssembly module. The packaged desktop uses the module by default, with a TypeScript fallback. The development build keeps Blood opt-in.
-
-[Install on Linux and Mac](docs/install.md) · [Develop the desktop](docs/desktop.md) · [Two-machine checks](docs/verification.md) · [Measurements](docs/results/README.md) · [Contribute a case](CONTRIBUTING.md)
-
-## Share a project thread
-
-Open a chat in **Projects** and click the Share icon beside its title. Choose **Viewer** to share recent messages and new replies. A **Contributor** can send messages to the same agent in the original thread. Invite only people you trust with the host’s tools and files. Supported local terminal transcripts are view-only. Group chats in **Bots** still let a guest address several agents.
-
-Create one private link per guest. On the same computer or a paired desktop, copy the link and choose **Rooms → Join Shared Room from Clipboard**. To end access, open **Share** on the original thread and revoke the link. See the [installation guide](docs/install.md) for a short test and instructions for SSH, updates and rollback.
-
-## Try the decoder
-
-Use Node.js 22.13 or newer, Git, Bash, curl, tar, Clang and LLD with `wasm-ld`. The bootstrap script checks the SHA-256 of Blood 0.0.25 and installs it inside `.tools/`. It supports Linux x86-64, Linux ARM64 and Apple Silicon. Set `BLOOD_ARCHIVE` to use a downloaded archive. For Homebrew LLD, include `$(brew --prefix lld)/bin` in your PATH.
+Install the [platform prerequisites](native/INSTALL.md), then run these commands from a fresh checkout.
 
 ```sh
-git clone https://github.com/kapilnchauhan77/build-point.git
+git clone --branch native-blood https://github.com/kapilnchauhan77/build-point.git
 cd build-point
-npm run bootstrap
-npm test
-npm run demo
+bash native/tools/build.sh --tests
+dist/native/build-point-worker-smoke
+dist/native/build-point-extensions-smoke
+bash native/tools/install.sh
+~/.local/bin/build-point-native
 ```
 
-The core tests build both targets and replay the recorded fixtures. They need no app checkout or npm dependencies. The [demo](examples/guest-room.mjs) decodes a saved guest post with two agent turns. It uses a synthetic transcript and calls no model services.
+1. Open a local folder, create a thread and select **Review** and **Navigator**. Send a question to run two offline project scans. Deselect the agents to send a note.
+2. Use **Share** beside any thread or in its header. Choose a viewer or contributor. Grant access to offline agents only when needed. Create the invite and copy the link privately.
+3. In another window choose **Join shared thread** and paste the link. Try a note and check the same thread on the host. In **Share**, revoke the invitation to end access.
+4. In **Accounts**, register individual signed-in account folders for Claude Code and Codex CLI. Select agents and accounts before sending a request. These services may process your project data and charge your accounts.
+
+Use a disposable project to try this preview. Keep backups of important work. The preview uses its own profile under `~/.local/share/build-point-native`. It leaves earlier editions and their data in place. The [previous desktop edition](https://github.com/kapilnchauhan77/build-point/tree/main) remains on `main`.
+
+## Connect another computer
+
+Install on both machines. Set up trusted SSH aliases, verify their host keys and test the existing connections first. Open `~/.local/share/build-point-native/peers` in a text editor on each machine. Keep this file private. Put the local alias on line one, followed by one trusted SSH alias per line. For example, on the host use
 
 ```text
-#7  Mira (guest)  Can we ship the release?
-    Scout (success)  The migration checks pass.
-    Forge (interruption)  No reply recorded.
+studio
+laptop
 ```
 
-You can also pass the native CLI a separate SQLite sequence number and a JSON record.
+On the laptop use
 
-```sh
-echo '[7,{"id":"m1","groupId":"r","author":{"kind":"owner"},"text":"Ready?","createdAt":0,"turns":[]}]' | blood/room/target/room
+```text
+laptop
+studio
 ```
 
-The result includes `"sequence":7`. An unsupported record returns `null`. For input larger than 1,048,704 bytes including the envelope, the CLI refuses the stream and exits with status 1. In the app, oversized rows go directly to the original TypeScript decoder.
+Restart Build Point on both machines and create a fresh invitation. Without a peers file, invites are local. SSH uses the guest service in `~/.local/bin/build-point-core` on the host. A shared thread contains its message history and future replies. The project directory stays on the host. The app does not synchronize two Git working trees.
 
-## Check a development build
+**Trust boundary.** Treat links as secrets. A thread grant controls what the guest interface can do. Anyone with an ordinary SSH shell on the owner's account already has wider operating system access. Use this setup with trusted computers. For narrower access, see the [phone setup](native/mobile/README.md) and use a restricted SSH forward. Keep the loopback server private.
 
-Build the module above, then run the [desktop smoke test](docs/desktop.md). It checks a guest post, a pending operation, a worker assignment and a database reopen using the app's actual SQLite store. The staging script downloads the pinned source into a new directory and leaves installed apps alone.
+## What is included
 
-```sh
-npm ci --ignore-scripts
-node desktop/stage.mjs ../build-point-desktop
-node desktop/smoke.mjs ../build-point-desktop
-```
+| Feature | How it works |
+| --- | --- |
+| [Agents and tasks](native/worker/README.md) | Detached workers, persistent queues, cancellation, retry and provider session resumption. Interrupted jobs require explicit review. |
+| [Accounts](native/profiles/README.md) | Separate Claude and Codex sign-ins per agent. The app saves references to existing provider folders. |
+| Threads | Viewers can read. Contributors can post and run permitted offline scans. The owner reviews a guest's exact message before dispatching it to an external provider. |
+| Fleet | Inspect local tasks and check a configured SSH peer on demand. |
+| [Mobile](native/mobile/README.md) | A small, server-rendered phone view over a loopback SSH tunnel. |
+| [Event bots](native/autopilot/README.md) | Watch Git and task changes, post context, optionally queue offline scans. |
+| [Skills and plugins](native/extensions/README.md) | Preview skill text and manually run trusted local executables. |
+| Browser | Open an isolated WebKit window. Review the page context before returning it to a draft. |
+| Computer and voice | Owner-initiated screen, typing and voice actions depend on platform tools and permissions. See the [installation guide](native/INSTALL.md). |
 
-The [desktop guide](docs/desktop.md#launch-the-development-app) explains how to launch with `BUILD_POINT_BLOOD=1`, use **Share** and switch back to TypeScript. In development, both Blood and reuse are opt-in.
-
-## Use the decoder
-
-```js
-import { readFileSync } from "node:fs";
-import { createRoomDecoder } from "./runtime/room.mjs";
-
-const wasm = readFileSync("./dist/room.wasm");
-// Pass the app's existing decoder as the second argument.
-const decode = createRoomDecoder(wasm, decodeBotGroupMessageRow);
-const message = decode(row);
-```
-
-- Blood validates known fields, restores guest authors stored behind a compatibility bot, and keeps agent operations and their outcomes. The JavaScript adapter uses V8 to materialize fresh objects from a validated record.
-- Unknown keys, unsupported metadata, malformed values, more than 32 turns and records over 1 MiB go to the app's original decoder. Missing optional fields stay distinct from explicit nulls. The wrapper also delegates after a module failure.
-- The optional fourth argument `{ reuse: true }` retains up to 128 records of at most 32,768 UTF-16 code units each. Reuse checks the exact text and sequence. On the second identical read it keeps a private decoded snapshot. Each reader gets independent objects. A one-minute timer clears the batch, and reads do not renew it. Call `decode.clearPlans()` when switching contexts. Leave reuse off for sensitive rooms.
-- Access checks, revocation, attachment masking, ordering, agent lifecycle and the database remain with the host app. A decoded row conveys no permissions.
-
-## Compare with the app
-
-For a clean checkout of the pinned shared-session source, run the following from the repository root. Use your existing checkout in the reference command if it matches the pinned revision.
-
-```sh
-npm ci --ignore-scripts
-git init .work/orca
-git -C .work/orca fetch --depth=1 https://github.com/kapilnchauhan77/orca.git 374d6ec20f99d31fa998c1b15df45f8460bf9ad4
-git -C .work/orca checkout --detach FETCH_HEAD
-node tools/reference.mjs .work/orca
-npm run test:parity
-BP_PARITY_STRESS=1 npm run test:parity
-npm run benchmark -- --quick
-```
-
-Tests use synthetic records and an in-memory database. The reference builder verifies the source digest before writing a local bundle. The replay measures validation, SQLite reads, guest projection, wire serialization and message parsing. It excludes network latency, model generation and screen painting.
-
-For an independent CLI check, put [Blood Anything 0.5.0](https://github.com/agnogad/blood-anything/releases/tag/v0.5.0) on your PATH and run `bash tools/verify-blood.sh --mutate` after building the reference. It captures fresh outputs, checks the committed cases byte for byte, tests deliberately changed answers and exit codes, and runs differential fuzzing in a disposable directory. [Verification notes](docs/verification.md#independent-cli-verification) explain two intentional fallback cases.
+The offline agents are bounded scanners. For model-based work, install your provider's CLI separately. Claude access is read-only. Codex can write to an explicitly enabled workspace. Review provider output before sharing it. Message bodies may include source code, personal data or sensitive details. Only run plugins and provider tools you trust.
 
 ## Contribute
 
-[Issues](https://github.com/kapilnchauhan77/build-point/issues) and pull requests are welcome. A useful first contribution is a synthetic message that exposes a difference between decoders. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## License
-
-[MIT](LICENSE). This project includes work derived from [Orca](https://github.com/stablyai/orca) by Lovecast Inc. The standalone Blood toolchain and development dependencies have their own licenses.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for the native test suite and contribution guidelines. Build Point is available under the [MIT license](LICENSE). Third-party software retains its own licenses.

@@ -1,0 +1,155 @@
+namespace studio
+
+priv fn logo(mut v: ui.View<Msg>) {
+    let tiles = fill(mut v, PRIMARY, 2.0)
+    let dot = fill(mut v, BLUE, 5.0)
+    v.col("mark", ui.Box { w: .Fixed(22.0), gap: 3.0 }) { mut v =>
+        v.row("top", row(3.0)) { mut v =>
+            block(mut v, "a", .Fixed(9.0), .Fixed(9.0), tiles)
+            block(mut v, "b", .Fixed(9.0), .Fixed(9.0), dot)
+        }
+        block(mut v, "c", .Fixed(21.0), .Fixed(9.0), tiles)
+    }
+}
+
+priv fn section(mut v: ui.View<Msg>, key: str, value: str, move msg: Msg) {
+    v.row(key, row()) { mut v =>
+        kicker(mut v, "name", value)
+        gap(mut v, "space")
+        action(mut v, "add", "+", .Fixed(28.0), move msg, .Plain, 26.0)
+    }
+}
+
+priv fn catalog(s: State, mut v: ui.View<Msg>) {
+    section(mut v, "projects-add", "PROJECTS", .Show(.Project))
+    for project in s.catalog.projects {
+        nav(mut v, "project-${project.id}", short(project.title, 25), s.project == project.id, .Project(project.id))
+    }
+    if s.catalog.projects.is_empty() {
+        nav(mut v, "empty", "Open a folder", s.page == .Project, .Show(.Project))
+    }
+    if s.project != 0 {
+        v.spacer("air", .Fill, .Fixed(10.0))
+        section(mut v, "threads-add", "THREADS", .Show(.Thread))
+        let found = false
+        for t in s.catalog.threads {
+            if t.project != s.project { continue }
+            found = true
+            v.row("thread-${t.id}", row(3.0)) { mut v =>
+                nav(mut v, "choose", short(t.title, 19), s.thread == t.id, .Open { id: t.id, project: t.project })
+                action(mut v, "share", "Share", .Fixed(51.0), .Share { id: t.id, project: t.project }, .Quiet, 28.0)
+            }
+        }
+        if !found { nav(mut v, "new", "Start a thread", false, .Show(.Thread)) }
+    }
+}
+
+priv fn sidebar(s: State, mut v: ui.View<Msg>) {
+    let side = fill(mut v, RAIL)
+    v.col("sidebar", ui.Box {
+        w: .Fixed(242.0), h: .Fill, gap: 12.0, pad: ui.Insets.xy(16.0, 20.0), style: side,
+    }) { mut v =>
+        v.row("brand", row(12.0)) { mut v =>
+            logo(mut v)
+            title(mut v, "name", "Build Point", 19.0)
+        }
+        v.spacer("top", .Fill, .Fixed(4.0))
+        if guest(s) {
+            rule(mut v, "divider")
+            kicker(mut v, "remote", "SHARED WITH YOU")
+            label(mut v, "owner", short(s.remote, 24), 16.0, TEXT, ui.FACE_MEDIUM)
+            label(mut v, "role", s.snapshot.role, 13.0, PRIMARY)
+            label(mut v, "who", short(s.snapshot.name, 22), 13.0, MUTED)
+            v.spacer("fill", .Fill, .Fill)
+            action(mut v, "leave", "Leave thread", .Fill, .Leave)
+        } else {
+            action(mut v, "join", "Join shared thread", .Fill, .Show(.Join), if s.page == .Join { .Active } else { .Plain })
+            rule(mut v, "line")
+            v.scroll("tree", ui.Box { h: .Fill, gap: 4.0 }) { mut v => catalog(s, mut v) }
+            rule(mut v, "line2")
+            v.col("tools", ui.Box { gap: 1.0 }) { mut v =>
+                nav(mut v, "browser", "Browser", s.page == .Browser, .Show(.Browser))
+                nav(mut v, "fleet", "Fleet & tasks", s.page == .Fleet, .Show(.Fleet))
+                nav(mut v, "tools", "Tools", s.page == .Tools, .Show(.Tools))
+                nav(mut v, "accounts", "Accounts", s.page == .Accounts, .Show(.Accounts))
+            }
+        }
+        v.row("connection", row(7.0)) { mut v =>
+            let style = fill(mut v, if s.live { PRIMARY } else { WARNING }, 4.0)
+            block(mut v, "dot", .Fixed(7.0), .Fixed(7.0), style)
+            let desc = if !s.live { "Connecting" } else if guest(s) { "Connected" } else { "Local workspace" }
+            label(mut v, "state", desc, 12.0, MUTED)
+            gap(mut v, "between")
+            action(mut v, "sync", "Refresh", .Fixed(64.0), .Refresh, .Quiet, 26.0)
+        }
+    }
+}
+
+priv fn heading(s: State) -> str {
+    match s.page {
+        .Project => "Open a project", .Thread => "New thread", .Join => "Join a shared thread",
+        .Share => "Share thread", .Fleet => "Fleet & tasks", .Tasks => "Thread tasks", .Tools => "Tools",
+        .Accounts => "Provider accounts", .Browser => "Browser", .Detail => "Message",
+        .Events => "Event bots", .Extensions => "Skills & plugins", .Computer => "Computer & voice",
+        .Mobile => "Mobile control",
+        .Chat => if s.thread != 0 { short(thread_name(s, s.thread), 34) } else { "Workspace" },
+    }
+}
+
+priv fn top(s: State, mut v: ui.View<Msg>) {
+    v.row("header", row(8.0)) { mut v =>
+        v.col("titles", ui.Box { gap: 5.0 }) { mut v =>
+            if s.project != 0 { kicker(mut v, "project", short(project_name(s, s.project), 35), PRIMARY) }
+            title(mut v, "title", heading(s), 20.0)
+        }
+        if s.page != .Chat {
+            action(mut v, "back", "Done", .Fixed(72.0), .Back)
+        } else if s.thread != 0 && !guest(s) {
+            let count = active_count(s.snapshot.jobs)
+            let jobs = if count == 0 { "Tasks" } else { "Tasks · $count" }
+            action(mut v, "tasks", jobs, .Fixed(91.0), .Show(.Tasks))
+            action(mut v, "share", "Share", .Fixed(82.0), .Show(.Share), .Primary)
+        } else if s.project != 0 && !guest(s) {
+            action(mut v, "new", "+  New thread", .Fixed(122.0), .Show(.Thread), .Primary)
+        }
+    }
+}
+
+priv fn draw(_win: ui.app.Main, s: State, mut v: ui.View<Msg>) {
+    let canvas = fill(mut v, CANVAS)
+    if s.ended {
+        v.col("ended", ui.Box { h: .Fill, style: canvas, gap: 16.0, justify: .Center, align: .Center }) { mut v =>
+            logo(mut v)
+            title(mut v, "title", "Access ended", 23.0)
+            help(mut v, "detail", "This invitation has expired, was revoked, or is no longer valid.")
+            action(mut v, "local", "Return to my workspace", .Fixed(221.0), .ReturnLocal, .Primary, 40.0)
+        }
+        return
+    }
+    v.row("window", ui.Box { h: .Fill, style: canvas }) { mut v =>
+        sidebar(s, mut v)
+        v.col("main", ui.Box { h: .Fill, gap: 15.0, pad: ui.Insets.xy(28.0, 22.0) }) { mut v =>
+            top(s, mut v)
+            rule(mut v, "rule")
+            if s.notice != "" {
+                let bar = fill(mut v, PANEL, 8.0)
+                v.row("notice", ui.Box {
+                    style: bar, pad: ui.Insets.xy(12.0, 5.0), gap: 5.0, align: .Center,
+                }) { mut v =>
+                    label(mut v, "message", short(s.notice, 73), 13.0, WARNING, ui.FACE_MEDIUM)
+                    gap(mut v, "spring")
+                    action(mut v, "close", "×", .Fixed(27.0), .CloseNotice, .Plain, 26.0)
+                }
+            }
+            if guest(s) && !s.live {
+                help(mut v, "connect", "Waiting for the host to verify access…")
+            } else if s.page == .Chat { conversation(s, mut v) }
+            else {
+                v.scroll("page-${heading(s)}", ui.Box { h: .Fill, gap: 15.0 }) { mut v =>
+                    panel(s, mut v)
+                }
+            }
+        }
+    }
+    if s.page != .Chat { v.key(.Escape, ui.Mods {}, .Back) }
+}

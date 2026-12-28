@@ -1,0 +1,137 @@
+namespace studio
+
+priv fn event(mut s: State, move e: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, move e, mut cmds)
+}
+
+test "queued send is immutable even if a read is outstanding and typing continues" {
+    let s = State { thread: 1, project: 3, busy: "read", reload: false, instance: "session" }
+    event(mut s, .Draft("first"))
+    event(mut s, .Send)
+    event(mut s, .Draft("second"))
+    let a = next_request(mut s, 1)
+    assert a.body == "first" && !a.client.is_empty()
+    assert receive(mut s, a, wire.Response { ok: true }, 2)
+    assert s.draft == "second"
+    event(mut s, .Send)
+    let b = next_request(mut s, 3)
+    assert b.body == "second" && a.client != b.client
+    offline(mut s)
+    event(mut s, .Send)
+    assert next_request(mut s, 4).client == b.client
+    assert receive(mut s, b, wire.Response { ok: true }, 5)
+    assert s.draft == ""
+}
+
+test "account selection belongs to a thread and a provider" {
+    let s = State { thread: 2, project: 4, page: .Accounts, accounts: ["claude/dev", "codex/home"] }
+    event(mut s, .UseAlias("claude/dev"))
+    event(mut s, .UseAlias("codex/home"))
+    event(mut s, .Account("uncommitted"))
+    event(mut s, .Back)
+    event(mut s, .Draft("first"))
+    event(mut s, .Agent("codex"))
+    event(mut s, .Agent("claude"))
+    switch_to(mut s, 4, 3)
+    assert s.targets.is_empty() && s.draft.is_empty() && s.codex == "" && s.claude == ""
+    switch_to(mut s, 4, 2)
+    assert s.draft == "first"
+    post(mut s)
+    assert s.pending.codex_account == "home" && s.pending.claude_account == "dev"
+    assert s.pending.account.is_empty()
+}
+
+test "guest and local numeric IDs cannot leak restored drafts or agent controls" {
+    let s = State { thread: 2, project: 1, draft: "local draft", targets: ["codex"], codex: "work" }
+    let token = "1111111111111111111111111111111111111111111111111111111111111111"
+    s.link = "buildpoint://here/$token"
+    join(mut s)
+    assert s.draft == "" && s.targets.is_empty()
+    let q = wire.Request { op: "read", token: token.clone() }
+    assert receive(mut s, q, wire.Response { ok: true, thread: 2, role: "contributor" }, 1)
+    event(mut s, .Draft("guest secret"))
+    event(mut s, .Agent("codex"))
+    assert s.targets.is_empty()
+    leave(mut s)
+    switch_to(mut s, 1, 2)
+    assert s.draft == "local draft" && s.codex == "work" && s.targets == ["codex"]
+}
+
+test "changing any invitation setting invalidates the last copy actions" {
+    let s = State { thread: 3, page: .Share, name: "Guest", contributor: true }
+    let messages: Vec<Msg> = [.ToggleOffline, .ToggleDuration, .Name("Other"), .ToggleRole]
+    for m in messages {
+        s.code = "issued"
+        event(mut s, m.clone())
+        event(mut s, .CopyLink)
+        assert s.code == "" && s.copy_now == ""
+    }
+    let first: Vec<wire.Grant> = [wire.Grant { id: 4, role: "viewer" }]
+    let second: Vec<wire.Grant> = [wire.Grant { id: 5, role: "viewer" }]
+    assert grants_changed(first, second)
+    assert !grants_changed(first, first)
+}
+
+test "guest transient failure keeps the draft but suspends delivery until revalidated" {
+    let s = State { thread: 2, token: "secret", live: true, draft: "keep", remote: "here" }
+    s.snapshot = wire.Response { thread: 2, role: "contributor", ok: true }
+    let q = wire.Request { op: "read", token: "secret", thread: 2 }
+    assert receive(mut s, q, wire.Response { error: "Busy" }, 2)
+    assert !can_post(s) && !s.live && s.token == "secret" && s.draft == "keep"
+    assert receive(mut s, q, wire.Response { ok: true, thread: 2, role: "contributor" }, 3)
+    assert can_post(s)
+    assert receive(mut s, q, wire.Response { error: "Revoked", denied: true }, 4)
+    assert s.token.is_empty() && s.draft.is_empty()
+    assert s.ended && next_request(mut s, 10).op.is_empty()
+    event(mut s, .Refresh)
+    assert s.ended && next_request(mut s, 11).op.is_empty()
+    event(mut s, .ReturnLocal)
+    assert !s.ended && next_request(mut s, 12).op == "list"
+}
+
+test "a remote fleet row cannot operate on a matching local job ID" {
+    let s = State { page: .Fleet, live: true }
+    s.aux.peer = "example"
+    s.fleet = wire.Response { ok: true, jobs: [wire.Job { id: 1, thread: 2, state: "running" }] }
+    event(mut s, .Cancel(1))
+    assert s.pending.op == ""
+    show(mut s, .Chat)
+    show(mut s, .Fleet)
+    assert !s.fleet.ok && s.aux.peer == ""
+    event(mut s, .Cancel(1))
+    assert s.pending.op == ""
+    let jobs = wire.Response { ok: true, jobs: [wire.Job { id: 1, thread: 7, state: "running" }] }
+    assert receive(mut s, wire.Request { op: "fleet" }, move jobs, 2)
+    event(mut s, .Cancel(1))
+    assert s.pending.thread == 7 && s.pending.job == 1 && s.pending.op == "cancel"
+}
+
+test "approving a message requires the exact displayed project permission and line" {
+    let s = State { page: .Detail, thread: 1, project: 2, detail: 3, targets: ["codex"] }
+    s.snapshot = wire.Response { ok: true, thread: 1, project: 2, lines: [wire.Line { id: 3, kind: "guest", body: "inspect" }] }
+    event(mut s, .Approve { id: 3, write: false })
+    assert s.pending.op == ""
+    s.catalog.projects = [wire.Project { id: 2, write: true }]
+    event(mut s, .Approve { id: 3, write: false })
+    event(mut s, .Approve { id: 4, write: true })
+    assert s.pending.op == ""
+    event(mut s, .Approve { id: 3, write: true })
+    assert s.pending.op == "approve" && s.pending.write && s.pending.line == 3 && s.pending.body == "inspect"
+}
+
+test "history browsing preserves the newest cursor and revalidates the guest" {
+    let s = State { thread: 4, token: "test", live: true }
+    s.snapshot = wire.Response { ok: true, thread: 4, before: 50, revision: 100, role: "viewer" }
+    event(mut s, .LoadEarlier)
+    let q = next_request(mut s, 1)
+    assert q.before == 50 && q.after == 0 && q.token == "test"
+    let page = wire.Response { ok: true, thread: 4, revision: 49, lines: [wire.Line { id: 49 }] }
+    assert receive(mut s, q, move page, 2)
+    let read = next_request(mut s, 1_000_000_005)
+    assert read.after == 100 && read.token == "test" && s.previous
+    assert receive(mut s, read, wire.Response { ok: true, thread: 4, revision: 101, role: "viewer" }, 4)
+    assert s.snapshot.lines[0].id == 49 && s.snapshot.revision == 101
+    event(mut s, .FetchLatest)
+    assert !s.previous && s.snapshot.revision == 0
+}

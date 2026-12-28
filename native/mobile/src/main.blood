@@ -1,0 +1,166 @@
+namespace mobile
+
+priv const PORT: u16 = 6779
+priv const MAX_CONNECTIONS: u64 = 16
+
+priv bundle Access = { point.Access, std.sys.Process, std.sys.Net, std.sys.Poll }
+
+priv struct Connection {
+    raw: i32
+    token: std.sys.Token
+    until: u64
+    input: std.bytes.Bytes = std.bytes.Bytes.new()
+    output: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    offset: u64 = 0
+    scan: u64 = 0
+    head: Head = Head { route: .Home }
+}
+
+priv fn wall_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns > 0 { ns.to_u64() / 1_000_000 } else { 0 }
+}
+
+// Retain at most three bytes of overlap between scans. A drip-fed header
+// costs linear time and gets the same deadline as a complete request.
+priv fn received(mut client: Connection) -> Option<Form> fails { Problem } {
+    let data = client.input.view_of()
+    let n = data.len()
+    if client.offset == 0 {
+        let split = std.bytes.find(data, client.scan, n, "\r\n\r\n")
+        if split == n {
+            if n > MAX_HEAD + 3 { fail .Size }
+            client.scan = if n > 3 { n - 3 } else { 0 }
+            return .None
+        }
+        let text = std.bytes.to_str(data[0..split]) catch { _ => fail .Bad }
+        client.head = parse_head(text)?
+        client.offset = split + 4
+    }
+    let expected = client.offset + client.head.size
+    if n > expected { fail .Bad }
+    if n < expected { return .None }
+    let body = std.bytes.to_str(data[client.offset..n]) catch { _ => fail .Bad }
+    .Some(parse_form(client.head, body)?)
+}
+
+priv fn process(mut state: State, head: Head, form: Form) -> Page
+    needs { point.Access, std.sys.Process } {
+    let now = wall_ms()
+    if now == 0 { return reject(.Unavailable) }
+    let page = respond(mut state, head, form, now) catch { reason => return reject(reason) }
+    if page.wake && !point.wake() {
+        let i = locate(state, head.cookie)
+        if i < state.sessions.len() {
+            state.sessions[i].notice = "Message saved. Ask the host to start the worker."
+        }
+    }
+    page
+}
+
+// Each accepted descriptor belongs to exactly one slot until close_client.
+// Borrow it only for this turn, restoring the slot's ownership on every exit.
+priv fn advance(mut client: Connection, mut poll: std.sys.Poller, mut state: State) -> bool
+    needs { Access } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(client.raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    if client.output.len() == 0 {
+        let count = std.sys.Net.recv_upto(fd, mut client.input, 8192)?
+        if count == 0 { return false }
+        let page = match try received(mut client) {
+            .Err(problem) => reject(problem),
+            .Ok(.None) => return true,
+            .Ok(.Some(form)) => process(mut state, client.head, form),
+        }
+        client.input.truncate_zeroize(0)
+        client.output = packed(page)
+        std.sys.Poll.modify(mut poll, client.raw, client.token, std.sys.Interest.of(.Writable))?
+    }
+    let count = std.sys.Net.send_from(fd, client.output, client.sent)?
+    client.sent += count
+    count > 0 && client.sent < client.output.len()
+}
+
+priv fn close_client(mut clients: Vec<Connection>, mut poll: std.sys.Poller, index: u64)
+    needs { std.sys.Poll, std.sys.Net } {
+    let .Ok(client) = try clients.swap_remove(index) else { return }
+    client.input.truncate_zeroize(0)
+    client.output.truncate_zeroize(0)
+    std.sys.Poll.deregister(mut poll, client.raw) ?? ()
+    std.sys.Net.close_quiet(move std.os.from_raw(client.raw))
+}
+
+priv fn serve(listener: std.os.Fd, home: str) needs { Access } fails { std.sys.IoError } {
+    let state = State { home: home.clone() }
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    let clients: Vec<Connection> = []
+    defer {
+        while !clients.is_empty() { close_client(mut clients, mut poll, 0) }
+    }
+    std.sys.Net.set_nonblocking(listener, true)?
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let serial: u64 = 0
+    loop {
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(1_000_000_000))?
+        let now = std.sys.Clock.now()
+        clean(mut state, wall_ms())
+        let n = clients.len()
+        while n > 0 {
+            n -= 1
+            if clients[n].until <= now { close_client(mut clients, mut poll, n) }
+        }
+        for event in events {
+            if event.token.raw == 0 {
+                let socket = std.sys.Net.accept_nonblocking(listener) catch {
+                    std.sys.IoError { kind: .WouldBlock, .. } => continue,
+                    e => fail e,
+                }
+                if clients.len() >= MAX_CONNECTIONS {
+                    std.sys.Net.close_quiet(move socket)
+                    continue
+                }
+                serial += 1
+                let token = std.sys.Token { raw: serial }
+                errdefer std.sys.Net.close_quiet(move socket)
+                std.sys.Poll.register_fd(mut poll, socket.borrow(), token, std.sys.Interest.of(.Readable))?
+                clients.push(Connection {
+                    raw: std.os.into_raw(move socket), token, until: now + 10_000_000_000,
+                })
+            } else {
+                for i in 0..clients.len() {
+                    if clients[i].token != event.token { continue }
+                    let keep = advance(mut clients[i], mut poll, mut state) catch {
+                        std.sys.IoError { kind: .WouldBlock, .. } => true,
+                        std.sys.IoError { .. } => false,
+                    }
+                    if !keep { close_client(mut clients, mut poll, i) }
+                    break
+                }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, point.Native } {
+        if std.sys.Env.arg(0).is_some() {
+            std.sys.Stdio.eprintln("Usage: build-point-mobile")
+            return 2
+        }
+        let home = point.workspace_home()
+        if !home.starts_with("/") { return 2 }
+        let .Ok(listener) = try std.sys.Net.listen(std.sys.SocketAddr.localhost(PORT), std.sys.ListenOptions {
+            backlog: 16, reuse_addr: true, reuse_port: false,
+        }) else {
+            std.sys.Stdio.eprintln("Cannot listen on $HOST. Check whether Build Point mobile is already running.")
+            return 1
+        }
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Stdio.eprintln("Build Point mobile at $ORIGIN$ROOT • Press Ctrl+C to stop.")
+        if (try serve(listener, home)) is .Err(_) { return 1 }
+        0
+    }
+}

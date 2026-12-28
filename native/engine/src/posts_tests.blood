@@ -1,0 +1,108 @@
+namespace point
+
+test "Point separates provider accounts, receipts and sessions on a single post" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-aliases")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("project")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        let grant = request(wire.Request {
+            op: "grant", thread: id, name: "Pat", role: "contributor", agents: ["review"],
+        }, home, false)
+        assert grant.ok
+        let q = wire.Request {
+            op: "post", thread: id, client: "one", body: "Discuss",
+            agents: ["codex","claude","review"], codex_account: "code-work", claude_account: "read-lab",
+        }
+        let sent = request(q, home, false)
+        assert sent.ok && request(q, home, false).revision == sent.revision
+        q.claude_account = "alt"
+        assert !request(q, home, false).ok
+        q.claude_account = "read-lab"
+        q.codex_account = ""
+        assert !request(q, home, false).ok
+        let code = get_job(home)
+        let read = get_job(home)
+        let local = get_job(home)
+        assert code.agent == "codex" && code.account == "code-work"
+        assert read.agent == "claude" && read.account == "read-lab"
+        assert local.agent == "review" && local.account.is_empty()
+        assert get_job(home).id == 0
+        let code_session = "01234567-89ab-4def-8123-456789abcdef"
+        let read_session = "01234567-89ab-4def-8123-456789abcdee"
+        assert completed(home, code, code_session) && completed(home, read, read_session) && completed(home, local)
+        q.client = "two"
+        assert request(q, home, false).ok
+        let fresh = get_job(home)
+        let resumed = get_job(home)
+        assert fresh.account.is_empty() && fresh.session.is_empty()
+        assert resumed.account == "read-lab" && resumed.session == read_session
+        let guest = request(wire.Request { op: "read", token: grant.token.clone() }, home, true)
+        assert guest.ok && guest.jobs.is_empty()
+        let visible = std.json.encode(guest)
+        for value in ["code-work", "read-lab", code_session, read_session, resumed.lease.clone()] {
+            assert !visible.contains(value)
+        }
+        q.client = "three"
+        q.account = "legacy"
+        assert !request(q, home, false).ok
+        q.claude_account = ""
+        assert request(q, home, false).ok
+        let snapshot = request(wire.Request { op: "read", thread: id }, home, false)
+        assert snapshot.jobs.len() == 9 && snapshot.jobs[0].account.is_empty()
+        assert snapshot.jobs[1].account == "legacy" && snapshot.jobs[2].account == "legacy"
+        q.client = "four"
+        q.account = ""
+        q.agents = ["codex"]
+        q.claude_account = "read-lab"
+        assert !request(q, home, false).ok
+        q.claude_account = ""
+        q.codex_account = "a:b"
+        assert !request(q, home, false).ok
+        q.codex_account = "code-work"
+        q.agents = ["claude"]
+        assert !request(q, home, false).ok
+        q.token = grant.token.clone()
+        q.agents = ["review"]
+        assert !request(q, home, true).ok
+        q.codex_account = ""
+        q.claude_account = "read-lab"
+        assert !request(q, home, true).ok
+    }
+}
+
+test "Point posted messages are idempotent and scoped per named guest" {
+    provide { std.sys.Host, Native } {
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let tmp = std.r#test.TempDir.with_prefix("bp-post")?
+        defer tmp.close_quiet()
+        let path = std.sys.Fs.resolve(tmp.path())?
+        let p = project(db, wire.Request { path: path.clone(), write: true })?
+        let t = thread(db, wire.Request { project: p.project, title: "Build" }, 1000)?
+        let owner = Principal { thread: t.thread }
+        let guest = Principal { thread: t.thread, id: 12, name: "Pat", role: "contributor", agents: ["review"] }
+        let q = wire.Request { op: "post", client: "send:1", body: "See $path", agents: ["review"] }
+        let sent = post(db, q, guest, 1001)?
+        assert sent.revision == post(db, q, guest, 1002)?.revision
+        q.agents = ["codex"]
+        assert (try post(db, q, guest, 1003)).is_err()
+        q.account = "work-2"
+        let second = post(db, q, owner, 1004)?
+        assert sent.revision != second.revision
+        q.body = "Other"
+        assert (try post(db, q, owner, 1005)).is_err()
+        let view = snapshot(db, guest, 0, 1006)?
+        assert view.jobs.len() == 0 && view.threads.is_empty() && view.title == "Shared thread"
+        assert view.lines.len() == 2 && view.lines[0].author == "Pat"
+        assert view.lines[0].body == "See [project]" && view.lines[1].kind == "user"
+        assert !std.json.encode(view).contains(path)
+        let private_view = snapshot(db, owner, sent.revision, 1006)?
+        assert private_view.lines.len() == 1 && private_view.lines[0].body.contains(path)
+        assert private_view.jobs.len() == 2 && private_view.jobs[0].write
+        assert !private_view.jobs[1].write && private_view.jobs[1].account == ""
+    }
+}

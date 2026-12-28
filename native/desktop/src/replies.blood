@@ -1,0 +1,240 @@
+namespace studio
+
+// The GUI has one in-flight RPC and one reserved user action. Background
+// refresh can never replace a pending send, or populate a newly selected room.
+priv fn next_request(mut s: State, now: u64) -> wire.Request {
+    if s.ended { return wire.Request {} }
+    if s.pending.op != "" {
+        let q = s.pending.clone()
+        s.pending = wire.Request {}
+        return q
+    }
+    if !guest(s) && s.reload {
+        s.reload = false
+        return wire.Request { op: "list" }
+    }
+    if now < s.next_poll { return wire.Request {} }
+    if !guest(s) && s.page == .Fleet {
+        if s.aux.peer != "" {
+            s.next_poll = now + 5_000_000_000
+            if !s.aux.running && s.aux.queued.is_empty() { tool(mut s, "peer") }
+            return wire.Request {}
+        }
+        return wire.Request { op: "fleet" }
+    }
+    if s.thread == 0 && !guest(s) { return wire.Request {} }
+    wire.Request { op: "read", thread: s.thread, token: s.token.clone(), after: s.snapshot.revision }
+}
+
+priv fn apply_catalog(mut s: State, move r: wire.Response) {
+    s.catalog = move r
+    if s.project == 0 {
+        if !s.catalog.threads.is_empty() {
+            let project = s.catalog.threads[0].project
+            let id = s.catalog.threads[0].id
+            switch_to(mut s, project, id)
+        } else if !s.catalog.projects.is_empty() {
+            s.project = s.catalog.projects[0].id
+        }
+    }
+}
+
+priv fn active_count(jobs: Vec<wire.Job>) -> u64 {
+    let count = 0u64
+    for job in jobs {
+        if job.state == "running" || job.state == "queued" { count += 1 }
+    }
+    count
+}
+
+priv fn jobs_changed(a: Vec<wire.Job>, b: Vec<wire.Job>) -> bool {
+    if a.len() != b.len() { return true }
+    for i in 0..a.len() {
+        if a[i].id != b[i].id || a[i].state != b[i].state { return true }
+    }
+    false
+}
+
+priv fn grants_changed(a: Vec<wire.Grant>, b: Vec<wire.Grant>) -> bool {
+    if a.len() != b.len() { return true }
+    for i in 0..a.len() {
+        if a[i].id != b[i].id || a[i].name != b[i].name || a[i].role != b[i].role ||
+            a[i].expires != b[i].expires || a[i].agents != b[i].agents { return true }
+    }
+    false
+}
+
+priv fn apply_snapshot(mut s: State, move r: wire.Response) -> bool {
+    if s.issued.id > 0 {
+        let present = for grant in r.grants { if grant.id == s.issued.id { break true } } else { false }
+        if !present { forget_code(mut s) }
+    }
+    let changed = s.snapshot.revision != r.revision || s.snapshot.thread != r.thread ||
+        s.snapshot.role != r.role || grants_changed(s.snapshot.grants, r.grants) ||
+        jobs_changed(s.snapshot.jobs, r.jobs)
+    if !changed { return false }
+    s.thread = r.thread
+    if s.previous {
+        // Preserve a historical page but keep permission and task checks live.
+        s.snapshot.revision = r.revision
+        s.snapshot.jobs = move r.jobs
+        s.snapshot.grants = move r.grants
+        return true
+    }
+    if r.thread == s.snapshot.thread && s.snapshot.revision > 0 {
+        if s.page_offset != 0 { s.page_offset += r.lines.len() }
+        let messages = Vec.new<wire.Line>()
+        let size = s.snapshot.lines.len() + r.lines.len()
+        let skip = if size > 128 { size - 128 } else { 0 }
+        for i in skip..s.snapshot.lines.len() { messages.push(s.snapshot.lines[i].clone()) }
+        for row in r.lines { messages.push(row.clone()) }
+        r.lines = move messages
+        r.before = if skip > 0 && !r.lines.is_empty() { r.lines[0].id } else { s.snapshot.before }
+    }
+    if s.page_offset >= r.lines.len() { s.page_offset = 0 }
+    s.snapshot = move r
+    true
+}
+
+priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) -> bool {
+    s.busy = ""
+    let connected = s.live
+    s.live = true
+    if q.token != s.token || (q.op == "read" && q.thread != s.thread) { return false }
+    s.next_poll = now + 600_000_000
+    if !r.ok {
+        if guest(s) && r.denied {
+            leave(mut s)
+            s.ended = true
+            s.reload = false
+            s.catalog = wire.Response {}
+            s.fleet = wire.Response {}
+        } else if guest(s) && q.op == "read" {
+            s.live = false
+            s.pending = wire.Request {}
+        }
+        s.notice = r.error.clone()
+        return true
+    }
+    match q.op {
+        "list" => {
+            apply_catalog(mut s, move r)
+            s.next_poll = 0
+        },
+        "project" => {
+            switch_to(mut s, r.project, 0)
+            show(mut s, .Thread)
+            s.title = "First thread"
+            s.reload = true
+        },
+        "thread" => {
+            switch_to(mut s, r.project, r.thread)
+            s.reload = true
+        },
+        "read" => {
+            if q.before > 0 {
+                r.revision = s.snapshot.revision
+                s.snapshot = move r
+                s.previous = true
+                s.page_offset = 0
+                return true
+            }
+            if q.after > 0 && s.snapshot.revision == 0 { s.next_poll = 0; return true }
+            if !r.lines.is_empty() || !connected || active_count(r.jobs) > 0 {
+                s.active_until = now + 10_000_000_000
+            }
+            let shared = guest(s) || !r.grants.is_empty()
+            if now < s.active_until && shared { s.next_poll = now + 42_000_000 }
+            else if now < s.active_until { s.next_poll = now + 95_000_000 }
+            else if shared { s.next_poll = now + 175_000_000 }
+            if !connected { s.notice = "" }
+            return apply_snapshot(mut s, move r) || !connected
+        },
+        "post" => {
+            if s.client == q.client {
+                if s.draft == q.body { s.draft = "" }
+                s.client = ""
+            }
+            s.page_offset = 0
+            s.active_until = now + 10_000_000_000
+            if s.previous { s.previous = false; s.snapshot = wire.Response {} }
+            s.notice = r.error.clone()
+            s.next_poll = 0
+        },
+        "grant" => {
+            if s.page != .Share || s.thread != q.thread || r.grants.len() != 1 { return false }
+            s.issued = r.grants[0].clone()
+            s.code = move r.token
+            s.notice = ""
+            s.copied = false
+            s.next_poll = 0
+        },
+        "revoke" => {
+            clear_invite(mut s)
+            s.notice = "Access revoked."
+            s.next_poll = 0
+        },
+        "retry" | "cancel" => {
+            s.notice = r.error.clone()
+            s.next_poll = 0
+        },
+        "fleet" => {
+            if s.page != .Fleet || s.aux.peer != "" { return false }
+            let changed = !connected || !s.fleet.ok || jobs_changed(s.fleet.jobs, r.jobs)
+            s.fleet = move r
+            s.next_poll = now + 1_500_000_000
+            return changed
+        },
+        "approve" => {
+            show(mut s, .Chat)
+            s.notice = if r.error == "" { "Approved. Follow progress in Tasks." } else { r.error.clone() }
+            s.next_poll = 0
+        },
+        _ => {},
+    }
+    true
+}
+
+test "peer validation rejects a command-shaped host, partial token and unknown peer" {
+    let code = "aa44aa44aa44aa44aa44aa44aa44aa44aa44aa44aa44aa44aa44aa44aa44aa44"
+    assert guest_address("buildpoint://-oProxyCommand/$code").is_none()
+    assert guest_address("buildpoint://peer\nnew/$code").is_none()
+    assert guest_address("buildpoint://peer/abcd").is_none()
+    assert guest_address("buildpoint://alice@example.org/$code").is_none()
+    let s = State { link: "buildpoint://other/$code", trusted: ["peer"] }
+    join(mut s)
+    assert !guest(s)
+    s.link = "buildpoint://peer/$code"
+    join(mut s)
+    assert guest(s) && s.remote == "peer"
+    assert next_request(mut s, 1).op == "read"
+    assert !can_post(s)
+}
+
+test "an old read cannot cross a thread boundary and denial erases guest state" {
+    let s = State { thread: 7, project: 1, token: "guest", draft: "private", remote: "here" }
+    let read = wire.Request { op: "read", token: "guest", thread: 6 }
+    let r = wire.Response { ok: true, thread: 6, lines: [wire.Line { body: "old" }] }
+    assert !receive(mut s, read, move r, 1)
+    assert s.snapshot.lines.is_empty()
+    read.thread = 7
+    assert receive(mut s, read, wire.Response { error: "Expired", denied: true }, 2)
+    assert s.token.is_empty() && s.draft.is_empty() && s.remote.is_empty() && s.notice == "Expired"
+}
+
+test "incremental refresh preserves a pending send and newer typing" {
+    let s = State { project: 1, thread: 2, reload: false, draft: "hello", targets: ["review"] }
+    post(mut s)
+    let q = next_request(mut s, 0)
+    assert q.op == "post" && q.agents == ["review"]
+    s.draft = "next"
+    assert receive(mut s, q, wire.Response { ok: true, thread: 2 }, 1)
+    assert s.draft == "next"
+    for i in 1..4 {
+        let read = next_request(mut s, i * 1_000_000_000)
+        assert read.op == "read" && read.after == i - 1
+        let r = wire.Response { ok: true, thread: 2, revision: i, lines: [wire.Line { id: i }] }
+        assert receive(mut s, read, move r, i)
+    }
+    assert s.snapshot.lines.len() == 3 && s.snapshot.lines[0].id == 1
+}

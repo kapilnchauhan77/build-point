@@ -1,0 +1,31 @@
+namespace worker
+
+test "staged diff parser counts changes without exposing names or content" {
+    let stats = staged_stats("4\t1\tprivate name\0-\t-\timage.bin\09\t4\ta\tb\0")?
+    assert stats == "Staged changes cover 3 files, with 13 additions, 5 deletions and 1 binary file."
+    assert !stats.contains("private")
+    assert (try staged_stats("untrusted output")).is_err()
+    assert staged_stats("")? == "No staged changes."
+    let cmd = diff_command("/work/place")
+    assert cmd.program == "/usr/bin/git" && cmd.cwd == "/work/place"
+    assert cmd.args.contains("--cached") && cmd.args.contains("--no-ext-diff") && cmd.args.contains("--no-textconv")
+}
+
+test "local agents find review issues without disclosing source, paths or private files" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-local")?
+        defer tmp.close_quiet()
+        std.sys.write_text(tmp.join("package.blood")?, "Package {}\n")?
+        std.sys.write_text(tmp.join("secret_tests.blood")?, "<<<<<<< ours\nFIXME private words \n")?
+        std.sys.write_text(tmp.join(".private.ts")?, "TODO invisible\n")?
+        let job = wire.Job { path: tmp.path(), agent: "review" }
+        let findings = local_agent(job) { true }?.body
+        assert findings.contains("2 source files") && findings.contains("1 named test file")
+        assert findings.contains("1 file with possible conflict markers")
+        assert findings.contains("1 line with trailing whitespace") && findings.contains("1 TODO")
+        assert !findings.contains("secret") && !findings.contains("private words")
+        job.agent = "navigator"
+        let tree = local_agent(job) { true }?.body
+        assert tree.contains("package.blood") && !tree.contains("conflict markers")
+    }
+}

@@ -1,0 +1,88 @@
+namespace point
+
+test "Point thread reads cap the first tail and walk forward without skipping bursts" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-burst")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let p = project(db, wire.Request { path: tmp.path() })?
+        let id = thread(db, wire.Request { project: p.project, title: "History" }, 1)?.thread
+        let who = Principal { thread: id }
+        for i in 0..135 {
+            let _ = append_line(db, id, "host", "user", "message $i", i + 1)?
+        }
+        let tail = snapshot(db, who, 0, 200)?
+        assert tail.lines.len() == 128 && tail.revision == 135
+        assert tail.lines[0].id == 8 && tail.lines[127].id == 135
+        assert tail.before == 8
+        let older = snapshot(db, who, 0, 200, tail.before)?
+        assert older.before == 0 && older.lines.len() == 7 && older.revision == 7
+        assert older.lines[0].id == 1 && older.lines[6].id == 7
+        assert (try snapshot(db, who, 1, 200, tail.before)).is_err()
+        let first = snapshot(db, who, 0, 200, 1)?
+        assert first.lines.is_empty() && first.before == 0
+        let burst = snapshot(db, who, 1, 200)?
+        assert burst.lines.len() == 128 && burst.lines[0].id == 2 && burst.revision == 129
+        let next = snapshot(db, who, burst.revision, 200)?
+        assert next.lines.len() == 6 && next.lines[0].id == 130 && next.revision == tail.revision
+        let large = std.text.repeat("\u{1}", 65_536)
+        for i in 0..6 {
+            let _ = append_line(db, id, "review", "assistant", large, i + 200)?
+        }
+        let chunk = snapshot(db, who, next.revision, 300)?
+        assert chunk.lines.len() == 5 && chunk.lines[0].id == 136 && chunk.revision == 140
+        assert std.json.encode(chunk).len() < 4_194_304
+        let last = snapshot(db, who, chunk.revision, 300)?
+        assert last.lines.len() == 1 && last.revision == 141
+        let final_tail = snapshot(db, who, 0, 300)?
+        assert final_tail.lines.len() == 5 && final_tail.lines[0].id == 137 && final_tail.revision == 141
+        assert final_tail.before == 137
+        let previous = snapshot(db, who, 0, 300, final_tail.before)?
+        assert previous.lines.len() == 128 && previous.revision == 136 && previous.before == 9
+        let earliest = snapshot(db, who, 0, 300, previous.before)?
+        assert earliest.lines.len() == 8 && earliest.revision == 8 && earliest.before == 0
+    }
+}
+
+test "Point guest navigation follows sparse ids and concurrent posts stay after the live cursor" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-pages")?
+        defer tmp.close_quiet()
+        let repo = tmp.join("repo")?
+        let home = tmp.join("home")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        let other = request(wire.Request { op: "thread", project: 1, title: "Other" }, home, false)
+        let viewer = request(wire.Request { op: "grant", thread: id, name: "Visitor", role: "viewer" }, home, false)
+        assert viewer.ok && other.ok
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        apply(db, "BEGIN IMMEDIATE", [])?
+        for i in 0..256 {
+            let _ = append_line(db, id, "Host", "user", "$i", 1)?
+            let _ = append_line(db, other.thread, "Host", "user", "private", 1)?
+        }
+        apply(db, "COMMIT", [])?
+        let q = wire.Request { op: "read", token: viewer.token.clone() }
+        let tail = request(q, home, true)
+        assert tail.ok && tail.lines.len() == 128 && tail.before == 257 && tail.revision == 511
+        let _ = append_line(db, id, "Host", "user", "256", 1)?
+        q.before = tail.before
+        let earlier = request(q, home, true)
+        assert earlier.ok && earlier.lines.len() == 128 && earlier.before == 0 && earlier.revision == 255
+        for i in 0..128 {
+            assert earlier.lines[i].body == "$i" && tail.lines[i].body == "${i+128}"
+        }
+        q.after = tail.revision
+        assert !request(q, home, true).ok
+        q.before = 0
+        let newer = request(q, home, true)
+        assert newer.ok && newer.lines.len() == 1 && newer.lines[0].body == "256"
+        q.after = newer.revision
+        let quiet = request(q, home, true)
+        assert quiet.ok && quiet.lines.is_empty() && quiet.revision == newer.revision
+        assert !std.json.encode(earlier).contains("private")
+    }
+}

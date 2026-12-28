@@ -1,28 +1,32 @@
 # Contributing to Build Point
 
-Anyone can open an issue or send a pull request. A small improvement to a test, documentation, or example is welcome. For a new feature or a change to the public interface, a short proposal in [Issues](https://github.com/kapilnchauhan77/build-point/issues) helps other contributors give feedback early.
+Small, focused patches are welcome. Start a branch from `native-blood` and open a pull request against it. Include what changed, a small reproducible example, and what you checked on each platform. Use the [install guide](native/INSTALL.md) to set up the toolchain.
 
-1. Fork the project and create a topic branch from `main`.
-2. Reproduce the problem with a small synthetic example. Include the expected behavior, what happened, and your OS, architecture and tool versions.
-3. Make one focused change. Add a regression test when behavior changes.
-4. Run the relevant checks in the [README](README.md). Include the commands you ran and any checks you skipped in your pull request.
-5. Send the pull request to `kapilnchauhan77/build-point:main`. Explain how the change affects people sharing a session.
+## Verify a change
 
-## Room data
+From the repository root run
 
-Shared sessions can contain private messages, code, file paths and credentials. Use invented users, repositories, attachments and text in tests and reports. Never upload live session databases, invitation URLs, environment files, access tokens or raw crash dumps. If you find a security problem, please report it privately to the maintainer.
+```sh
+bash native/tools/build.sh --tests
+bash native/tools/check.sh
+```
 
-## Reviewing a decoder change
+Checks use isolated fixtures. They need Python 3 and a free loopback port 6779. No real provider, microphone or SSH login is needed. Check a UI change manually in a disposable profile. For example, in a second terminal run
 
-- Show that owner, guest and agent attribution matches the pinned reference. Include older records and malformed inputs.
-- Keep compatibility with records the fast path cannot interpret. Never silently drop a message.
-- Keep access checks, attachment filtering, revocation and ordering in the app. A successful decode grants no permissions.
-- Report performance using matching input, warm-up, run counts and machine details. Include slowdowns and fallback frequency.
+```sh
+scratch=$(mktemp -d)
+mkdir -m 700 "$scratch/project"
+BUILD_POINT_HOME="$scratch/profile" dist/native/build-point
+```
 
-## Reviewing a release change
+Open the sample project. Create a thread, send a message, share it, revoke it, and check **Tasks**. Use a second window with the same disposable profile for local join testing. On macOS also check the bundled app, system menus and keyboard navigation. On Linux check the Wayland session and your display scaling.
 
-Run `npm run test:release` on Linux with Python 3.9+ and `desktop-file-validate`. After building the module and installing test dependencies, run `node desktop/stage.mjs --production ../build-point-check` and `node desktop/smoke.mjs ../build-point-check`. Use a new destination. The checks use invented data and do not install or launch a desktop.
+## Project layout
 
-For changes to native packaging, run the [install and recovery checks](docs/install.md) on the affected platforms. Keep device aliases, usernames and signing material out of patches. Report what you ran on real devices separately from simulations.
+The app is a single Blood workspace in `native/`. Start in `desktop/` for the interface, `wire/` for messages, `engine/` for SQLite and authorization, and `worker/` for execution. Optional helpers are separate executables. Keep the command-line interfaces small. Keep untrusted input out of shell fragments, filenames, logs and command arguments.
 
-Contributions are licensed under the [MIT License](LICENSE). Keep copyright notices for code you reuse and credit its source.
+Test owner and guest flows for changes that affect permissions. Include failure, retry and cancellation paths when adding asynchronous operations. Preserve existing queues and provider identities across upgrades. Include migration tests for storage changes.
+
+Use invented data in issues, screenshots, fixtures and performance reports. Remove credentials, invitation links, file paths, account names and private conversation content. Report sensitive security issues privately to a maintainer.
+
+Contributions are welcome under the repository's [MIT license](LICENSE). Retain third-party license notices and describe new dependencies.

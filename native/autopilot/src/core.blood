@@ -1,0 +1,62 @@
+namespace autopilot
+
+priv fn executable() -> str needs { std.sys.Fs, std.sys.Process } fails { Issue } {
+    let current = std.sys.Process.self_path() catch { _ => fail .Core }
+    let real = std.sys.Fs.resolve(current) catch { _ => fail .Core }
+    let dir = std.path.parent(real) catch { _ => fail .Core }
+    let core = std.path.join(dir, "build-point-core")
+    let info = std.sys.Fs.lstat(core) catch { _ => fail .Core }
+    if !core.starts_with("/") || info.kind != .File || info.mode & 0o111 == 0 { fail .Core }
+    core
+}
+
+// The sibling core receives a single local owner request. Never read a
+// transcript or supply provider credentials to implement automation.
+priv fn call(core: str, q: wire.Request) -> wire.Response needs { std.sys.Process } fails { Issue } {
+    if q.op != "list" && q.op != "fleet" && q.op != "post" { fail .Invalid }
+    if !q.agent.is_empty() || !q.account.is_empty() || !q.token.is_empty() || q.write ||
+       !known(q.agents, ["review", "navigator"]) { fail .Invalid }
+    let cmd = std.sys.command(core)
+    cmd.stderr = .Null
+    cmd.timeout_ns = 7_000_000_000
+    let child = std.sys.spawn_stdin(cmd) catch { _ => fail .Core }
+    let line = std.json.encode(q)
+    line.push("\n")
+    child.write_all(line) catch {
+        _ => { child.abort(); fail .Core },
+    }
+    let out = std.sys.PipeChild.close(move child) catch { _ => fail .Core }
+    if out.status != .Code(0) || out.timed_out || out.stdout.len() > 4_194_304 { fail .Core }
+    let result = std.json.decode<wire.Response>(out.stdout) catch { _ => fail .Core }
+    if !result.ok { fail .Core }
+    result
+}
+
+priv fn project(catalog: wire.Response, thread: u64) -> wire.Project fails { Issue } {
+    for t in catalog.threads {
+        if t.id != thread { continue }
+        for item in catalog.projects {
+            if item.id == t.project && item.id != 0 { return item.clone() }
+        }
+        break
+    }
+    fail .Missing
+}
+
+priv fn location(item: wire.Project) -> std.sys.Stat needs { std.sys.Fs } fails { Issue } {
+    let path = item.path
+    if !path.starts_with("/") || path == "/" || path.contains("\0") || path.len() > 4096 { fail .Project }
+    let real = std.sys.Fs.resolve(path) catch { _ => fail .Project }
+    let dir = std.sys.Fs.lstat(real) catch { _ => fail .Project }
+    if real != path || dir.kind != .Dir || dir.inode == 0 { fail .Project }
+    dir
+}
+
+priv fn confirm(catalog: wire.Response, plan: Plan) -> wire.Project needs { std.sys.Fs } fails { Issue } {
+    let item = project(catalog, plan.rule.thread)?
+    let current = location(item)?
+    if item.id != plan.project || current.dev != plan.device || current.inode != plan.inode {
+        fail .Project
+    }
+    item
+}

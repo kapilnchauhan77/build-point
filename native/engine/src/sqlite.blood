@@ -1,0 +1,144 @@
+namespace point
+
+@repr(C) @derive(Copy)
+priv struct Slot {
+    raw: u64 = 0
+}
+
+pub extern service Native {
+    @target(os: "linux")
+    priv fn openssl_sha256(bytes: [u8], @ptr mut output: [u8]) -> u64 = "SHA256"
+    @target(os: "macos")
+    priv fn common_sha256(@ptr bytes: [u8], length: u32, @ptr mut output: [u8]) -> u64 = "CC_SHA256"
+    priv fn metadata(path: std.ffi.CStr, mut info: std.sys.CStat) -> i32 = "lstat"
+    priv fn open(name: std.ffi.CStr, mut db: Slot, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    priv fn close(db: u64) -> i32 = "sqlite3_close_v2"
+    priv fn timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    priv fn prepare(db: u64, sql: std.ffi.CStr, len: i32, mut stmt: Slot, tail: u64) -> i32 = "sqlite3_prepare_v2"
+    priv fn parameters(stmt: u64) -> i32 = "sqlite3_bind_parameter_count"
+    priv fn bind(stmt: u64, index: i32, value: std.ffi.CStr, len: i32, cleanup: u64) -> i32 = "sqlite3_bind_text"
+    priv fn step(stmt: u64) -> i32 = "sqlite3_step"
+    priv fn finish(stmt: u64) -> i32 = "sqlite3_finalize"
+    priv fn text(stmt: u64, index: i32) -> u64 = "sqlite3_column_text"
+    priv fn size(stmt: u64, index: i32) -> i32 = "sqlite3_column_bytes"
+    priv fn columns(stmt: u64) -> i32 = "sqlite3_column_count"
+    priv fn changed(db: u64) -> i32 = "sqlite3_changes"
+    priv fn copy(@ptr mut dst: [u8], src: u64, n: u64) -> u64 = "memcpy"
+}
+
+@derive(Copy, Eq, Show)
+priv enum Issue {
+    Storage,
+    Busy,
+    Invalid,
+    Missing,
+    Denied,
+    Restricted,
+    Conflict,
+    Path,
+    Overlap,
+    Name,
+    Agent,
+    Client,
+    Expiry,
+    Lease,
+    Retry,
+    Cancel,
+    Approval,
+    WriteConfirmation,
+    Body,
+}
+
+priv fn checked(code: i32) fails { Issue } {
+    match code {
+        0 => (),
+        5 | 6 => fail .Busy,
+        19 => fail .Conflict,
+        _ => fail .Storage,
+    }
+}
+
+priv fn disconnect(db: u64) needs { Native } {
+    let _ = Native.close(db)
+}
+
+priv fn connect(path: str) -> u64 needs { Native } fails { Issue } {
+    let db = Slot {}
+    // READWRITE, CREATE, PRIVATECACHE, NOFOLLOW. The profile creates the database
+    // with owner-only permissions before SQLite gets a chance to open it.
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail .Invalid }
+        let code = Native.open(name, mut db, 0x01040006, 0)
+        if code != 0 {
+            if db.raw != 0 { disconnect(db.raw) }
+            fail .Storage
+        }
+    }
+    errdefer disconnect(db.raw)
+    checked(Native.timeout(db.raw, 5000))?
+    db.raw
+}
+
+priv fn finalize(stmt: u64) needs { Native } {
+    let _ = Native.finish(stmt)
+}
+
+// SQLITE_TRANSIENT copies even short inline Blood strings before bind returns.
+// The C strings are scratch allocations, never retained by SQLite.
+priv fn prepare(db: u64, sql: str, args: Vec<str>) -> u64 needs { Native } fails { Issue } {
+    let out = Slot {}
+    provide { std.mem.Arena } {
+        let query = std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail .Storage }
+        checked(Native.prepare(db, query, -1, mut out, 0))?
+        if out.raw == 0 { fail .Storage }
+        errdefer finalize(out.raw)
+        if Native.parameters(out.raw).to_u64() != args.len() { fail .Storage }
+        for i in 0..args.len() {
+            let val = std.ffi.CStr.from_str(args[i]) catch { std.Malformed { .. } => fail .Invalid }
+            checked(Native.bind(out.raw, (i + 1).to_i32(), val, -1, std.u64.MAX))?
+        }
+    }
+    out.raw
+}
+
+priv fn column(stmt: u64, index: i32) -> str needs { Native } fails { Issue } {
+    let ptr = Native.text(stmt, index)
+    if ptr == 0 { fail .Storage }
+    let size = Native.size(stmt, index)
+    if size < 0 || size > 1_048_576 { fail .Storage }
+    if size == 0 { return "" }
+    // SQLite owns the pointer only until the next step, reset or finalize.
+    let n = size.to_u64()
+    let bytes = Vec.filled<u8>(n, 0)
+    let _ = Native.copy(mut bytes, ptr, n)
+    std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail .Storage }
+}
+
+priv fn query(db: u64, sql: str, args: Vec<str>) -> Vec<Vec<str>> needs { Native } fails { Issue } {
+    let stmt = prepare(db, sql, args)?
+    defer finalize(stmt)
+    let rows: Vec<Vec<str>> = []
+    let total: u64 = 0
+    loop {
+        let status = Native.step(stmt)
+        if status == 101 { break }
+        if status != 100 { checked(status)?; fail .Storage }
+        let row: Vec<str> = []
+        for i in 0..Native.columns(stmt).to_u64() {
+            let value = column(stmt, i.to_i32())?
+            total += value.len()
+            if total > 16_777_216 { fail .Storage }
+            row.push(move value)
+        }
+        rows.push(move row)
+    }
+    rows
+}
+
+priv fn apply(db: u64, sql: str, args: Vec<str>) needs { Native } fails { Issue } {
+    let _ = query(db, sql, args)?
+}
+
+priv fn rollback(db: u64) needs { Native } {
+    apply(db, "ROLLBACK", []) ?? ()
+}

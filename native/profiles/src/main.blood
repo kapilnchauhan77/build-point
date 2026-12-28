@@ -1,0 +1,64 @@
+namespace profiles
+
+@derive(std.Json)
+priv struct Request {
+    op: str = ""
+    provider: str = ""
+    name: str = ""
+    path: str = ""
+    confirmed: bool = false
+}
+
+@derive(std.Json)
+priv struct Reply {
+    ok: bool = false
+    error: str = ""
+    accounts: Vec<str> = []
+}
+
+@derive(Copy, Eq, Show)
+priv enum Issue { Request, Confirm, Alias, Location, Storage, Used, Retired, Physical, Missing, Busy }
+
+priv fn message(problem: Issue) -> str {
+    match problem {
+        .Request => "Choose an account action and provider.",
+        .Confirm => "Confirm this account change first.",
+        .Alias => "Use up to 48 letters, numbers, underscores or dashes. Start with a letter or number.",
+        .Location => "Choose an existing account folder you own. Other users must not be able to write to it.",
+        .Storage => "Check the private account folder and its permissions.",
+        .Used => "This alias already has an account reference.",
+        .Retired => "This alias has been retired. Choose a new name to keep earlier sessions separate.",
+        .Physical => "This name belongs to an account directory. Choose a different alias.",
+        .Missing => "There is no matching account reference to remove.",
+        .Busy => "Another account change is in progress. Try again.",
+    }
+}
+
+priv fn manager_home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BUILD_POINT_HOME") is .Some(home) { return home.clone() }
+    let base = std.sys.Env.var("HOME") ?? ""
+    if !absolute(base) { return "" }
+    std.path.join(base, ".local/share/build-point-native")
+}
+
+priv fn handle(input: str, home: str) -> Reply needs { Access } {
+    let .Ok(q) = try std.json.decode<Request>(input) else {
+        return Reply { error: message(.Request) }
+    }
+    run(q, home) catch {
+        std.sys.IoError { .. } => Reply { error: message(.Storage) },
+        e => Reply { error: message(e) },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Identity } {
+        if std.sys.Env.arg(0).is_some() { return 2 }
+        let input = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 32_768 })
+        let .Some(raw) = input.next_line() ?? .None else { return 2 }
+        let json = std.json.encode(handle(raw, manager_home()))
+        let output = std.bytes.of_str("$json\n")
+        if (try std.sys.Stdio.write_out_no_sigpipe(output.view_of())) is .Err(_) { return 1 }
+        0
+    }
+}

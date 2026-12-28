@@ -1,0 +1,137 @@
+namespace point
+
+priv fn setup_test(home: str, dir: str, writable: bool) -> u64 needs { Access } {
+    let project = request(wire.Request {
+        op: "project", path: "$dir/.", title: "One", write: writable,
+    }, home, false)
+    assert project.ok
+    let thread = request(wire.Request { op: "thread", project: project.project, title: "Alpha" }, home, false)
+    assert thread.ok
+    thread.thread
+}
+
+priv fn get_job(home: str) -> wire.Job needs { Access } {
+    let answer = request(wire.Request { op: "claim" }, home, false)
+    assert answer.ok
+    answer.job
+}
+
+test "Point end to end grants strictly separate guest thread, jobs and authority" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-room")?
+        defer tmp.close_quiet()
+        let home = tmp.join("private/profile")?
+        let dir = tmp.join("repo")?
+        std.sys.Fs.create_dir(dir)?
+        let id = setup_test(home, dir, true)
+        let project = request(wire.Request { op: "list" }, home, false).projects[0]
+        assert project.path == std.sys.Fs.resolve(dir)? && project.write
+        let peer = request(wire.Request { op: "thread", project: project.id, title: "Sibling" }, home, false)
+        assert peer.ok && peer.thread != id
+        let sibling = wire.Request { op: "post", thread: peer.thread, body: "unshared", client: "once" }
+        assert request(sibling, home, false).ok
+        let q = wire.Request { op: "grant", name: "Observer", role: "viewer", thread: id }
+        let viewer = request(q, home, false)
+        assert viewer.ok && viewer.token.len() == 64
+        let guest = wire.Request { op: "read", token: viewer.token.clone() }
+        let result = request(guest, home, true)
+        assert result.ok && result.lines.is_empty() && result.thread == id && result.role == "viewer"
+        guest.thread = peer.thread
+        assert !request(guest, home, true).ok
+        guest.thread = id
+        guest.op = "post"
+        guest.client = "once"
+        guest.body = "Shared"
+        assert !request(guest, home, true).ok
+        q.name = "Sam"
+        q.role = "contributor"
+        let plain = request(q, home, false)
+        assert plain.ok
+        guest.token = plain.token.clone()
+        guest.agent = "review"
+        assert !request(guest, home, true).ok
+        guest.agent = ""
+        assert request(guest, home, true).ok
+        q.agents = ["claude"]
+        assert !request(q, home, false).ok
+        q.agents = ["review", "navigator"]
+        let shared = request(q, home, false)
+        assert shared.ok
+        guest.token = shared.token.clone()
+        for op in ["list","claim","complete","heartbeat","fail","retry","project","thread","grant","revoke"] {
+            guest.op = op.clone()
+            assert !request(guest, home, true).ok
+        }
+        guest.op = "post"
+        guest.agents = ["review", "codex"]
+        assert !request(guest, home, true).ok
+        guest.agents = ["review"]
+        guest.account = "me"
+        assert !request(guest, home, true).ok
+        guest.account = ""
+        guest.write = true
+        assert !request(guest, home, true).ok
+        guest.write = false
+        let sent = request(guest, home, true)
+        assert sent.ok && request(guest, home, true).revision == sent.revision
+        let worker = get_job(home)
+        assert worker.id != 0 && worker.thread == id && worker.agent == "review"
+        assert !worker.write && worker.account.is_empty() && worker.session.is_empty()
+        let answer = wire.Request { op: "complete", job: worker.id, lease: worker.lease.clone(), body: "Reviewed ${project.path}" }
+        assert !request(answer, home, true).ok
+        assert request(answer, home, false).ok
+        guest.op = "read"
+        let visible = request(guest, home, true)
+        assert visible.ok && visible.threads.is_empty() && visible.title == "Shared thread"
+        assert visible.grants.is_empty() && visible.jobs.is_empty() && visible.projects.is_empty()
+        assert visible.project == 0 && visible.job.id == 0
+        assert visible.lines.len() == 3 && visible.lines[2].kind == "assistant"
+        assert visible.lines[2].body == "Reviewed [project]"
+        let encoded = std.json.encode(visible)
+        for hidden in [project.path.clone(), worker.lease.clone(), shared.token.clone(), "Sibling", "unshared", "Observer", "Alpha"] {
+            assert !encoded.contains(hidden)
+        }
+        let owner = request(wire.Request { op: "read", thread: id }, home, false)
+        assert owner.ok && owner.lines.len() == 3 && owner.jobs.len() == 1 && owner.grants.len() == 3
+        assert owner.title == "Alpha" && owner.threads[0].title == "Alpha"
+        assert owner.jobs[0].state == "complete" && owner.jobs[0].lease.is_empty()
+        assert owner.jobs[0].body.is_empty() && owner.jobs[0].session.is_empty()
+        assert !std.json.encode(owner).contains(shared.token)
+        let revoke = wire.Request { op: "revoke", grant: shared.grants[0].id }
+        assert request(revoke, home, false).ok
+        assert !request(guest, home, true).ok
+        guest.op = "post"
+        assert !request(guest, home, true).ok
+        guest.op = "read"
+        guest.token = viewer.token.clone()
+        assert request(guest, home, true).ok
+        let file = std.sys.Fs.read(profile(home, false)?)?
+        assert std.bytes.find(file, 0, file.len(), shared.token) == file.len()
+    }
+}
+
+test "Point rolls back a post, receipt and earlier jobs on a later queue failure" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-rollback")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, true)
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        apply(db, """
+            CREATE TRIGGER reject_second BEFORE INSERT ON jobs WHEN NEW.agent='navigator'
+            BEGIN SELECT RAISE(ABORT, 'fixture'); END
+            """, [])?
+        let q = wire.Request { op: "post", thread: id, client: "once", body: "question", agents: ["review","navigator"] }
+        assert !request(q, home, false).ok
+        assert scalar(db, "SELECT count(*) FROM lines", [])? == "0"
+        assert scalar(db, "SELECT count(*) FROM jobs", [])? == "0"
+        assert scalar(db, "SELECT count(*) FROM posts", [])? == "0"
+        apply(db, "DROP TRIGGER reject_second", [])?
+        assert request(q, home, false).ok
+        assert scalar(db, "SELECT count(*) FROM lines", [])? == "1"
+        assert scalar(db, "SELECT count(*) FROM jobs", [])? == "2"
+    }
+}

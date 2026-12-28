@@ -1,0 +1,45 @@
+namespace point
+
+test "Point SQLite keeps mixed UTF-8 and SQL syntax as data and rejects incomplete bindings" {
+    provide { Native } {
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        apply(db, "CREATE TABLE data (body TEXT NOT NULL)", [])?
+        let words = "emoji 🛠️, '); DELETE FROM data; --\nsecond line"
+        apply(db, "INSERT INTO data VALUES(?1)", [words.clone()])?
+        let rows = query(db, "SELECT body, '', 42 FROM data", [])?
+        assert rows.len() == 1
+        assert rows[0][0] == words
+        assert rows[0][1] == ""
+        assert rows[0][2] == "42"
+        assert (try query(db, "SELECT ?1", [])).is_err()
+        assert (try query(db, "SELECT ?1", ["a\0b"])).is_err()
+    }
+}
+
+test "Point SQLite commits survive reopen, rolls back failed work and excludes a second writer" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-sqlite")?
+        defer tmp.close_quiet()
+        let file = tmp.join("test.db")?
+        let db = connect(file)?
+        defer disconnect(db)
+        apply(db, "CREATE TABLE log (id INTEGER PRIMARY KEY, body TEXT UNIQUE)", [])?
+        apply(db, "BEGIN IMMEDIATE", [])?
+        apply(db, "INSERT INTO log(body) VALUES(?)", ["first"])?
+        let second = connect(file)?
+        defer disconnect(second)
+        checked(Native.timeout(second, 0))?
+        let locked = try apply(second, "BEGIN IMMEDIATE", [])
+        assert locked is .Err(.Busy)
+        apply(db, "COMMIT", [])?
+        apply(second, "BEGIN IMMEDIATE", [])?
+        apply(second, "INSERT INTO log(body) VALUES(?)", ["other"])?
+        let rejected = try apply(second, "INSERT INTO log(body) VALUES(?)", ["first"])
+        assert rejected is .Err(.Conflict)
+        rollback(second)
+        let saved = query(second, "SELECT body FROM log", [])?
+        assert saved.len() == 1
+        assert saved[0][0] == "first"
+    }
+}

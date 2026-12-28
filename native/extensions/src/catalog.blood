@@ -1,0 +1,172 @@
+namespace extensions
+
+const SKILL_LIMIT: u64 = 131_072
+const INPUT_LIMIT: u64 = 16_384
+const OUTPUT_LIMIT: u64 = 65_536
+const LIST_LIMIT: u64 = 512
+const BINARY_LIMIT: u64 = 67_108_864
+
+@derive(std.Json)
+priv struct Request {
+    op: str = ""
+    name: str = ""
+    input: str = ""
+    confirmed: bool = false
+}
+
+@derive(std.Json)
+priv struct Response {
+    ok: bool = false
+    error: str = ""
+    skills: Vec<str> = Vec.new<str>()
+    plugins: Vec<str> = Vec.new<str>()
+    text: str = ""
+}
+
+@derive(Copy)
+priv enum Issue { Invalid, Missing, Untrusted, Confirm, Size, Read, Timeout, Child, Encoding }
+
+priv struct Roots {
+    home: str
+    profile: str
+}
+
+priv extern service Metadata {
+    fn capture(path: std.ffi.CStr, mut info: std.sys.CStat) -> i32 = "lstat"
+}
+
+priv bundle Files = { Metadata, std.sys.Fs }
+
+priv fn safe_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 96 || !std.text.is_ascii_alnum(name.byte(0)) ||
+       name.contains("..") || name.ends_with(".") { return false }
+    for i in 1..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' { return false }
+    }
+    true
+}
+
+priv fn absolute(path: str) -> bool {
+    path.starts_with("/") && path != "/" && !path.contains("\0") && !path.contains("\n") &&
+        !path.contains("\r") && path.len() <= 4096
+}
+
+priv fn roots() -> Roots needs { std.sys.Env } fails { Issue } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let profile = std.sys.Env.var("BUILD_POINT_HOME") ?? std.path.join(home, ".local/share/build-point-native")
+    if !absolute(home) || !absolute(profile) { fail .Untrusted }
+    Roots { home, profile }
+}
+
+priv fn owned(path: str) -> bool needs { Metadata } {
+    let .Some(uid) = std.os.current_euid() else { return false }
+    let stat = std.sys.zero_stat()
+    provide { std.mem.Arena } {
+        let .Ok(name) = try std.ffi.CStr.from_str(path) else { return false }
+        Metadata.capture(name, mut stat) == 0 && std.sys.stat_uid(stat) == uid
+    }
+}
+
+// Canonical equality checks every component, not just the final leaf. No
+// recursive scans and no third-party symlinks into a different repository.
+priv fn directory(path: str, private: bool) -> bool needs { Files } {
+    if !absolute(path) { return false }
+    let .Ok(dir) = try std.sys.Fs.lstat(path) else { return false }
+    dir.kind == .Dir && dir.mode & 0o022 == 0 && (!private || dir.mode & 0o7777 == 0o700) &&
+        owned(path) && (std.sys.Fs.resolve(path) ?? "") == path
+}
+
+priv fn file_info(path: str, plugin: bool) -> std.sys.Stat needs { Files } fails { Issue } {
+    let info = std.sys.Fs.lstat(path) catch { _ => fail .Missing }
+    if !absolute(path) || info.kind != .File || info.nlink != 1 || !owned(path) ||
+       (std.sys.Fs.resolve(path) ?? "") != path || (info.mode & 0o7022) != 0 {
+        fail .Untrusted
+    }
+    if plugin {
+        let mode = info.mode & 0o777
+        if mode != 0o700 && mode != 0o500 { fail .Untrusted }
+    } else if info.mode & 0o400 == 0 { fail .Untrusted }
+    info
+}
+
+priv fn skill_roots(r: Roots) -> Vec<str> needs { Files } {
+    let dirs: Vec<str> = []
+    if directory(r.profile, true) {
+        let local = std.path.join(r.profile, "skills")
+        if directory(local, false) { dirs.push(local) }
+    }
+    if directory(r.home, false) {
+        for provider in [".codex", ".claude", ".agents"] {
+            let base = std.path.join(r.home, provider)
+            let skills = std.path.join(base, "skills")
+            if directory(base, false) && directory(skills, false) { dirs.push(skills) }
+        }
+    }
+    dirs
+}
+
+priv fn plugin_root(r: Roots) -> str needs { Files } fails { Issue } {
+    let dir = std.path.join(r.profile, "plugins")
+    if !directory(r.profile, true) || !directory(dir, true) { fail .Untrusted }
+    dir
+}
+
+priv fn skill_file(base: str, name: str) -> str needs { Files } fails { Issue } {
+    if !safe_name(name) { fail .Invalid }
+    let dir = std.path.join(base, name)
+    if !directory(dir, false) { fail .Missing }
+    let file = std.path.join(dir, "SKILL.md")
+    let _ = file_info(file, false)?
+    file
+}
+
+// Skill listing uses file metadata only. Preview never reads an adjacent reference,
+// follows an instruction in Markdown, or launches a program.
+priv fn catalog(r: Roots) -> Response needs { Files } {
+    let result = Response { ok: true }
+    for base in skill_roots(r) {
+        let .Ok(entries) = try std.sys.Fs.list(base) else { continue }
+        for item in entries {
+            if result.skills.len() >= LIST_LIMIT { break }
+            if item.kind != .Dir || item.hidden || !safe_name(item.name) || result.skills.contains(item.name) { continue }
+            if (try skill_file(base, item.name)).is_ok() { result.skills.push(item.name.clone()) }
+        }
+    }
+    if (try plugin_root(r)) is .Ok(base) {
+        let entries = std.sys.Fs.list(base) ?? Vec.new<std.sys.DirEntry>()
+        for item in entries {
+            if result.plugins.len() >= LIST_LIMIT { break }
+            if item.kind != .File || item.hidden || !safe_name(item.name) { continue }
+            if (try verified_plugin(base, item.name)).is_ok() { result.plugins.push(item.name.clone()) }
+        }
+    }
+    result.skills.sort()
+    result.plugins.sort()
+    result
+}
+
+priv fn same(a: std.sys.Stat, b: std.sys.Stat) -> bool {
+    a.file_id() == b.file_id() && a.len == b.len && a.mode == b.mode &&
+        a.changed.ns == b.changed.ns && a.modified.ns == b.modified.ns
+}
+
+priv fn preview(r: Roots, name: str) -> str needs { Files } fails { Issue } {
+    if !safe_name(name) { fail .Invalid }
+    for base in skill_roots(r) {
+        let .Ok(path) = try skill_file(base, name) else { continue }
+        let before = file_info(path, false)?
+        if before.len > SKILL_LIMIT { fail .Size }
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { _ => fail .Read }
+        defer std.sys.Fs.close_quiet(move fd)
+        let info = std.sys.Fs.stat_fd(fd) catch { _ => fail .Read }
+        if !same(before, info) { fail .Untrusted }
+        let bytes = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd, 0, before.len, mut bytes) catch { _ => fail .Read }
+        if n != before.len || !same(before, file_info(path, false)?) { fail .Untrusted }
+        let text = bytes.to_str() catch { _ => fail .Encoding }
+        if text.contains("\0") { fail .Encoding }
+        return text
+    }
+    fail .Missing
+}

@@ -1,0 +1,128 @@
+namespace browser
+
+// GTK4 and WebKitGTK 6 expose C entry points. A single GtkWindow owns the
+// widgets and the callbacks use g_signal_connect_object for lifetime tracking.
+@repr(C)
+@derive(Copy)
+priv struct Value {
+    kind: u64 = 0
+    first: u64 = 0
+    second: u64 = 0
+}
+
+@target(os: "linux")
+priv extern service Gtk {
+    fn init() -> i32 = "gtk_init_check"
+    fn window() -> u64 = "gtk_window_new"
+    fn set_title(win: u64, text: std.ffi.CStr) = "gtk_window_set_title"
+    fn set_size(win: u64, width: i32, height: i32) = "gtk_window_set_default_size"
+    fn set_child(win: u64, child: u64) = "gtk_window_set_child"
+    fn present(win: u64) = "gtk_window_present"
+    fn destroy(win: u64) = "gtk_window_destroy"
+    fn make_loop(context: u64, running: i32) -> u64 = "g_main_loop_new"
+    fn run(events: u64) = "g_main_loop_run"
+    fn quit(events: u64) = "g_main_loop_quit"
+    fn release(events: u64) = "g_main_loop_unref"
+
+    fn box(orientation: i32, spacing: i32) -> u64 = "gtk_box_new"
+    fn add(container: u64, node: u64) = "gtk_box_append"
+    fn button(label: std.ffi.CStr) -> u64 = "gtk_button_new_with_label"
+    fn label(text: std.ffi.CStr) -> u64 = "gtk_label_new"
+    fn label_text(label: u64, text: std.ffi.CStr) = "gtk_label_set_text"
+    fn ellipsize(label: u64, mode: i32) = "gtk_label_set_ellipsize"
+    fn align(label: u64, x: f32) = "gtk_label_set_xalign"
+    fn entry() -> u64 = "gtk_entry_new"
+    fn placeholder(node: u64, text: std.ffi.CStr) = "gtk_entry_set_placeholder_text"
+    fn limit(node: u64, count: i32) = "gtk_entry_set_max_length"
+    fn value(node: u64) -> u64 = "gtk_editable_get_text"
+    fn set(node: u64, text: std.ffi.CStr) = "gtk_editable_set_text"
+    fn position(node: u64, index: i32) = "gtk_editable_set_position"
+    fn select_all(node: u64, start: i32, end: i32) = "gtk_editable_select_region"
+    fn focus(node: u64) -> i32 = "gtk_widget_grab_focus"
+    fn style(node: u64, css: std.ffi.CStr) = "gtk_widget_add_css_class"
+    fn visible(node: u64, state: i32) = "gtk_widget_set_visible"
+    fn valign(node: u64, alignment: i32) = "gtk_widget_set_valign"
+    fn image(name: std.ffi.CStr) -> u64 = "gtk_image_new_from_icon_name"
+    fn pixel_size(image: u64, size: i32) = "gtk_image_set_pixel_size"
+    fn enable(node: u64, state: i32) = "gtk_widget_set_sensitive"
+    fn wide(node: u64, state: i32) = "gtk_widget_set_hexpand"
+    fn tall(node: u64, state: i32) = "gtk_widget_set_vexpand"
+    fn start(node: u64, value: i32) = "gtk_widget_set_margin_start"
+    fn end(node: u64, value: i32) = "gtk_widget_set_margin_end"
+    fn top(node: u64, value: i32) = "gtk_widget_set_margin_top"
+    fn bottom(node: u64, value: i32) = "gtk_widget_set_margin_bottom"
+    fn keys() -> u64 = "gtk_event_controller_key_new"
+    fn phase(node: u64, value: i32) = "gtk_event_controller_set_propagation_phase"
+    fn add_keys(node: u64, keys: u64) = "gtk_widget_add_controller"
+
+    fn put(obj: u64, name: std.ffi.CStr, data: u64) = "g_object_set_data"
+    fn get(obj: u64, name: std.ffi.CStr) -> u64 = "g_object_get_data"
+    fn connect(obj: u64, name: std.ffi.CStr, callback: u64, owner: u64, flags: u32) -> u64 = "g_signal_connect_object"
+    fn unref(obj: u64) = "g_object_unref"
+    fn init_value(mut dest: Value, kind: u64) -> u64 = "g_value_init"
+    fn assign(mut dest: Value, obj: u64) = "g_value_set_object"
+    fn unset(mut dest: Value) = "g_value_unset"
+    fn make(kind: u64, count: u32, @ptr keys: [u64], value: Value) -> u64 = "g_object_new_with_properties"
+    fn bounded_len(src: u64, limit: u64) -> u64 = "strnlen"
+    fn copy(@ptr mut dst: [u8], src: u64, count: u64) -> u64 = "memcpy"
+
+    fn session() -> u64 = "webkit_network_session_new_ephemeral"
+    fn private_session(session: u64) -> i32 = "webkit_network_session_is_ephemeral"
+    fn session_type() -> u64 = "webkit_network_session_get_type"
+    fn view_type() -> u64 = "webkit_web_view_get_type"
+    fn for_view(view: u64) -> u64 = "webkit_web_view_get_network_session"
+    fn settings(view: u64) -> u64 = "webkit_web_view_get_settings"
+    fn inspector(settings: u64, enabled: i32) = "webkit_settings_set_enable_developer_extras"
+    fn popups(settings: u64, enabled: i32) = "webkit_settings_set_javascript_can_open_windows_automatically"
+    fn clipboard(settings: u64, enabled: i32) = "webkit_settings_set_javascript_can_access_clipboard"
+    fn fullscreen(settings: u64, enabled: i32) = "webkit_settings_set_enable_fullscreen"
+    fn playback(settings: u64, required: i32) = "webkit_settings_set_media_playback_requires_user_gesture"
+    fn media(settings: u64, enabled: i32) = "webkit_settings_set_enable_media_stream"
+    fn rtc(settings: u64, enabled: i32) = "webkit_settings_set_enable_webrtc"
+    fn uri(view: u64) -> u64 = "webkit_web_view_get_uri"
+    fn title(view: u64) -> u64 = "webkit_web_view_get_title"
+    fn load(view: u64, url: std.ffi.CStr) = "webkit_web_view_load_uri"
+    fn previous(view: u64) = "webkit_web_view_go_back"
+    fn next(view: u64) = "webkit_web_view_go_forward"
+    fn can_previous(view: u64) -> i32 = "webkit_web_view_can_go_back"
+    fn can_next(view: u64) -> i32 = "webkit_web_view_can_go_forward"
+    fn reload(view: u64) = "webkit_web_view_reload"
+    fn loading(view: u64) -> i32 = "webkit_web_view_is_loading"
+    fn action(decision: u64) -> u64 = "webkit_navigation_policy_decision_get_navigation_action"
+    fn action_request(action: u64) -> u64 = "webkit_navigation_action_get_request"
+    fn response_request(decision: u64) -> u64 = "webkit_response_policy_decision_get_request"
+    fn supported(decision: u64) -> i32 = "webkit_response_policy_decision_is_mime_type_supported"
+    fn request_uri(request: u64) -> u64 = "webkit_uri_request_get_uri"
+    fn ignore(decision: u64) = "webkit_policy_decision_ignore"
+    fn deny(request: u64) = "webkit_permission_request_deny"
+    fn cancel_files(request: u64) = "webkit_file_chooser_request_cancel"
+    fn cancel_auth(request: u64) = "webkit_authentication_request_cancel"
+    fn cancel_download(download: u64) = "webkit_download_cancel"
+
+    @c_symbol("bp_browser_click")
+    fn clicked() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("bp_browser_key")
+    fn key_press() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64) -> i32>
+    @c_symbol("bp_browser_close")
+    fn closed() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("bp_browser_policy")
+    fn policy() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
+    @c_symbol("bp_browser_load")
+    fn changed() -> std.ffi.CFn<fn(u64, i32, u64) -> ()>
+    @c_symbol("bp_browser_notify")
+    fn notify() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("bp_browser_title")
+    fn page_title() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("bp_browser_stopped")
+    fn stopped() -> std.ffi.CFn<fn(u64, i32, u64) -> ()>
+    @c_symbol("bp_browser_failed")
+    fn failed() -> std.ffi.CFn<fn(u64, i32, u64, u64, u64) -> i32>
+    @c_symbol("bp_browser_permission")
+    fn permission() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("bp_browser_chooser")
+    fn chooser() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("bp_browser_auth")
+    fn auth() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("bp_browser_download")
+    fn download() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+}

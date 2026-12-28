@@ -1,0 +1,192 @@
+namespace point
+
+test "Point session leases expire and require explicit retry" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-lease")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let p = project(db, wire.Request { path: tmp.path(), write: true })?
+        let t = thread(db, wire.Request { project: p.project, title: "Test" }, 1)?
+        let who = Principal { thread: t.thread }
+        let _ = post(db, wire.Request { client: "a", agent: "review", body: "check" }, who, 1)?
+        let running = claim(db, 100)?.job
+        assert running.id != 0 && running.body == "check"
+        let q = wire.Request { op: "heartbeat", job: running.id, lease: running.lease.clone() }
+        let _ = finish_job(db, q, 10_000)?
+        assert (try retry_job(db, q, 61_000)).is_err()
+        assert statuses(db, t.thread, 70_000)?[0].state == "expired"
+        assert (try finish_job(db, q, 70_000)).is_err()
+        assert claim(db, 70_001)?.job.id == 0
+        let _ = retry_job(db, q, 70_002)?
+        let current = claim(db, 70_003)?.job
+        assert current.id == running.id && current.lease != running.lease
+        q.op = "complete"
+        q.body = "done"
+        assert (try finish_job(db, q, 70_004)).is_err()
+        q.lease = current.lease.clone()
+        let _ = finish_job(db, q, 70_005)?
+        assert (try finish_job(db, q, 70_006)).is_err()
+        assert (try retry_job(db, q, 70_007)).is_err()
+        assert snapshot(db, who, 0, 70_008)?.lines.len() == 2
+    }
+}
+
+test "Point request rejects guest worker actions before opening any database" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-isolation")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        assert !request(wire.Request { op: "claim" }, home, true).ok
+        assert !std.sys.Fs.exists(home)?
+        assert request(wire.Request { op: "list" }, home, false).ok
+    }
+}
+
+priv fn enqueue(home: str, id: u64, agent: str, client: str, account: str = "") needs { Access } {
+    let q = wire.Request {
+        op: "post", thread: id, account: account.clone(), agent: agent.clone(),
+        body: "$agent request $client", client: client.clone(),
+    }
+    assert request(q, home, false).ok
+}
+
+priv fn completed(home: str, job: wire.Job, session: str = "") -> bool needs { Access } {
+    request(wire.Request {
+        op: "complete", job: job.id, body: "done", lease: job.lease.clone(), session: session.clone(),
+    }, home, false).ok
+}
+
+test "Point isolates providers by thread, account and session while allowing concurrent readers" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-sessions")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        let second = request(wire.Request { op: "thread", project: 1, title: "Second" }, home, false)
+        assert second.ok
+        enqueue(home, id, "codex", "a1", "dev")
+        enqueue(home, id, "codex", "a2", "dev")
+        enqueue(home, id, "codex", "b1", "test")
+        enqueue(home, second.thread, "codex", "c1", "dev")
+        let first = get_job(home)
+        let parallel = get_job(home)
+        let sibling = get_job(home)
+        assert first.body == "codex request a1" && !first.write && first.account == "dev"
+        assert parallel.body == "codex request b1" && parallel.account == "test"
+        assert sibling.thread == second.thread
+        assert get_job(home).id == 0
+        let session = "01234567-89ab-4def-8123-456789abcdef"
+        let other = "12345678-9abc-4ef0-8123-456789abcdef"
+        assert !completed(home, first, "")
+        assert !completed(home, first, "not a provider session")
+        assert completed(home, first, session)
+        assert !completed(home, sibling, session)
+        assert completed(home, sibling, other)
+        assert !completed(home, parallel, "01234567-89AB-4DEF-8123-456789ABCDEF")
+        let resumed = get_job(home)
+        assert resumed.body == "codex request a2" && resumed.session == session
+        assert !completed(home, resumed, other)
+        assert completed(home, resumed, session)
+        let failure = wire.Request { op: "fail", job: parallel.id, lease: parallel.lease.clone(), error: "Unavailable" }
+        assert request(failure, home, false).ok
+        assert get_job(home).id == 0
+        let detail = request(wire.Request { op: "read", thread: id }, home, false)
+        assert detail.jobs[0].state == "failed" && detail.jobs[0].error == "Unavailable"
+        assert !std.json.encode(detail).contains(session)
+        assert request(wire.Request { op: "retry", job: parallel.id }, home, false).ok
+        let fresh = get_job(home)
+        assert fresh.id == parallel.id && fresh.lease != parallel.lease
+        assert fresh.session.is_empty()
+        assert !request(failure, home, false).ok
+    }
+}
+
+test "Point one project writer excludes readers from that project without stalling others" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-projects")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let one_dir = tmp.join("one")?
+        let two_dir = tmp.join("two")?
+        std.sys.Fs.create_dir(one_dir)?
+        std.sys.Fs.create_dir(two_dir)?
+        let a = setup_test(home, one_dir, true)
+        let b = setup_test(home, two_dir, true)
+        let other = request(wire.Request { op: "thread", project: 1, title: "Same project" }, home, false)
+        assert other.ok
+        enqueue(home, a, "review", "r")
+        enqueue(home, other.thread, "codex", "w")
+        enqueue(home, a, "navigator", "n")
+        enqueue(home, b, "codex", "independent")
+        let reader = get_job(home)
+        assert !reader.write && reader.agent == "review"
+        let independent = get_job(home)
+        assert independent.thread == b && independent.write
+        assert get_job(home).id == 0
+        assert completed(home, reader)
+        let writer = get_job(home)
+        assert writer.thread == other.thread && writer.write && writer.project != independent.project
+        assert get_job(home).id == 0
+        assert completed(home, writer, "01234567-89ab-4def-8123-456789abcdef")
+        let next = get_job(home)
+        assert next.agent == "navigator" && next.thread == a && !next.write
+        assert completed(home, next)
+        enqueue(home, a, "codex", "moved")
+        std.sys.Fs.rename(one_dir, tmp.join("saved")?)?
+        std.sys.Fs.create_dir(one_dir)?
+        assert get_job(home).id == 0
+        let detail = request(wire.Request { op: "read", thread: a }, home, false)
+        assert detail.ok && detail.jobs[0].state == "failed"
+    }
+}
+
+test "Point fleet is owner-only and cancellation fences queued and in-flight results" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-fleet")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, true)
+        let path = std.sys.Fs.resolve(repo)?
+        let sibling = request(wire.Request { op: "thread", project: 1, title: "Sibling $path" }, home, false)
+        assert sibling.ok
+        let guest = request(wire.Request { op: "grant", name: "Sam", role: "contributor", thread: id }, home, false)
+        assert guest.ok
+        enqueue(home, id, "codex", "first")
+        enqueue(home, sibling.thread, "claude", "second")
+        let run = get_job(home)
+        let query = wire.Request { op: "fleet", token: guest.token.clone() }
+        assert !request(query, home, true).ok
+        let fleet = request(query, home, false)
+        assert fleet.ok && fleet.projects.len() == 1 && fleet.threads.len() == 2
+        assert fleet.jobs.len() == 2 && fleet.grants.is_empty() && fleet.lines.is_empty()
+        assert fleet.projects[0].path.is_empty() && fleet.projects[0].write
+        let summary = std.json.encode(fleet)
+        assert !summary.contains(path) && !summary.contains(guest.token)
+        assert !summary.contains(run.lease) && !summary.contains(run.body)
+        for job in fleet.jobs {
+            assert job.project == 1 && job.body.is_empty() && job.session.is_empty() && job.lease.is_empty()
+            let action = wire.Request { op: "cancel", job: job.id, token: guest.token.clone() }
+            assert !request(action, home, true).ok
+            action.thread = job.thread + 1
+            assert !request(action, home, false).ok
+            action.thread = job.thread
+            assert request(action, home, false).ok
+            action.op = "retry"
+            assert !request(action, home, false).ok
+        }
+        assert !completed(home, run, "01234567-89ab-4def-8123-456789abcdef")
+        let beat = wire.Request { op: "heartbeat", job: run.id, lease: run.lease.clone() }
+        assert !request(beat, home, false).ok
+        assert get_job(home).id == 0
+        let state = request(query, home, false)
+        assert state.ok && state.jobs[0].state == "cancelled" && state.jobs[1].state == "cancelled"
+        let view = request(wire.Request { op: "read", thread: id }, home, false)
+        assert view.lines.len() == 1 && view.jobs[0].state == "cancelled"
+    }
+}

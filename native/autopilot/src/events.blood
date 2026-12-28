@@ -1,0 +1,95 @@
+namespace autopilot
+
+priv fn transitioned(plan: Plan, task: wire.Job) -> bool {
+    for old in plan.tasks {
+        if old.id == task.id { return old.phase != task.state || old.started != task.started }
+    }
+    task.id > plan.highest || task.updated > plan.through
+}
+
+// Compare the latest 80 task statuses supplied by the owner-only fleet view.
+// A retry can have the same task ID but a different start time.
+priv fn observe(mut plan: Plan, tasks: Vec<wire.Job>, own: Vec<u64>, head: str,
+                baseline: bool) -> Note {
+    let event = Note {}
+    if plan.rule.events.contains("head") && !head.is_empty() {
+        if !baseline && plan.head != head { event.head = head.clone() }
+        plan.head = head.clone()
+    }
+    if !plan.rule.events.contains("failed") && !plan.rule.events.contains("completed") {
+        return event
+    }
+    let highest = plan.highest
+    let through = plan.through
+    let marks: Vec<Mark> = []
+    let phases: Vec<str> = ["running", "queued", "complete", "failed", "expired", "cancelled"]
+    for task in tasks {
+        if task.project != plan.project || task.id == 0 || marks.len() >= 80 { continue }
+        let phase = task.state
+        if !phases.contains(phase) { continue }
+        highest = std.num.max(highest, task.id)
+        through = std.num.max(through, task.updated)
+        marks.push(Mark { id: task.id, phase: phase.clone(), started: task.started })
+        if baseline || own.contains(task.line) || !transitioned(plan, task) { continue }
+        if phase == "complete" && plan.rule.events.contains("completed") {
+            event.completed += 1
+        } else if (phase == "expired" || phase == "failed") && plan.rule.events.contains("failed") {
+            event.failed += 1
+        }
+    }
+    plan.highest = highest
+    plan.through = through
+    plan.tasks = marks
+    event
+}
+
+priv fn has_change(note: Note) -> bool {
+    !note.head.is_empty() || note.failed != 0 || note.completed != 0
+}
+
+priv fn ready(plan: Plan, now: u64) -> bool {
+    plan.rule.enabled && (plan.posted == 0 || now < plan.posted || now - plan.posted >= QUIET_MS)
+}
+
+priv fn prepare(mut state: State, index: u64, note: Note) fails { Issue } {
+    if note.serial != 0 || state.plans[index].pending.serial != 0 || !has_change(note) ||
+       state.serial == std.u64.MAX { fail .Storage }
+    state.serial += 1
+    let pending = note.clone()
+    pending.serial = state.serial
+    state.plans[index].pending = pending
+}
+
+priv fn outgoing(plan: Plan, epoch: str) -> wire.Request fails { Issue } {
+    let note = plan.pending
+    if !plan.rule.enabled || !valid(plan.rule) || note.serial == 0 || !has_change(note) ||
+       note.failed > 80 || note.completed > 80 { fail .Storage }
+    let serial = note.serial
+    let q = wire.Request {
+        op: "post", thread: plan.rule.thread, client: "bp-watch-$epoch-$serial",
+        body: "Project update ·",
+    }
+    if !note.head.is_empty() {
+        if !plan.rule.events.contains("head") || !object_id(note.head) { fail .Storage }
+        let short = note.head[0..12]
+        q.body.push(" Git HEAD moved to $short.")
+        q.agents = plan.rule.agents.clone()
+    }
+    let done = note.completed
+    let failed = note.failed
+    if done == 1 { q.body.push(" One task finished.") }
+    if done > 1 { q.body.push(" $done tasks finished.") }
+    if failed == 1 { q.body.push(" One task failed or expired.") }
+    if failed > 1 { q.body.push(" $failed tasks failed or expired.") }
+    q
+}
+
+priv fn delivered(mut state: State, index: u64, line: u64, now: u64) fails { Issue } {
+    if line == 0 || state.plans[index].pending.serial == 0 { fail .Core }
+    if !state.plans[index].pending.head.is_empty() && !state.plans[index].rule.agents.is_empty() {
+        if state.own.len() >= 128 { state.own = state.own.slice(1, state.own.len()) }
+        state.own.push(line)
+    }
+    state.plans[index].pending = Note {}
+    state.plans[index].posted = now
+}

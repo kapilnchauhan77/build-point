@@ -1,0 +1,170 @@
+namespace studio
+
+priv fn centered(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: u32, face: u8) {
+    v.row(key, ui.Box { justify: .Center }) { mut v =>
+        label(mut v, "line", text, size, color, face)
+    }
+}
+
+priv fn empty(s: State, mut v: ui.View<Msg>) {
+    v.col("empty", ui.Box { h: .Fill, justify: .Center, gap: 13.0 }) { mut v =>
+        if !s.live {
+            centered(mut v, "wait", "Connecting…", 18.0, MUTED, ui.FACE_MEDIUM)
+        } else if s.project == 0 && !guest(s) {
+            centered(mut v, "k", "BUILD POINT", 12.0, PRIMARY, ui.FACE_SEMIBOLD)
+            centered(mut v, "head", "Start with a project", 28.0, TEXT, ui.FACE_SEMIBOLD)
+            centered(mut v, "subtitle", "Open a local folder or join a teammate’s thread.", 15.0, MUTED, ui.FACE_REGULAR)
+            v.spacer("gap", .Fill, .Fixed(6.0))
+            v.row("actions", ui.Box { justify: .Center, gap: 10.0 }) { mut v =>
+                action(mut v, "open", "Open a project", .Fixed(145.0), .Show(.Project), .Primary, 40.0)
+                action(mut v, "join", "Join thread", .Fixed(123.0), .Show(.Join), .Plain, 40.0)
+            }
+        } else if s.thread == 0 {
+            centered(mut v, "head", "Start a thread", 24.0, TEXT, ui.FACE_SEMIBOLD)
+            v.row("cta", ui.Box { justify: .Center }) { mut v =>
+                action(mut v, "create", "+  New thread", .Fixed(144.0), .Show(.Thread), .Primary, 40.0)
+            }
+        } else if can_post(s) {
+            centered(mut v, "head", "What should we work on?", 23.0, TEXT, ui.FACE_SEMIBOLD)
+            centered(mut v, "detail", "Write a note or choose agents to work together.", 14.0, MUTED, ui.FACE_REGULAR)
+        } else {
+            centered(mut v, "wait", "Waiting for the first message", 17.0, MUTED, ui.FACE_MEDIUM)
+        }
+    }
+}
+
+// Wrap explicit lines and long unbroken output without splitting UTF-8.
+priv fn wrap(value: str, cols: u64, limit: u64) -> Vec<str> {
+    let result: Vec<str> = []
+    for line in value.split("\n") {
+        let bytes = std.bytes.of_str(line)
+        if line.is_empty() { result.push("") }
+        let at = 0u64
+        while at < line.len() && result.len() < limit {
+            let next = ui.tokens.wrap_break(line, at, line.len(), cols)
+            if next.next <= at || next.end > line.len() { break }
+            let .Ok(segment) = try bytes.to_str_range(at, next.end) else { break }
+            result.push(move segment)
+            at = next.next
+        }
+        if result.len() >= limit { break }
+    }
+    result
+}
+
+priv fn chip(s: State, mut v: ui.View<Msg>, name: str, w: f32) {
+    if !can_run(s, name) { return }
+    let active = s.targets.contains(name)
+    action(mut v, name, agent_label(name), .Fixed(w), .Agent(name.clone()), if active { .Active } else { .Plain }, 29.0)
+}
+
+priv fn composer(s: State, mut v: ui.View<Msg>) {
+    if !can_post(s) {
+        label(mut v, "viewer", "You have view-only access.", 14.0, MUTED)
+        return
+    }
+    let style = card(mut v)
+    v.col("composer-${s.thread}", ui.Box { style, gap: 9.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        v.row("targets", row(5.0)) { mut v =>
+            if !guest(s) || !s.snapshot.agents.is_empty() { kicker(mut v, "agents", "AGENTS") }
+            chip(s, mut v, "claude", 72.0)
+            chip(s, mut v, "codex", 66.0)
+            chip(s, mut v, "review", 72.0)
+            chip(s, mut v, "navigator", 87.0)
+            gap(mut v, "sp")
+            if s.targets.is_empty() {
+                label(mut v, "mode", "Note only", 12.0, MUTED)
+            } else if s.targets.contains("claude") || s.targets.contains("codex") {
+                let account = if s.targets.contains("claude") && s.targets.contains("codex") { "Accounts" }
+                    else if s.targets.contains("claude") { short(active_alias(s, "claude"), 11) }
+                    else { short(active_alias(s, "codex"), 11) }
+                action(mut v, "account", account, .Fixed(108.0), .Show(.Accounts), .Quiet, 29.0)
+            } else {
+                label(mut v, "mode", "Local agents", 12.0, PRIMARY)
+            }
+        }
+        v.row("entry", row(8.0)) { mut v =>
+            let hint = if s.targets.is_empty() { "Write a message…" } else { "Ask the selected agents…" }
+            let spec = field(mut v, .Fill, 42.0)
+            v.field("message", hint, s.draft, spec, |move text| .Draft(move text))
+            v.on_key(.Enter, ui.Mods {}, .Send)
+            let sending = s.pending.op == "post" || s.busy == "post"
+            let send = if sending { "Sending" } else if s.targets.len() > 1 { "Send · ${s.targets.len()}" } else { "Send" }
+            action(mut v, "send", send, .Fixed(88.0), .Send, if sending { .Active } else { .Primary }, 42.0)
+        }
+    }
+}
+
+priv fn message(s: State, mut v: ui.View<Msg>, line: wire.Line, cols: u64, limit: u64) {
+    let lines = wrap(line.body, cols, limit + 1)
+    let agent = line.kind != "user" && line.kind != "guest"
+    let author = if agent { agent_label(line.author) } else { short(line.author, 28) }
+    let tint = if agent { agent_color(line.author) } else if line.kind == "guest" { BLUE } else { TEXT }
+    v.col("line-${line.id}", ui.Box { gap: 6.0 }) { mut v =>
+        v.row("by", row()) { mut v =>
+            let marker = fill(mut v, tint, 4.0)
+            block(mut v, "marker", .Fixed(7.0), .Fixed(7.0), marker)
+            label(mut v, "author", author, 14.0, tint, ui.FACE_SEMIBOLD)
+            if agent { kicker(mut v, "tag", "AGENT") }
+            if line.kind == "guest" {
+                kicker(mut v, "tag", "GUEST")
+                if !guest(s) {
+                    action(mut v, "run", "Run with…", .Fixed(90.0), .Detail(line.id), .Active, 26.0)
+                }
+            }
+            gap(mut v, "gap")
+            let read = if lines.len() > limit { "Read full message" } else { "Copy" }
+            let action_kind = if lines.len() > limit { Msg.Detail(line.id) } else { Msg.CopyText(line.id) }
+            action(mut v, "read", read, .Fixed(if lines.len() > limit { 137.0 } else { 57.0 }), move action_kind, .Subtle, 24.0)
+        }
+        v.col("body", ui.Box { gap: 4.0 }) { mut v =>
+            for i in 0..std.num.min(lines.len(), limit) {
+                label(mut v, "line-$i", lines[i], 14.5, if agent { MUTED } else { TEXT })
+            }
+        }
+    }
+}
+
+priv fn transcript(s: State, mut v: ui.View<Msg>) {
+    let cols = std.num.max(34u64, ((v.width() - 350.0) / 8.7).to_u64())
+    let count = s.snapshot.lines.len()
+    if count == 0 || s.page_offset >= count { empty(s, mut v); return }
+    let end = count - s.page_offset
+    let limit = if v.height() < 675.0 { 4u64 } else { 7u64 }
+    let max_height = std.num.max(155.0, v.height() - 319.0)
+    let used = 0.0
+    let start = end
+    while start > 0 && end - start < 12 {
+        let n = wrap(s.snapshot.lines[start - 1].body, cols, limit).len()
+        let h = 49.0 + n.to_f32() * 22.0
+        if used + h > max_height && start < end { break }
+        used += h
+        start -= 1
+    }
+    if start > 0 || s.page_offset > 0 || s.previous || s.snapshot.before != 0 {
+        v.row("history", row(5.0)) { mut v =>
+            if start > 0 { action(mut v, "older", "Earlier", .Fixed(73.0), .Older, .Plain, 26.0) }
+            else if s.snapshot.before != 0 { action(mut v, "load", "Load earlier", .Fixed(111.0), .LoadEarlier, .Plain, 26.0) }
+            gap(mut v, "space")
+            label(mut v, "visible", "${start + 1}–$end of $count", 12.0, SUBTLE)
+            if s.page_offset > 0 {
+                action(mut v, "newer", "Newer", .Fixed(71.0), .Newer, .Plain, 26.0)
+                if !s.previous { action(mut v, "latest", "Latest", .Fixed(71.0), .Latest, .Active, 26.0) }
+            }
+            if s.previous { action(mut v, "jump", "Back to latest", .Fixed(121.0), .FetchLatest, .Active, 26.0) }
+        }
+    }
+    v.scroll("transcript-${s.thread}", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>
+        for i in start..end { message(s, mut v, s.snapshot.lines[i], cols, limit) }
+    }
+}
+
+priv fn conversation(s: State, mut v: ui.View<Msg>) {
+    transcript(s, mut v)
+    if s.thread == 0 { return }
+    let active = active_count(s.snapshot.jobs)
+    if active > 0 {
+        label(mut v, "running", "$active active · Work continues after you close this window.", 12.5, PRIMARY)
+    }
+    composer(s, mut v)
+}

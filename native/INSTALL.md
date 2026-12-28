@@ -1,0 +1,29 @@
+# Install Build Point Native
+
+Build on the machine that will run the app. Use Linux x86-64 with a Wayland session or an Apple silicon Mac. The native edition has its own profile at `~/.local/share/build-point-native` by default. It leaves existing desktop editions in place.
+
+## Build and verify
+
+Start from the repository root. On macOS, install the Xcode Command Line Tools. On Linux, install Clang 19+, pkg-config, unzip, a Vulkan driver and the development packages for Wayland, XKBCommon, XCB, HarfBuzz, Fontconfig, FreeType, GTK 4.10+, WebKitGTK 6, SQLite and OpenSSL. Both platforms need Git, curl and tar for a fresh build.
+
+```sh
+bash native/tools/build.sh --tests
+dist/native/build-point-worker-smoke
+dist/native/build-point-extensions-smoke
+bash native/tools/install.sh
+```
+
+The two smoke tests use isolated fixtures. Omit `--tests` and both smoke commands for an ordinary build. Only the nine application executables and their resources are installed.
+
+The build bootstraps Blood 0.0.25 into the checkout, fetches dependencies pinned by `native/package.lock`, then compiles every target with `--frozen --release`. Set `BLOOD_BIN` to the absolute executable in an extracted official compiler archive to reuse it. Blood honors `BLOOD_PKG_CACHE` and `BLOOD_PKG_OFFICIAL_REPO`. The Linux script verifies its pinned wgpu-native SDK. For offline setup, supply `BP_WGPU_ARCHIVE` and `BP_WGPU_LICENSE` as paths to the matching zip and MIT license.
+
+## Open or update
+
+Launch **Build Point Native** from the app menu or run `~/.local/bin/build-point-native`. The same bin directory contains `build-point-core`, `build-point-worker`, `build-point-browser`, `build-point-accessory`, `build-point-mobile`, `build-point-autopilot`, `build-point-extensions` and `build-point-profiles`. The installer refuses conflicting commands. Install as your own user. For a disposable packaging check, set `DESTDIR` to a private absolute directory to stage a copy under `$DESTDIR$HOME`.
+
+Repeat the build and install commands to update. Installation uses the local build and verifies its checksums. The release name combines `native/VERSION` with a digest of those files. There is no background updater.
+
+- **Linux** installs under `~/.local/opt/build-point-native/releases/` and switches `current` atomically. Restart running windows to switch releases. Prior releases remain available there.
+- **macOS** installs a locally ad hoc signed `~/Applications/Build Point Native.app`. Quit the app and its helpers before updating. The previous bundle is saved under `~/Library/Application Support/BuildPointNative/Releases/`. To roll back, quit, move the current bundle aside and restore the saved bundle to the same Applications path.
+
+Optional Wayland actions use `slurp` and `grim` for region capture, `wtype` for typing and `espeak-ng` or `espeak` for speech. macOS uses system tools and may require Screen Recording or Accessibility access. Local dictation requires `whisper-cli`, a local model file at `BUILD_POINT_WHISPER_MODEL`, and `arecord` on Linux or `ffmpeg` on macOS. The model must be available in the environment that starts the app.

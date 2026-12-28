@@ -1,0 +1,105 @@
+namespace accessory
+
+@target(os: "linux")
+priv extern service Picker {
+    fn init() -> i32 = "gtk_init_check"
+    fn dialog() -> u64 = "gtk_file_dialog_new"
+    fn title(dialog: u64, title: std.ffi.CStr) = "gtk_file_dialog_set_title"
+    fn choose(dialog: u64, parent: u64, cancel: u64, callback: u64, data: u64) = "gtk_file_dialog_select_folder"
+    fn finish(dialog: u64, result: u64, error: u64) -> u64 = "gtk_file_dialog_select_folder_finish"
+    fn path(file: u64) -> Option<std.ffi.CStr> = "g_file_get_path"
+    fn free(ptr: u64) = "g_free"
+    fn unref(obj: u64) = "g_object_unref"
+    fn put(obj: u64, name: std.ffi.CStr, data: u64) = "g_object_set_data"
+    fn get(obj: u64, name: std.ffi.CStr) -> u64 = "g_object_get_data"
+    fn events(context: u64, running: i32) -> u64 = "g_main_loop_new"
+    fn run(events: u64) = "g_main_loop_run"
+    fn quit(events: u64) = "g_main_loop_quit"
+    fn release(events: u64) = "g_main_loop_unref"
+    fn cancellable() -> u64 = "g_cancellable_new"
+    fn cancel(token: u64) = "g_cancellable_cancel"
+    fn timer(seconds: u32, callback: u64, data: u64) -> u32 = "g_timeout_add_seconds"
+    fn remove(id: u32) -> i32 = "g_source_remove"
+    @c_symbol("bp_folder_selected")
+    fn selected() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("bp_folder_timeout")
+    fn timeout() -> std.ffi.CFn<fn(u64) -> i32>
+}
+
+@target(os: "macos")
+priv extern service Panel {
+    fn choose(@ptr mut buf: [u8], capacity: u64) -> i32 = "bp_folder_open"
+}
+
+@c_fn("bp_folder_selected")
+pub fn selected(dialog: u64, result: u64, _data: u64) needs { Picker } {
+    if std.os.target() is .Linux {
+        let file = Picker.finish(dialog, result, 0)
+        let events = Picker.get(dialog, c"events")
+        if events == 0 {
+            if file != 0 { Picker.unref(file) }
+            return
+        }
+        Picker.put(dialog, c"file", file)
+        Picker.quit(events)
+    }
+}
+
+@c_fn("bp_folder_timeout")
+pub fn expire(dialog: u64) -> i32 needs { Picker } {
+    if std.os.target() is .Linux {
+        Picker.put(dialog, c"expired", 1)
+        Picker.quit(Picker.get(dialog, c"events"))
+    }
+    0
+}
+
+priv fn linux_folder() -> str needs { Picker } fails { Issue } {
+    if Picker.init() == 0 { fail .Unavailable }
+    let dialog = Picker.dialog()
+    defer Picker.unref(dialog)
+    let token = Picker.cancellable()
+    defer Picker.unref(token)
+    let events = Picker.events(0, 0)
+    defer Picker.release(events)
+    Picker.put(dialog, c"events", events)
+    Picker.title(dialog, c"Choose a folder for Build Point")
+    let timer = Picker.timer(120, Picker.timeout().raw(), dialog)
+    Picker.choose(dialog, 0, token, Picker.selected().raw(), 0)
+    Picker.run(events)
+    Picker.put(dialog, c"events", 0)
+    if Picker.get(dialog, c"expired") != 0 {
+        Picker.cancel(token)
+        fail .Timeout
+    }
+    let _ = Picker.remove(timer)
+    let file = Picker.get(dialog, c"file")
+    if file == 0 { fail .Folder }
+    defer Picker.unref(file)
+    let .Some(path) = Picker.path(file) else { fail .Folder }
+    defer Picker.free(path.as_ptr())
+    if path.len() > 4096 { fail .Folder }
+    path.to_str() catch { _ => fail .Folder }
+}
+
+priv fn pick() -> str needs { Picker, Panel } fails { Issue } {
+    if std.os.target() is .Linux { return linux_folder()? }
+    if std.os.target() is .MacOs {
+        let bytes = Vec.filled<u8>(4097, 0)
+        let n = Panel.choose(mut bytes, 4097)
+        if n < 0 { fail .Timeout }
+        if n == 0 || n > 4096 { fail .Folder }
+        return std.text.from_utf8_slice(bytes[0..n.to_u64()]) catch { _ => fail .Folder }
+    }
+    fail .Unavailable
+}
+
+priv fn folder() -> str needs { std.sys.Fs, Picker, Panel } fails { Issue } {
+    let raw = pick()?
+    if !raw.starts_with("/") { fail .Folder }
+    let path = std.sys.Fs.resolve(raw) catch { _ => fail .Folder }
+    if path.len() > 4096 || path.contains("\n") || path.contains("\r") { fail .Folder }
+    let info = std.sys.Fs.stat(path) catch { _ => fail .Folder }
+    if info.kind != .Dir { fail .Folder }
+    path
+}

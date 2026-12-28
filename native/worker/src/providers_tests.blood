@@ -1,0 +1,63 @@
+namespace worker
+
+const SESSION: str = "11111111-2222-4333-a444-555555555555"
+const OTHER: str = "bbbbbbbb-2222-4333-a444-555555555555"
+
+test "provider arguments never contain a prompt or implicit resume" {
+    let job = wire.Job { agent: "codex", body: "--not-a-flag\nshow an example" }
+    let first = provider_args(job)?
+    assert first.contains("read-only") && first.contains("--json")
+    assert !first.contains("resume") && !first.contains(job.body)
+    assert first[first.len() - 1] == "-"
+    job.write = true
+    job.session = SESSION
+    let next = provider_args(job)?
+    assert next.contains("workspace-write") && next[next.len() - 3] == "resume"
+    assert next[next.len() - 2] == SESSION && next[next.len() - 1] == "-"
+    job.agent = "claude"
+    let tools = provider_args(job)?
+    assert tools.contains("--resume") && tools.contains(SESSION) && tools.contains("Read,Glob,Grep")
+    assert !tools.contains("Bash") && !tools.contains(job.body)
+}
+
+test "provider and account selectors cannot inject paths or arguments" {
+    for selector in ["--last", "latest", "../name", "a/b", "a--b=", "λ"] {
+        assert !valid_account(selector) || selector == "latest"
+        let bad = wire.Job { agent: "codex", session: selector.clone() }
+        assert (try provider_args(bad)).is_err()
+    }
+    assert valid_account("") && valid_account("office-2_b")
+    assert !valid_account("0123456789012345678901234567890123456789012345678")
+    assert (try provider_args(wire.Job { agent: "other" })).is_err()
+}
+
+test "Codex retains only public completed assistant text and the precise session" {
+    let raw = """
+        {"type":"thread.started","thread_id":"11111111-2222-4333-a444-555555555555"}
+        {"type":"turn.started"}
+        {"type":"item.completed","item":{"type":"reasoning","text":"hidden"}}
+        {"type":"item.completed","item":{"type":"command_execution","text":"hidden"}}
+        {"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"earlier"}}
+        {"type":"item.completed","item":{"type":"agent_message","text":"Hello · 世界"}}
+        {"type":"turn.completed"}
+        """
+    let parsed = codex_reply(raw, "")?
+    assert parsed.body == "Hello · 世界" && parsed.session == SESSION
+    assert codex_reply(raw, SESSION)?.body == parsed.body
+    assert (codex_reply(raw, OTHER) ?? Answer { body: "" }).body.is_empty()
+    assert (codex_reply(raw.replace("turn.completed", "turn.failed"), "") ?? Answer { body: "" }).body.is_empty()
+    assert (codex_reply(raw.replace("turn.completed", "something.else"), "") ?? Answer { body: "" }).body.is_empty()
+    assert (codex_reply(raw.replace("agent_message", "tool"), "") ?? Answer { body: "" }).body.is_empty()
+    assert (codex_reply(raw.replace(SESSION, "--last"), "") ?? Answer { body: "" }).body.is_empty()
+}
+
+test "Claude validates success and exact resumed session" {
+    let raw = """
+        {"type":"result","subtype":"success","is_error":false,"result":"Reply","session_id":"11111111-2222-4333-a444-555555555555"}
+        """
+    let parsed = claude_reply(raw, "")?
+    assert parsed.session == SESSION && parsed.body == "Reply"
+    assert (claude_reply(raw, OTHER) ?? Answer { body: "" }).body.is_empty()
+    assert (claude_reply(raw.replace("false","true"), SESSION) ?? Answer { body: "" }).body.is_empty()
+    assert (claude_reply(raw.replace("success","error"), SESSION) ?? Answer { body: "" }).body.is_empty()
+}

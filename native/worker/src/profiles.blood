@@ -1,0 +1,142 @@
+namespace worker
+
+priv fn absolute(path: str) -> bool {
+    path.starts_with("/") && path != "/" && path.len() <= 4096 &&
+        !path.contains("\0") && !path.contains("\n") && !path.contains("\r")
+}
+
+priv fn beneath(path: str, root: str) -> bool {
+    path == root || path.starts_with("$root/")
+}
+
+priv fn data_home() -> str needs { std.sys.Env } fails { Problem } {
+    let home = if std.sys.Env.var("BUILD_POINT_HOME") is .Some(custom) {
+        custom.clone()
+    } else {
+        let dir = std.sys.Env.var("HOME") ?? ""
+        if !absolute(dir) { fail .Profile }
+        std.path.join(dir, ".local/share/build-point-native")
+    }
+    if !absolute(home) { fail .Profile }
+    home
+}
+
+priv fn private_dir(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let dir = std.sys.Fs.lstat(path) catch { _ => fail .Profile }
+    if dir.kind != .Dir || (dir.mode & 0o777) != 0o700 { fail .Profile }
+    std.sys.Fs.resolve(path) catch { _ => fail .Profile }
+}
+
+priv fn checked_project(path: str, home: str) needs { std.sys.Fs } fails { Problem } {
+    if !absolute(path) || beneath(path, home) || beneath(home, path) { fail .Project }
+    let real = std.sys.Fs.resolve(path) catch { _ => fail .Project }
+    let dir = std.sys.Fs.stat(real) catch { _ => fail .Project }
+    if path != real || dir.kind != .Dir { fail .Project }
+}
+
+// Treat all entries, including broken symlinks, as occupied. Only ENOENT
+// permits use of the corresponding account name.
+priv fn require_absent(path: str) needs { std.sys.Fs } fails { Problem } {
+    let _ = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        _ => fail .Profile,
+    }
+    fail .Profile
+}
+
+// Resolve only an explicit owner-approved mapping or its dedicated directory.
+// Never copy authentication files, discover accounts or switch a failed alias
+// to the default login. The approved source may live outside the app profile.
+priv fn profile_dir(home: str, job: wire.Job) -> str needs { std.sys.Fs } fails { Problem } {
+    if job.agent != "codex" && job.agent != "claude" || !valid_account(job.account) { fail .Profile }
+    if job.account.is_empty() { return "" }
+    let profiles = private_dir(std.path.join(home, "accounts"))?
+    // A removal publishes a tombstone before unlinking its mapping. Read
+    // both under the profile manager's lock, including after a crash.
+    let lock = std.sys.Fs.open(profiles, .ReadNonBlockNoFollow) catch { _ => fail .Profile }
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .SharedNonBlocking) catch { _ => fail .Profile }
+    let provider = private_dir(std.path.join(profiles, job.agent))?
+    let dedicated = std.path.join(provider, job.account)
+    require_absent("$dedicated.retired")?
+    let mapping = "$dedicated.path"
+    let file = std.sys.Fs.lstat(mapping) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return private_dir(dedicated)?,
+        _ => fail .Profile,
+    }
+    require_absent(dedicated)?
+    if file.kind != .File || file.nlink != 1 || (file.mode & 0o777) != 0o600 { fail .Profile }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(mapping, 4097) catch { _ => fail .Profile }
+    let line = bytes.to_str() catch { _ => fail .Profile }
+    let dir = line.trim()
+    if !absolute(dir) || (line != dir && line != "$dir\n") { fail .Profile }
+    let real = std.sys.Fs.resolve(dir) catch { _ => fail .Profile }
+    let info = std.sys.Fs.lstat(real) catch { _ => fail .Profile }
+    if real != dir || info.kind != .Dir || (info.mode & 0o022) != 0 { fail .Profile }
+    real
+}
+
+priv fn clean_path(path: str, project: str) -> Vec<str> needs { std.sys.Fs } {
+    let dirs: Vec<str> = []
+    for entry in path.split(":") {
+        if !absolute(entry) { continue }
+        let dir = std.sys.Fs.resolve(entry) catch { std.sys.IoError { .. } => continue }
+        if absolute(dir) && !beneath(dir, project) && !dirs.contains(dir) {
+            dirs.push(dir)
+        }
+    }
+    dirs
+}
+
+priv fn executable(dirs: Vec<str>, agent: str, project: str) -> str needs { std.sys.Fs } fails { Problem } {
+    if agent != "codex" && agent != "claude" { fail .InvalidJob }
+    for dir in dirs {
+        let bin = std.path.join(dir, agent)
+        let real = std.sys.Fs.resolve(bin) catch { std.sys.IoError { .. } => continue }
+        if beneath(real, project) { continue }
+        let info = std.sys.Fs.stat(real) catch { std.sys.IoError { .. } => continue }
+        if info.kind == .File && (info.mode & 0o111) != 0 { return bin }
+    }
+    fail .Unavailable
+}
+
+priv fn child_env(dirs: Vec<str>, agent: str, profile: str) -> Vec<str> needs { std.sys.Env } {
+    let path = std.text.join(dirs, ":")
+    let env: Vec<str> = ["PATH=$path", "TERM=dumb", "NO_COLOR=1", "GIT_TERMINAL_PROMPT=0"]
+    for key in ["HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "SHELL",
+                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    let key = if agent == "codex" { "CODEX_HOME" } else { "CLAUDE_CONFIG_DIR" }
+    if !profile.is_empty() {
+        env.push("$key=$profile")
+    } else if std.sys.Env.var(key) is .Some(dir) {
+        env.push("$key=$dir")
+    }
+    env
+}
+
+priv fn provider_command(home: str, job: wire.Job) -> std.sys.Command
+    needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    let args = provider_args(job) catch { _ => fail .InvalidJob }
+    let profile = profile_dir(home, job)?
+    if !profile.is_empty() && (beneath(profile, job.path) || beneath(job.path, profile)) { fail .Profile }
+    let paths = std.sys.Env.var("PATH") ?? ""
+    // Finder and desktop launchers often omit user-level CLI installs. An
+    // explicit profile remains hermetic and uses only its supplied PATH.
+    if std.sys.Env.var("BUILD_POINT_HOME").is_none() {
+        let user = std.sys.Env.var("HOME") ?? ""
+        if absolute(user) && !user.contains(":") {
+            paths = "$paths:$user/.local/bin:$user/.local/state/omarchy/agent-accounts/bin"
+        }
+        paths = "$paths:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    }
+    let dirs = clean_path(paths, job.path)
+    let cmd = std.sys.command(executable(dirs, job.agent, job.path)?)
+    cmd.args = args
+    cmd.cwd = job.path.clone()
+    cmd.env = .Some(child_env(dirs, job.agent, profile))
+    cmd.timeout_ns = 900_000_000_000
+    cmd.stderr = .Null
+    cmd
+}

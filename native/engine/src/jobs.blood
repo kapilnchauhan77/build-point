@@ -1,0 +1,132 @@
+namespace point
+
+const LEASE_MS: u64 = 60_000
+
+// Expiration removes write authority irrevocably. Only an explicit owner retry
+// can put the interrupted job back in the queue, with a fresh random lease.
+priv fn expire(db: u64, now: u64) needs { Native } fails { Issue } {
+    apply(db, """
+        UPDATE jobs SET state='expired',lease='',error='Interrupted. Check the workspace before retrying.'
+        WHERE state='running' AND deadline<=?
+        """, ["$now"])?
+}
+
+priv fn same_directory(path: str, device: str, inode: str) -> bool needs { std.sys.Fs } {
+    let .Ok(real) = try project_path(path) else { return false }
+    if real != path { return false }
+    let .Ok(info) = try identify(real) else { return false }
+    "${info.dev}" == device && "${info.inode}" == inode
+}
+
+// Separate read-only sessions can run concurrently. A waiting writer fences
+// later readers in that project, leaving unrelated projects free to progress.
+priv fn claim(db: u64, now: u64) -> wire.Response needs { Native, std.sys.Fs, std.sys.Random } fails { Issue } {
+    expire(db, now)?
+    for _ in 0..32 {
+        let rows = query(db, """
+            SELECT j.id,j.project,j.thread,j.line,j.agent,j.account,j.writable,p.path,
+                   p.device,p.inode,l.body,coalesce(s.session,'')
+            FROM jobs j JOIN projects p ON j.project=p.id
+            JOIN lines l ON l.id=j.line AND l.thread=j.thread
+            LEFT JOIN sessions s ON s.thread=j.thread AND s.agent=j.agent AND s.account=j.account
+            WHERE j.state='queued' AND NOT EXISTS (
+                SELECT 1 FROM jobs x WHERE x.project=j.project AND (
+                    (x.state='running' AND (x.writable=1 OR j.writable=1 OR
+                     (x.thread=j.thread AND x.agent=j.agent AND x.account=j.account))) OR
+                    (x.state='queued' AND x.id<j.id AND x.writable=1)
+                )
+            ) ORDER BY j.id LIMIT 1
+            """, [])?
+        if rows.is_empty() { break }
+        let row = rows[0]
+        if !same_directory(row[7], row[8], row[9]) {
+            apply(db, """
+                UPDATE jobs SET state='failed',updated=?,
+                    error='The original project directory was moved or replaced.' WHERE id=?
+                """, ["$now", row[0].clone()])?
+            continue
+        }
+        let lease = secret()?
+        let deadline = now + LEASE_MS
+        apply(db, """
+            UPDATE jobs SET state='running',started=?1,updated=?1,deadline=?2,lease=?3,session=?4
+            WHERE id=?5 AND state='queued'
+            """, ["$now", "$deadline", digest(lease)?, row[11].clone(), row[0].clone()])?
+        if Native.changed(db) != 1 { fail .Busy }
+        let job = wire.Job {
+            id: number(row[0])?, project: number(row[1])?, thread: number(row[2])?, line: number(row[3])?,
+            agent: row[4].clone(), account: row[5].clone(), write: row[6] == "1",
+            path: row[7].clone(), body: row[10].clone(), session: row[11].clone(),
+            state: "running", started: now, updated: now, lease,
+        }
+        return wire.Response { ok: true, job }
+    }
+    wire.Response { ok: true }
+}
+
+priv fn save_session(db: u64, job: wire.Job, session: str)
+    needs { Native } fails { Issue } {
+    if offline(job.agent) {
+        if !session.is_empty() { fail .Agent }
+        return
+    }
+    if session.len() != 36 || (!job.session.is_empty() && job.session != session) { fail .Agent }
+    let _ = std.Uuid.parse(session) catch { _ => fail .Agent }
+    if job.session.is_empty() {
+        apply(db, "INSERT INTO sessions(thread,agent,account,session) VALUES(?,?,?,?)",
+            ["${job.thread}", job.agent.clone(), job.account.clone(), session.clone()])?
+    }
+}
+
+priv fn finish_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
+    if q.job == 0 || q.lease.len() != 64 { fail .Lease }
+    let rows = query(db, """
+        SELECT thread,agent,account,session FROM jobs
+        WHERE id=? AND state='running' AND lease=? AND deadline>?
+        """, ["${q.job}", digest(q.lease)?, "$now"])?
+    if rows.len() != 1 { fail .Lease }
+    let row = rows[0]
+    let thread_id = number(row[0])?
+    let reply = wire.Response { ok: true, thread: thread_id }
+    if q.op == "heartbeat" {
+        apply(db, "UPDATE jobs SET deadline=?,updated=? WHERE id=?", ["${now + LEASE_MS}", "$now", "${q.job}"])?
+    } else if q.op == "complete" {
+        if !body_ok(q.body, 65_536) { fail .Body }
+        save_session(db, wire.Job {
+            thread: thread_id, agent: row[1].clone(), account: row[2].clone(), session: row[3].clone(),
+        }, q.session)?
+        reply.revision = append_line(db, thread_id, row[1], "assistant", q.body, now)?
+        apply(db, "UPDATE jobs SET state='complete',updated=?,lease='',deadline=0,session=? WHERE id=?",
+            ["$now", q.session.clone(), "${q.job}"])?
+    } else {
+        if !body_ok(q.error, 2048) { fail .Body }
+        apply(db, "UPDATE jobs SET state='failed',updated=?,lease='',deadline=0,error=? WHERE id=?",
+            ["$now", q.error.clone(), "${q.job}"])?
+    }
+    reply
+}
+
+priv fn retry_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
+    expire(db, now)?
+    let id = number(scalar(db, "SELECT thread FROM jobs WHERE id=?", ["${q.job}"])?)?
+    if q.thread != 0 && q.thread != id { fail .Missing }
+    apply(db, """
+        UPDATE jobs SET state='queued',updated=?,started=0,error='',lease='',deadline=0
+        WHERE id=? AND state IN ('failed','expired')
+        """, ["$now", "${q.job}"])?
+    if Native.changed(db) != 1 { fail .Retry }
+    wire.Response { ok: true, thread: id }
+}
+
+priv fn cancel_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
+    let id = number(scalar(db, "SELECT thread FROM jobs WHERE id=?", ["${q.job}"])?)?
+    if q.thread != 0 && q.thread != id { fail .Missing }
+    // Clearing the lease fences completion immediately. A running provider
+    // stops on its next heartbeat while retaining its OS lock until exit.
+    apply(db, """
+        UPDATE jobs SET state='cancelled',updated=?1,lease='',deadline=0
+        WHERE id=?2 AND (state='queued' OR (state='running' AND deadline>?1))
+        """, ["$now", "${q.job}"])?
+    if Native.changed(db) != 1 { fail .Cancel }
+    wire.Response { ok: true, thread: id }
+}

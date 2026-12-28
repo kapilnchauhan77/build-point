@@ -1,0 +1,451 @@
+namespace studio
+
+@derive(Copy, Eq)
+priv enum Page { Chat, Project, Thread, Share, Join, Tasks, Fleet, Tools, Accounts, Browser, Detail,
+    Events, Extensions, Computer, Mobile }
+
+priv enum Msg {
+    Show { page: Page },
+    Open { id: u64, project: u64 },
+    Project { id: u64 },
+    Title { text: str },
+    Path { text: str },
+    Draft { text: str },
+    Name { text: str },
+    Account { text: str },
+    Address { text: str },
+    Link { text: str },
+    Agent { name: str },
+    ToggleWrite, ToggleRole, ToggleOffline, ToggleDuration,
+    CreateProject, CreateThread, Invite, Join, Leave, Send, CopyLink, CopyCode,
+    Revoke { id: u64 }, Share { id: u64, project: u64 },
+    Retry { id: u64 }, Cancel { id: u64 }, Refresh, Wake, Back, CloseNotice,
+    Older, Newer, Latest, Detail { id: u64 }, CopyText { id: u64 }, LaunchBrowser, CaptureBrowser,
+    Tool { op: str }, EditInput { value: str }, PickSkill { name: str }, PickPlugin { name: str },
+    Event { name: str }, Peer { name: str }, UseAlias { value: str },
+    AddContext, ToggleProvider, ToggleBots, Mobile, LoadEarlier, FetchLatest,
+    Approve { id: u64, write: bool }, ReturnLocal,
+}
+
+priv struct State {
+    drafts: Vec<Draft> = []
+    page: Page = .Chat
+    project: u64 = 0
+    thread: u64 = 0
+    catalog: wire.Response = wire.Response {}
+    snapshot: wire.Response = wire.Response {}
+    fleet: wire.Response = wire.Response {}
+    title: str = ""
+    path: str = ""
+    writable: bool = false
+    name: str = ""
+    contributor: bool = false
+    offline: bool = false
+    long_lived: bool = false
+    link: str = ""
+    code: str = ""
+    issued: wire.Grant = wire.Grant {}
+    copied: bool = false
+    copy_now: str = ""
+    draft: str = ""
+    account: str = ""
+    claude: str = ""
+    codex: str = ""
+    instance: str = ""
+    counter: u64 = 0
+    url: str = "https://"
+    accounts: Vec<str> = []
+    targets: Vec<str> = []
+    notice: str = ""
+    me: str = "here"
+    trusted: Vec<str> = []
+    remote: str = ""
+    token: str = ""
+    client: str = ""
+    pending: wire.Request = wire.Request {}
+    busy: str = ""
+    reload: bool = true
+    wake: bool = false
+    next_poll: u64 = 0
+    active_until: u64 = 0
+    page_offset: u64 = 0
+    detail: u64 = 0
+    live: bool = false
+    ended: bool = false
+    aux: Auxiliary = Auxiliary {}
+    server: bool = false
+    server_live: bool = false
+    previous: bool = false
+    bin: str = ""
+    profile: str = ""
+}
+
+priv fn guest(s: State) -> bool { !s.token.is_empty() }
+
+priv fn project_name(s: State, id: u64) -> str {
+    for item in s.catalog.projects {
+        if item.id == id { return item.title.clone() }
+    }
+    "Project"
+}
+
+priv fn thread_name(s: State, id: u64) -> str {
+    if guest(s) { return "Shared thread" }
+    for item in s.catalog.threads {
+        if item.id == id { return item.title.clone() }
+    }
+    "Thread"
+}
+
+priv fn can_post(s: State) -> bool {
+    s.thread != 0 && (!guest(s) || (s.live && s.snapshot.role == "contributor"))
+}
+
+priv fn can_run(s: State, name: str) -> bool {
+    if guest(s) { return s.snapshot.role == "contributor" && s.snapshot.agents.contains(name) }
+    name == "codex" || name == "claude" || name == "review" || name == "navigator"
+}
+
+priv fn toggle(mut items: Vec<str>, name: str) {
+    for i in 0..items.len() {
+        if items[i] == name {
+            let _ = items.remove(i) catch { std.NotFound => return }
+            return
+        }
+    }
+    items.push(name.clone())
+}
+
+priv fn guest_address(value: str) -> Option<std.text.Pair> {
+    let .Ok(raw) = try std.text.strip_prefix(value.trim(), "buildpoint://") else { return .None }
+    let .Ok(fields) = try raw.split_once("/") else { return .None }
+    if fields.after.len() != 64 || !std.enc.is_lower_hex(fields.after) || !alias_ok(fields.before) {
+        return .None
+    }
+    .Some(move fields)
+}
+
+priv fn alias_ok(name: str) -> bool {
+    if name.is_empty() || name.len() > 63 || !std.text.is_ascii_alnum(name.byte(0)) { return false }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn forget_code(mut s: State) {
+    s.code = ""
+    s.issued = wire.Grant {}
+    s.copy_now = ""
+    s.copied = false
+    s.notice = ""
+}
+
+priv fn clear_invite(mut s: State) {
+    forget_code(mut s)
+    s.name = ""
+    s.contributor = false
+    s.offline = false
+    s.long_lived = false
+}
+
+priv fn show(mut s: State, page: Page) {
+    if guest(s) && page != .Chat && page != .Detail { return }
+    if s.page != page {
+        clear_invite(mut s)
+        s.link = ""
+        s.title = ""
+        s.path = ""
+        s.account = ""
+        s.writable = false
+        s.notice = ""
+        s.page = page
+        s.fleet = wire.Response {}
+        s.aux.peer = ""
+        s.aux.input = ""
+        s.aux.preview = ""
+        s.aux.selection = ""
+        if page == .Events { tool(mut s, "rules") }
+        if page == .Computer { tool(mut s, "devices") }
+        if page == .Extensions { tool(mut s, "inventory") }
+        if page == .Accounts { tool(mut s, "accounts") }
+    }
+    s.next_poll = 0
+}
+
+priv struct Draft {
+    id: u64
+    body: str
+    claude: str
+    codex: str
+    targets: Vec<str>
+    client: str
+}
+
+priv fn save_draft(mut s: State) {
+    if guest(s) || s.thread == 0 { return }
+    let item = Draft { id: s.thread, body: s.draft.clone(), claude: s.claude.clone(), codex: s.codex.clone(),
+        targets: s.targets.clone(), client: s.client.clone() }
+    for i in 0..s.drafts.len() {
+        if s.drafts[i].id == s.thread { s.drafts[i] = move item; return }
+    }
+    s.drafts.push(move item)
+}
+
+priv fn restore_draft(mut s: State) {
+    if guest(s) || s.thread == 0 { return }
+    for item in s.drafts {
+        if item.id == s.thread {
+            s.draft = item.body.clone()
+            s.claude = item.claude.clone()
+            s.codex = item.codex.clone()
+            s.targets = item.targets.clone()
+            s.client = item.client.clone()
+            return
+        }
+    }
+}
+
+priv fn switch_to(mut s: State, project: u64, thread_id: u64) {
+    if s.thread != thread_id || s.project != project {
+        save_draft(mut s)
+        s.thread = thread_id
+        s.project = project
+        s.snapshot = wire.Response {}
+        s.targets = []
+        s.draft = ""
+        s.account = ""
+        s.claude = ""
+        s.codex = ""
+        s.client = ""
+        s.page_offset = 0
+        s.previous = false
+        s.aux = Auxiliary {}
+        restore_draft(mut s)
+        clear_invite(mut s)
+    }
+    show(mut s, .Chat)
+}
+
+priv fn leave(mut s: State) {
+    // Erase the guest context before returning to local threads, even when
+    // their numeric IDs happen to be the same.
+    s.draft = ""
+    s.targets = []
+    s.account = ""
+    s.claude = ""
+    s.codex = ""
+    s.thread = 0
+    s.page_offset = 0
+    s.previous = false
+    s.detail = 0
+    s.client = ""
+    s.aux = Auxiliary {}
+    s.token = ""
+    s.remote = ""
+    s.link = ""
+    s.live = false
+    s.snapshot = wire.Response {}
+    s.pending = wire.Request {}
+    switch_to(mut s, 0, 0)
+    s.reload = true
+}
+
+priv fn join(mut s: State) {
+    let .Some(addr) = guest_address(s.link) else {
+        s.notice = "Paste a complete Build Point invite."
+        return
+    }
+    if addr.before != "here" && addr.before != s.me && !s.trusted.contains(addr.before) {
+        s.notice = "This computer is not in your trusted SSH peers."
+        return
+    }
+    switch_to(mut s, 0, 0)
+    s.token = addr.after.clone()
+    s.remote = if addr.before == s.me { "here" } else { addr.before.clone() }
+    s.catalog = wire.Response {}
+    s.fleet = wire.Response {}
+    s.link = ""
+    s.live = false
+    s.reload = false
+    s.next_poll = 0
+}
+
+priv fn post(mut s: State) {
+    if !can_post(s) || s.draft.trim().is_empty() { return }
+    if s.targets.contains("codex") && s.codex != "" && !s.accounts.contains("codex/${s.codex}") {
+        s.notice = "Select an available Codex login in Accounts."
+        return
+    }
+    if s.targets.contains("claude") && s.claude != "" && !s.accounts.contains("claude/${s.claude}") {
+        s.notice = "Select an available Claude login in Accounts."
+        return
+    }
+    if s.draft.len() > 16_384 {
+        s.notice = "Message exceeds the 16 KiB limit."
+        return
+    }
+    for target in s.targets {
+        if !can_run(s, target) { s.notice = "That agent is unavailable here."; return }
+    }
+    if s.client.is_empty() {
+        s.counter += 1
+        s.client = "${s.instance}-${s.counter}"
+    }
+    s.pending = wire.Request {
+        op: "post", thread: s.thread, token: s.token.clone(), body: s.draft.clone(),
+        client: s.client.clone(), agents: s.targets.clone(),
+        claude_account: if s.targets.contains("claude") { s.claude.clone() } else { "" },
+        codex_account: if s.targets.contains("codex") { s.codex.clone() } else { "" },
+    }
+    s.notice = ""
+}
+
+priv fn share(mut s: State) {
+    if s.thread == 0 || guest(s) { return }
+    forget_code(mut s)
+    if s.name.trim().is_empty() { s.notice = "Give this person a display name."; return }
+    let agents: Vec<str> = []
+    if s.offline && s.contributor { agents = ["review", "navigator"] }
+    s.pending = wire.Request {
+        op: "grant", thread: s.thread, name: s.name.trim(),
+        role: if s.contributor { "contributor" } else { "viewer" },
+        ttl: if s.long_lived { 604_800 } else { 86_400 }, agents,
+    }
+}
+
+priv fn locked(s: State) -> bool {
+    !s.pending.op.is_empty() || (s.busy != "" && s.busy != "read" && s.busy != "list" && s.busy != "fleet")
+}
+
+priv fn approval_mode(s: State) -> Option<bool> {
+    if guest(s) || s.thread == 0 || !s.snapshot.ok || s.snapshot.project != s.project { return .None }
+    for p in s.catalog.projects {
+        if p.id == s.project { return .Some(p.write && s.targets.contains("codex")) }
+    }
+    .None
+}
+
+priv fn job_control(mut s: State, id: u64, op: str) {
+    if locked(s) || guest(s) || !s.live || !s.aux.peer.is_empty() { return }
+    if s.page != .Fleet && s.page != .Tasks { return }
+    let data = if s.page == .Fleet { s.fleet.clone() } else { s.snapshot.clone() }
+    if !data.ok { return }
+    for job in data.jobs {
+        if job.id == id && job.thread > 0 {
+            s.pending = wire.Request { op: op.clone(), job: id, thread: job.thread }
+            return
+        }
+    }
+}
+
+priv fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    if s.ended {
+        if msg is .ReturnLocal { s.ended = false; s.reload = true; s.notice = ""; s.next_poll = 0 }
+        return
+    }
+    match move msg {
+        .ReturnLocal => {},
+        .Draft { text } => { s.draft = move text; s.client = "" },
+        .Title { text } => s.title = move text,
+        .Path { text } => s.path = move text,
+        .Name { text } => if !locked(s) { forget_code(mut s); s.name = move text },
+        .Account { text } => s.account = move text,
+        .Address { text } => s.url = move text,
+        .Link { text } => s.link = move text,
+        .CloseNotice => s.notice = "",
+        .Back => if !locked(s) { show(mut s, .Chat) },
+        .Leave => if guest(s) { leave(mut s) },
+        .Refresh => { s.next_poll = 0; s.reload = !guest(s) },
+        .Older => if s.page_offset + 1 < s.snapshot.lines.len() { s.page_offset += 1 },
+        .Newer => if s.page_offset > 0 { s.page_offset -= 1 },
+        .Latest => s.page_offset = 0,
+        .Detail { id } => { s.detail = id; show(mut s, .Detail) },
+        .CopyText { id } => for line in s.snapshot.lines {
+            if line.id == id { s.copy_now = line.body.clone(); break }
+        },
+        .Agent { name } => if can_run(s, name) { toggle(mut s.targets, name); s.client = "" },
+        .Show { page } => if !locked(s) { show(mut s, page) },
+        .ToggleWrite => s.writable = !s.writable,
+        .ToggleRole => if !locked(s) { forget_code(mut s); s.contributor = !s.contributor; s.offline = false },
+        .ToggleOffline => if s.contributor && !locked(s) { forget_code(mut s); s.offline = !s.offline },
+        .ToggleDuration => if !locked(s) { forget_code(mut s); s.long_lived = !s.long_lived },
+        .CopyLink => if !s.code.is_empty() { s.copy_now = "buildpoint://${s.me}/${s.code}" },
+        .CopyCode => s.copy_now = s.code.clone(),
+        .Send => if !locked(s) { post(mut s) },
+        .Approve { id, write } => if !guest(s) && !locked(s) && s.page == .Detail && !s.targets.is_empty() {
+            if approval_mode(s) != .Some(write) || id != s.detail { return }
+            for line in s.snapshot.lines {
+                if line.id == s.detail && line.kind == "guest" {
+                    s.pending = wire.Request { op: "approve", thread: s.thread, line: line.id, write,
+                        body: line.body.clone(), agents: s.targets.clone(),
+                        claude_account: if s.targets.contains("claude") { s.claude.clone() } else { "" },
+                        codex_account: if s.targets.contains("codex") { s.codex.clone() } else { "" },
+                    }
+                    break
+                }
+            }
+        },
+        .Join => if !locked(s) && !guest(s) { join(mut s) },
+        .Open { id, project } => if !locked(s) && !guest(s) { switch_to(mut s, project, id) },
+        .Share { id, project } => if !locked(s) && !guest(s) {
+            switch_to(mut s, project, id)
+            show(mut s, .Share)
+        },
+        .Project { id } => if !locked(s) && !guest(s) {
+            let thread_id = 0u64
+            for row in s.catalog.threads {
+                if row.project == id { thread_id = row.id; break }
+            }
+            switch_to(mut s, id, thread_id)
+        },
+        .CreateProject => if !locked(s) && !guest(s) {
+            s.pending = wire.Request { op: "project", title: s.title.trim(), path: s.path.trim(), write: s.writable }
+        },
+        .CreateThread => if !locked(s) && !guest(s) {
+            s.pending = wire.Request { op: "thread", project: s.project, title: s.title.trim() }
+        },
+        .Invite => if !locked(s) { share(mut s) },
+        .Revoke { id } => if !locked(s) && !guest(s) {
+            s.pending = wire.Request { op: "revoke", thread: s.thread, grant: id }
+        },
+        .Retry { id } => job_control(mut s, id, "retry"),
+        .Cancel { id } => job_control(mut s, id, "cancel"),
+        .Wake => if !guest(s) { s.wake = true },
+        .LaunchBrowser => tool(mut s, "open"),
+        .CaptureBrowser => tool(mut s, "agent"),
+        .Tool { op } => tool(mut s, op),
+        .EditInput { value } => s.aux.input = move value,
+        .PickSkill { name } => { s.aux.selection = move name; tool(mut s, "skill") },
+        .PickPlugin { name } => { s.aux.selection = move name; s.aux.preview = ""; s.aux.plugin = true },
+        .Event { name } => toggle(mut s.aux.events, name),
+        .ToggleProvider => s.aux.claude = !s.aux.claude,
+        .ToggleBots => s.aux.bots = !s.aux.bots,
+        .AddContext => append_context(mut s),
+        .UseAlias { value } => if !guest(s) && s.page == .Accounts && !locked(s) {
+            let .Ok(parts) = try value.split_once("/") else { return }
+            if !parts.after.is_empty() && !s.accounts.contains(value) { return }
+            if parts.before == "claude" { s.claude = parts.after.clone() }
+            if parts.before == "codex" { s.codex = parts.after.clone() }
+            s.client = ""
+        },
+        .Peer { name } => if !guest(s) && !s.aux.running {
+            s.aux.peer = move name
+            s.fleet = wire.Response {}
+            if s.aux.peer != "" { tool(mut s, "peer") } else { s.next_poll = 0 }
+        },
+        .Mobile => if !guest(s) { s.server = !s.server },
+        .LoadEarlier => if !locked(s) && s.snapshot.before != 0 {
+            s.pending = wire.Request {
+                op: "read", token: s.token.clone(), thread: s.thread, before: s.snapshot.before,
+            }
+        },
+        .FetchLatest => {
+            s.snapshot = wire.Response {}
+            s.previous = false
+            s.page_offset = 0
+            s.next_poll = 0
+        },
+    }
+}

@@ -1,0 +1,41 @@
+namespace browser
+
+test "HTTP and HTTPS only, including local development and IPv6" {
+    assert address("HTTP://Localhost:8080/a?q=1#part").is_some()
+    assert address("http://127.0.0.1:4321/").is_some()
+    assert address("https://[::1]:8443/").is_some()
+    assert address("https://example.org/").is_some()
+    for raw in [
+        "", "about:blank", "javascript:example()", "file:///tmp/demo", "data:text/plain,abc",
+        "//example.org", "https:/host", "http:///host", "http://@example.org/", "https://a:b@example.org/",
+        "https://a\\b", "http://a b", "http://a\nb", "http://a:0", "http://a:99999",
+        "http://foo..org", "http://a-.example", "http://a%2eexample", "http://127.1", "http://012.0.0.1",
+    ] {
+        assert address(raw).is_none()
+    }
+}
+
+test "A capture contains only approved fields and omits query and fragment" {
+    let text = capture("https://Example.org:8080/one?secret=1#part", "Page", "private", false) ?? ""
+    let page = std.json.decode<Capture>(text)?
+    assert page.url == "https://example.org:8080/one" && page.title == "Page"
+    assert !text.contains("selection") && !text.contains("secret") && !text.contains("private") && !text.contains("part")
+    let line = capture("https://example.org/", "Page\nname", "one\ntwo", true) ?? ""
+    assert !line.contains("\n") && std.json.decode<Capture>(line)?.selection == "one\ntwo"
+    assert capture("https://example.org/", "Page", "  ", true).is_none()
+    assert capture("file:///host", "Page", "", false).is_none()
+    let large = "x"
+    for _ in 0..13 { large.push(large.clone()) }
+    assert address("https://example.org/$large").is_none()
+    assert capture("https://example.org/", "Page", large, true).is_none()
+}
+
+test "A pipe accepts exactly one URL with an optional line ending" {
+    assert line_address("https://example.org").is_some()
+    assert line_address("https://example.org/one\r\n").is_some()
+    assert line_address("https://example.org/one?x=3\n").is_some()
+    for line in ["", "\n", "https://example.org/\r", "https://example.org/a\0b",
+                 "https://example.org/one\nhttps://example.org/two", "http://localhost/\n\n"] {
+        assert line_address(line).is_none()
+    }
+}

@@ -1,0 +1,83 @@
+namespace point
+
+priv struct Principal {
+    thread: u64
+    id: u64 = 0
+    role: str = "owner"
+    name: str = "You"
+    agents: Vec<str> = []
+}
+
+priv fn choices(csv: str) -> Vec<str> {
+    if csv.is_empty() { [] } else { csv.split(",") }
+}
+
+priv fn token_format(token: str) -> bool {
+    token.len() == 64 && std.enc.is_lower_hex(token)
+}
+
+priv fn authenticate(db: u64, q: wire.Request, now: u64) -> Principal needs { Native } fails { Issue } {
+    if !token_format(q.token) { fail .Denied }
+    let rows = query(db, """
+        SELECT id,thread,role,name,agents FROM grants
+        WHERE digest=? AND revoked=0 AND expires>?
+        """, [digest(q.token)?, "$now"])?
+    if rows.len() != 1 { fail .Denied }
+    let row = rows[0]
+    let thread_id = number(row[1])?
+    if q.thread != 0 && q.thread != thread_id { fail .Denied }
+    if q.op == "post" && row[2] != "contributor" { fail .Restricted }
+    Principal {
+        id: number(row[0])?, thread: thread_id, role: row[2].clone(), name: row[3].clone(),
+        agents: choices(row[4]),
+    }
+}
+
+priv fn offline(agent: str) -> bool {
+    agent == "review" || agent == "navigator"
+}
+
+priv fn grant(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native, std.sys.Random } fails { Issue } {
+    if q.role != "viewer" && q.role != "contributor" { fail .Invalid }
+    let name = label(q.name)?
+    if q.agents.len() > 2 || (q.role == "viewer" && !q.agents.is_empty()) { fail .Agent }
+    let permitted: Vec<str> = []
+    for agent in q.agents {
+        if !offline(agent) || permitted.contains(agent) { fail .Agent }
+        permitted.push(agent.clone())
+    }
+    let _ = one(db, "SELECT id FROM threads WHERE id=?", ["${q.thread}"])?
+    let ttl = if q.ttl == 0 { 86400 } else { q.ttl }
+    if ttl > 2_592_000 { fail .Expiry }
+    let token = secret()?
+    let expires = now + ttl * 1000
+    let id = inserted(db, """
+        INSERT INTO grants(thread,name,role,expires,agents,digest) VALUES(?,?,?,?,?,?)
+        """, ["${q.thread}", name.clone(), q.role.clone(), "$expires", std.text.join(permitted, ","), digest(token)?])?
+    let result = wire.Response { ok: true, thread: q.thread, role: q.role.clone(), name: name.clone(), token,
+        agents: permitted.clone() }
+    result.grants.push(wire.Grant { id, name, expires, role: q.role.clone(), agents: permitted })
+    result
+}
+
+priv fn revoke(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
+    let thread_id = number(scalar(db, "SELECT thread FROM grants WHERE id=?", ["${q.grant}"])?)?
+    if q.thread != 0 && q.thread != thread_id { fail .Missing }
+    apply(db, "UPDATE grants SET revoked=? WHERE id=? AND revoked=0", ["$now", "${q.grant}"])?
+    wire.Response { ok: true, thread: thread_id }
+}
+
+priv fn active_grants(db: u64, id: u64, now: u64) -> Vec<wire.Grant> needs { Native } fails { Issue } {
+    let result: Vec<wire.Grant> = []
+    let rows = query(db, """
+        SELECT id,name,role,expires,agents FROM grants
+        WHERE thread=? AND revoked=0 AND expires>? ORDER BY id DESC
+        """, ["$id", "$now"])?
+    for row in rows {
+        result.push(wire.Grant {
+            id: number(row[0])?, name: row[1].clone(), role: row[2].clone(),
+            expires: number(row[3])?, agents: choices(row[4]),
+        })
+    }
+    result
+}

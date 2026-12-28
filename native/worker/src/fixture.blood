@@ -1,0 +1,53 @@
+namespace worker
+
+// Optional integration fixture. Build this entry separately as codex and claude
+// under a disposable PATH. It has no account access or network dependency.
+pub fn fixture_entry() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    let path = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return 2 }
+    let agent = std.path.file_name(path) catch { std.NotFound { .. } => return 2 }
+    if agent != "codex" && agent != "claude" { return 2 }
+    let args = std.os.args()
+    let data = std.sys.Stdio.read_all_bytes(16_384) catch { std.sys.IoError { .. } => return 2 }
+    let prompt = data.to_str() catch { std.Malformed { .. } => return 2 }
+    if prompt.trim().is_empty() || args.contains(prompt) { return 2 }
+    let session = ""
+    for i in 0..args.len() {
+        if args[i] == "resume" || args[i] == "--resume" {
+            if i + 1 >= args.len() { return 2 }
+            session = args[i + 1].clone()
+        }
+    }
+    let write = args.contains("workspace-write")
+    let expected = provider_args(wire.Job { agent: agent.clone(), session: session.clone(), write }) catch { Invalid {} => return 2 }
+    if args != expected { return 2 }
+    let profile = if agent == "codex" { "CODEX_HOME" } else { "CLAUDE_CONFIG_DIR" }
+    if prompt.starts_with("BP-EXPECT-PROFILE=") {
+        let dir = std.sys.Env.var(profile) ?? ""
+        let leaf = std.path.file_name(dir) catch { std.NotFound { .. } => return 2 }
+        if prompt.trim() != "BP-EXPECT-PROFILE=$leaf" { return 2 }
+    }
+    if prompt == "BP-FAIL" {
+        std.sys.Stdio.eprintln("PRIVATE-TEST-DIAGNOSTIC")
+        return 3
+    }
+    if prompt == "BP-SLOW" { std.sys.Clock.sleep(std.time.Duration { ns: 13_000_000_000 }) }
+    let state = if session.is_empty() { "new" } else { "resumed" }
+    let mode = if write { "workspace-write" } else { "read-only" }
+    if session.is_empty() || prompt == "BP-MISMATCH" {
+        let uuid = std.Uuid.v4() catch { std.os.Errno { .. } => return 2 }
+        session = uuid.text()
+    }
+    let text = "Fixture $agent, $state session, $mode."
+    let response = if agent == "claude" {
+        "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$text\",\"session_id\":\"$session\"}\n"
+    } else {
+        let json = "{\"type\":\"thread.started\",\"thread_id\":\"$session\"}\n"
+        json.push("{\"type\":\"turn.started\"}\n")
+        json.push("{\"type\":\"item.completed\",\"item\":{\"type\":\"reasoning\",\"text\":\"PRIVATE-TEST-REASONING\"}}\n")
+        json.push("{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"$text\"}}\n")
+        json.push("{\"type\":\"turn.completed\"}\n")
+        json
+    }
+    std.sys.Stdio.write_out(response) catch { std.sys.IoError { .. } => return 2 }
+    0
+}

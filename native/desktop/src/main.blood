@@ -1,0 +1,249 @@
+namespace studio
+
+priv fn windows(s: State, mut shell: ui.app.Shell<ui.app.Main, Msg>) {
+    shell.window_with(ui.app.MAIN, "Build Point Native", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size { w: 1140.0, h: 760.0 },
+            min: .Some(ui.app.Size { w: 900.0, h: 605.0 }),
+        },
+        capacity: 4096,
+        screen_share_private: s.page == .Share || s.page == .Join || s.page == .Accounts,
+    })
+}
+
+priv fn effects(mut s: State, host: u64) -> bool needs { ui.WindowHost, Machine } {
+    let redraw = false
+    if !s.copy_now.is_empty() {
+        let bytes = std.bytes.of_str(s.copy_now)
+        s.copied = host != 0 && ui.WindowHost.clipboard_write(host, bytes.view_of()) == 1
+        s.copy_now = ""
+        s.notice = if s.copied { "Copied." } else { "Clipboard unavailable." }
+        redraw = true
+    }
+    if s.wake && !guest(s) {
+        s.wake = false
+        let ok = start(std.path.join(s.bin, "build-point-worker"), [])
+        s.notice = if ok { "Checking the queue." } else { "The worker could not start." }
+        s.next_poll = 0
+        redraw = true
+    }
+    redraw
+}
+
+@derive(Copy, Eq)
+priv enum Flow { More, Switch, Reconnect, Done, Error }
+
+priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
+             mut core: std.sys.IoChild, mut f: Flight, address: str, bound: u64 = 350) -> Flow
+    needs { ui.WindowHost, Machine } {
+    let stamp = std.sys.Clock.now()
+    let tick: Option<bool> = try pump(mut core, mut s, mut f, stamp)
+    let .Some(dirty) = tick else { return .Reconnect }
+    if dirty { r.invalidate_all() }
+    let delay = if s.busy != "" { 4u64 }
+        else if s.next_poll <= stamp && s.thread > 0 && s.aux.peer == "" { 4u64 }
+        else if s.thread > 0 || guest(s) { 65u64 } else { 350u64 }
+    let wait = if s.next_poll > stamp { 1 + (s.next_poll - stamp) / 1_000_000 } else { delay }
+    r.set_idle_wait_ms(std.num.min(std.num.min(delay, wait), bound))
+    if !r.next(mut s, windows, draw, update) { return .Done }
+    if r.open_error_count() > 0 { return .Error }
+    if effects(mut s, r.window_handle(ui.app.MAIN)) { r.invalidate_all() }
+    if address != s.remote { return .Switch }
+    .More
+}
+
+priv fn start_task(s: State, task: Task) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    if task.name.is_empty() || guest(s) { fail std.sys.IoError { kind: .Denied, path: "" } }
+    let path = if task.name == "peer" { "/usr/bin/ssh" } else { std.path.join(s.bin, "build-point-${task.name}") }
+    let cmd = std.sys.command(path)
+    cmd.args = task.args.clone()
+    let detach = task.op == "open"
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: if detach { .Null } else { .Capture }, stderr: .Null, own_group: true,
+        reset_sigpipe: true, detached: detach,
+    })?
+}
+
+priv struct Pipe {
+    input: Vec<u8>
+    sent: u64 = 0
+    closed: bool = false
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn exchange(mut child: std.sys.IoChild, mut p: Pipe, detach: bool) -> bool
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    if !p.closed {
+        let n = child.write_some(p.input.view_range(p.sent, p.input.len())) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return false,
+            e => fail e,
+        }
+        p.sent += n
+        if p.sent < p.input.len() { return false }
+        child.close_stdin()
+        p.closed = true
+    }
+    if detach { return true }
+    for _ in 0..16 {
+        let n = child.read_stdout_within(mut p.out, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return false,
+            std.sys.IoError { kind: .WouldBlock, .. } => return false,
+            e => fail e,
+        }
+        if p.out.len() > 4_194_304 { fail std.sys.IoError { kind: .Invalid, path: "" } }
+        if n == 0 { return true }
+    }
+    false
+}
+
+priv fn release(move task_child: std.sys.IoChild) -> bool needs { std.sys.Process } {
+    match std.sys.IoChild.detach(move task_child) {
+        .Ok(_) => true,
+        std.Result.Err { error: std.sys.IoDetachError { child, error: _ } } => {
+            child.abort()
+            false
+        },
+    }
+}
+
+// Tools are small sibling executables. Pump the live project transport while a
+// chooser, browser or microphone is waiting. Never deliver a tool result into
+// a different thread or a new guest session.
+priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
+                   mut core: std.sys.IoChild, mut f: Flight, address: str) -> Flow
+    needs { ui.WindowHost, Machine } {
+    let task = configure(s, s.aux.queued)
+    s.aux.queued = ""
+    let .Ok(child) = try start_task(s, task) else {
+        s.notice = "The tool could not start. Check the installation."
+        r.invalidate_all()
+        return .More
+    }
+    let deadline = std.sys.Clock.now() + task.budget * 1_000_000_000
+    let p = Pipe { input: std.bytes.of_str("${task.input}\n") }
+    s.aux.running = true
+    let flow = Flow.More
+    let completed = false
+    let detach = task.op == "open"
+    if task.op == "type" { s.notice = "Switch to the destination now. Inserting in 3 seconds." }
+    if task.op == "dictate" { s.notice = "Speak now. Recording eight seconds, then transcribing locally." }
+    if task.op == "agent" { s.notice = "Waiting for the browser. Close the page to cancel." }
+    r.invalidate_all()
+    loop {
+        let .Ok(done) = try exchange(mut child, mut p, detach) else { break }
+        if done { completed = true; break }
+        if std.sys.Clock.now() >= deadline { break }
+        let delay = if task.op == "agent" || task.op == "folder" { 65u64 } else { 16u64 }
+        flow = turn(mut r, mut s, mut core, mut f, address, delay)
+        if flow != .More || s.thread != task.thread || task.page != s.page || !s.aux.running { break }
+    }
+    s.aux.running = false
+    if detach && completed {
+        let ok = release(move child)
+        s.notice = if ok { "Browser opened." } else { "Could not open the browser." }
+    } else {
+        child.abort()
+        if completed {
+            let text = p.out.to_str() ?? ""
+            consume(mut s, task, text)
+        } else if flow == .More && task.page == s.page && task.thread == s.thread {
+            s.notice = "The tool stopped before it returned a result."
+        }
+    }
+    r.invalidate_all()
+    flow
+}
+
+priv fn advance(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
+                mut core: std.sys.IoChild, mut f: Flight, address: str) -> Flow
+    needs { ui.WindowHost, Machine } {
+    if !guest(s) && !s.aux.queued.is_empty() { return drive_task(mut r, mut s, mut core, mut f, address) }
+    turn(mut r, mut s, mut core, mut f, address)
+}
+
+priv fn mobile(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
+               mut core: std.sys.IoChild, mut f: Flight, address: str) -> Flow
+    needs { ui.WindowHost, Machine } {
+    let exe = std.path.join(s.bin, "build-point-mobile")
+    let .Ok(server) = try std.sys.spawn_io(std.sys.command(exe), std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true,
+    }) else {
+        s.server = false
+        s.notice = "The mobile service could not start."
+        r.invalidate_all()
+        return .More
+    }
+    let flow = Flow.More
+    loop {
+        let exited = server.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+        if exited.is_some() {
+            s.notice = "Mobile stopped. Check whether port 6779 is already in use."
+            break
+        }
+        if !s.server_live { s.server_live = true; r.invalidate_all() }
+        flow = advance(mut r, mut s, mut core, mut f, address)
+        if flow != .More || !s.server || guest(s) { break }
+    }
+    server.abort()
+    s.server_live = false
+    s.server = false
+    r.invalidate_all()
+    flow
+}
+
+priv fn run(move s: State) -> u8 needs { ui.WindowHost, Machine } {
+    if std.sys.Fs.exists(std.path.join(s.profile, "autopilot.json")) ?? false {
+        let _ = start(std.path.join(s.bin, "build-point-autopilot"), ["--watch"])
+    }
+    if std.sys.Fs.exists(std.path.join(s.profile, "point.sqlite3")) ?? false {
+        let _ = start(std.path.join(s.bin, "build-point-worker"), [])
+    }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let reconnect_at = 0u64
+    loop {
+        let now = std.sys.Clock.now()
+        if reconnect_at > now {
+            r.set_idle_wait_ms(150)
+            if !r.next(mut s, windows, draw, update) { return 0 }
+            if r.open_error_count() > 0 { return 2 }
+            continue
+        }
+        let .Ok(child) = try channel(s) else {
+            offline(mut s)
+            r.invalidate_all()
+            reconnect_at = now + 2_000_000_000
+            continue
+        }
+        let address = s.remote.clone()
+        let f = Flight {}
+        let flow = Flow.More
+        while flow == .More {
+            flow = if s.server && !guest(s) { mobile(mut r, mut s, mut child, mut f, address) }
+                else { advance(mut r, mut s, mut child, mut f, address) }
+        }
+        child.abort()
+        if flow == .Done { return 0 }
+        if flow == .Error { return 2 }
+        if flow == .Reconnect {
+            offline(mut s)
+            reconnect_at = std.sys.Clock.now() + 2_000_000_000
+            r.invalidate_all()
+        } else { s.busy = "" }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        let flag = std.sys.Env.arg(0) ?? ""
+        if flag == "--version" || flag == "--help" {
+            let info = if flag == "--help" { "Run build-point-native without arguments to open the desktop.\n" } else { "" }
+            let bytes = std.bytes.of_str("Build Point Native 0.5.0-preview.1\n$info")
+            std.sys.Stdio.write_out_no_sigpipe(bytes.view_of()) catch { std.sys.IoError { .. } => return 1 }
+            return 0
+        }
+        let initial: Option<State> = try initialize()
+        let .Some(s) = initial else { return 2 }
+        run(move s)
+    }
+}

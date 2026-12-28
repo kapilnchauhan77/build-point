@@ -1,0 +1,81 @@
+namespace worker
+
+test "Claude aliases select separate existing homes without account fallback" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-accounts")?
+        defer tmp.close_quiet()
+        let home = tmp.path()
+        for dir in ["accounts", "accounts/claude", "accounts/claude/office", "external login"] {
+            std.sys.Fs.create_dir_mode(std.path.join(home, dir), 0o700)?
+        }
+        let external = tmp.join("external login")?
+        let mapping = std.path.join(home, "accounts/claude/lab.path")
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(mapping), .ReadWriteCreateNoFollow, 0o600)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, "$external\n")?
+        let job = wire.Job { agent: "claude", account: "lab" }
+        assert profile_dir(home, job)? == external
+        let env = child_env(["/usr/bin"], job.agent, external)
+        assert env.contains("CLAUDE_CONFIG_DIR=$external")
+        job.agent = "codex"
+        assert (try profile_dir(home, job)).is_err()
+        job.agent = "claude"
+        job.account = "office"
+        assert profile_dir(home, job)? == std.path.join(home, "accounts/claude/office")
+        job.account = "absent"
+        assert (try profile_dir(home, job)).is_err()
+        job.account = "../lab"
+        assert (try profile_dir(home, job)).is_err()
+        job.account = ""
+        assert profile_dir(home, job)? == ""
+    }
+}
+
+test "worker rejects a retired account or a mapping shadowed by a dedicated entry" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-retired")?
+        defer tmp.close_quiet()
+        let home = tmp.path()
+        for dir in ["accounts", "accounts/codex", "external"] {
+            std.sys.Fs.create_dir_mode(std.path.join(home, dir), 0o700)?
+        }
+        let job = wire.Job { agent: "codex", account: "lab" }
+        let base = tmp.join("accounts/codex/lab")?
+        let target = tmp.join("external")?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$base.path"), .ReadWriteCreateNoFollow, 0o600)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, "$target\n")?
+        assert profile_dir(home, job)? == target
+        std.sys.Fs.symlink("$home/missing", base)?
+        assert (try profile_dir(home, job)).is_err()
+        std.sys.Fs.remove(base)?
+        let marker = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$base.retired"), .ReadWriteCreateNoFollow, 0o600)?
+        std.sys.Fs.close(move marker)?
+        assert (try profile_dir(home, job)).is_err()
+        std.sys.Fs.remove("$base.retired")?
+        std.sys.Fs.create_dir_mode(base, 0o700)?
+        assert (try profile_dir(home, job)).is_err()
+        std.sys.Fs.remove("$base.path")?
+        assert profile_dir(home, job)? == base
+        std.sys.Fs.symlink("$home/missing", "$base.retired")?
+        assert (try profile_dir(home, job)).is_err()
+    }
+}
+
+test "reject noncanonical project paths and local provider shadows" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-path")?
+        defer tmp.close_quiet()
+        let dir = tmp.join("project")?
+        let home = tmp.join("app")?
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        checked_project(dir, home)?
+        assert (try checked_project(".", home)).is_err()
+        assert (try checked_project("/", home)).is_err()
+        assert (try checked_project("$dir/../project", home)).is_err()
+        assert (try checked_project(dir, "$dir/.private")).is_err()
+        let paths = clean_path(":.:$dir:$dir/bin:relative/bin:", dir)
+        assert paths.is_empty()
+        assert (try executable(paths, "codex", dir)).is_err()
+    }
+}

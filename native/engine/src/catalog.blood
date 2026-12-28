@@ -1,0 +1,77 @@
+namespace point
+
+priv fn label(value: str) -> str fails { Issue } {
+    let title = value.trim()
+    if title.is_empty() || title.len() > 160 { fail .Name }
+    for i in 0..title.len() {
+        if title.byte(i) < 32 || title.byte(i) == 127 { fail .Name }
+    }
+    title
+}
+
+priv fn bit(flag: bool) -> str {
+    if flag { "1" } else { "0" }
+}
+
+priv fn identify(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { Issue } {
+    let info = std.sys.Fs.lstat(path) catch { _ => fail .Path }
+    if info.kind != .Dir || info.inode == 0 { fail .Path }
+    info
+}
+
+priv fn project(db: u64, q: wire.Request, root: str = "") -> wire.Response needs { Native, std.sys.Fs } fails { Issue } {
+    let path = project_path(q.path) catch { _ => fail .Path }
+    if !root.is_empty() && (path == root || path.starts_with("$root/") || root.starts_with("$path/")) { fail .Path }
+    let info = identify(path)?
+    // Locks are scoped to a project. Two different projects must never grant
+    // overlapping filesystem access when one of them can write.
+    let overlap = query(db, """
+        SELECT id FROM projects
+        WHERE (writable=1 OR ?2='1') AND (
+            instr(path || '/', ?1 || '/')=1 OR instr(?1 || '/', path || '/')=1
+        ) LIMIT 1
+        """, [path.clone(), bit(q.write)])?
+    if !overlap.is_empty() { fail .Overlap }
+    let title = if q.title.trim().is_empty() {
+        label(std.path.file_name(path) catch { _ => fail .Path })?
+    } else { label(q.title)? }
+    let id = inserted(db, "INSERT INTO projects(title,path,device,inode,writable) VALUES(?,?,?,?,?)",
+        [title, path, "${info.dev}", "${info.inode}", bit(q.write)])?
+    wire.Response { ok: true, project: id }
+}
+
+priv fn thread(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
+    let title = label(q.title)?
+    let _ = one(db, "SELECT id FROM projects WHERE id=?", ["${q.project}"])?
+    let id = inserted(db, "INSERT INTO threads(project,title,updated) VALUES(?,?,?)",
+        ["${q.project}", title, "$now"])?
+    wire.Response { ok: true, project: q.project, thread: id }
+}
+
+priv fn catalog(db: u64, fleet: bool = false) -> wire.Response needs { Native } fails { Issue } {
+    let response = wire.Response { ok: true }
+    let projects = if fleet {
+        "SELECT id,replace(title,path,'[project]'),'',writable FROM projects ORDER BY id"
+    } else {
+        "SELECT id,title,path,writable FROM projects ORDER BY id"
+    }
+    for row in query(db, projects, [])? {
+        response.projects.push(wire.Project {
+            id: number(row[0])?, title: row[1].clone(), path: row[2].clone(), write: row[3] == "1",
+        })
+    }
+    let threads = if fleet {
+        """
+        SELECT t.id,t.project,replace(t.title,p.path,'[project]'),t.updated
+        FROM threads t JOIN projects p ON p.id=t.project ORDER BY t.updated DESC,t.id DESC
+        """
+    } else {
+        "SELECT id,project,title,updated FROM threads ORDER BY updated DESC,id DESC"
+    }
+    for row in query(db, threads, [])? {
+        response.threads.push(wire.Thread {
+            id: number(row[0])?, project: number(row[1])?, title: row[2].clone(), updated: number(row[3])?,
+        })
+    }
+    response
+}

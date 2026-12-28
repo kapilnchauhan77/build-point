@@ -1,0 +1,12 @@
+namespace worker.smoke
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        worker.smoke_entry() catch {
+            _ => {
+                std.sys.Stdio.eprintln("Native worker smoke test failed.")
+                1
+            },
+        }
+    }
+}

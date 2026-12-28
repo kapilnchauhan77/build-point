@@ -1,0 +1,63 @@
+namespace worker
+
+priv fn sample_job() -> wire.Job {
+    wire.Job {
+        id: 42, project: 10, thread: 7, agent: "codex", state: "running", body: "Review this",
+        lease: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+    }
+}
+
+test "only a confirmed, lease-bound completion can publish a provider reply" {
+    let job = sample_job()
+    let done = completion(job, .Ok(Answer { body: "Done", session: SESSION }))?
+    assert done.op == "complete" && done.job == 42 && done.lease == job.lease
+    assert done.session == SESSION && done.body == "Done" && done.error.is_empty()
+    let failure = completion(job, .Err(.Failed))?
+    assert failure.op == "fail" && failure.job == 42 && failure.lease == job.lease
+    assert failure.body.is_empty() && !failure.error.contains(job.body) && !failure.error.contains(job.lease)
+    assert (try completion(job, .Err(.LostLease))).is_err()
+}
+
+test "only Codex may receive explicit workspace-write" {
+    let job = sample_job()
+    assert valid_job(job)
+    job.write = true
+    assert valid_job(job)
+    job.agent = "claude"
+    assert !valid_job(job)
+    job.write = false
+    assert valid_job(job)
+    job.agent = "navigator"
+    job.session = OTHER
+    assert !valid_job(job)
+    job.session = ""
+    job.agent = "codex/../other"
+    assert !valid_job(job)
+}
+
+test "concurrent readers coexist and a writer cannot overlap a project or reused session" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-lock")?
+        defer tmp.close_quiet()
+        let job = sample_job()
+        let project = project_lock(tmp.path(), job)?
+        defer project.release()
+        let thread = thread_lock(tmp.path(), job)?
+        defer thread.release()
+        let reader = project_lock(tmp.path(), job)?
+        defer reader.release()
+        let conflict = try thread_lock(tmp.path(), job)
+        match move conflict {
+            .Ok(duplicate) => { duplicate.release(); assert false },
+            .Err(problem) => assert problem is .Conflict,
+        }
+        job.write = true
+        match try project_lock(tmp.path(), job) {
+            .Ok(duplicate) => { duplicate.release(); assert false },
+            .Err(problem) => assert problem is .Conflict,
+        }
+        job.project = 11
+        let unrelated = project_lock(tmp.path(), job)?
+        unrelated.release()
+    }
+}

@@ -1,0 +1,129 @@
+namespace extensions
+
+test "names cannot represent a path, URL, shell command, option, or hidden entry" {
+    for bad in ["", "-run", ".secret", "a/../b", "a..b", "file:", "a;b", "a b", "name\n", "x\\y", "https://test"] {
+        assert !safe_name(bad)
+    }
+    assert safe_name("tools.v2") && safe_name("read-only") && safe_name("A_18")
+}
+
+test "metadata-only listing and explicit bounded skill preview use approved precedence" {
+    provide { std.sys.Host, Metadata } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-catalog")?
+        defer tmp.close_quiet()
+        let r = Roots { home: tmp.join("home")?, profile: tmp.join("data")? }
+        for dir in ["home","data","data/skills","data/skills/work","data/plugins",
+                    "home/.codex","home/.codex/skills","home/.codex/skills/work",
+                    "home/.claude","home/.claude/skills","home/.claude/skills/two",
+                    "home/.agents","home/.agents/skills","home/.agents/skills/three"] {
+            std.sys.Fs.create_dir_mode(std.path.join(tmp.path(), dir), 0o700)?
+        }
+        std.sys.write_text(std.path.join(r.profile, "skills/work/SKILL.md"), "Approved • 日本語")?
+        std.sys.write_text(std.path.join(r.home, ".codex/skills/work/SKILL.md"), "Shadowed")?
+        std.sys.write_text(std.path.join(r.home, ".claude/skills/two/SKILL.md"), "Private text")?
+        std.sys.write_text(std.path.join(r.home, ".agents/skills/three/SKILL.md"), "NUL\0invalid")?
+        std.sys.write_text(std.path.join(r.profile, "plugins/unconfirmed"), "data")?
+        let list = catalog(r)
+        assert list.skills.len() == 3 && list.plugins.is_empty() && list.text.is_empty()
+        assert !std.json.encode(list).contains("Private text")
+        assert preview(r, "work")? == "Approved • 日本語"
+        assert preview(r, "two")? == "Private text"
+        assert (try preview(r, "three")) is .Err(.Encoding)
+        assert (try preview(r, "../two")) is .Err(.Invalid)
+    }
+}
+
+test "symlinked roots, skills, files, hard links and executable scripts stay unavailable" {
+    provide { std.sys.Host, std.os.Libc, Metadata } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-links")?
+        defer tmp.close_quiet()
+        let r = Roots { home: tmp.join("home")?, profile: tmp.join("data")? }
+        for dir in ["home", "data", "data/skills", "data/skills/link", "data/skills/shared",
+                    "data/plugins", "elsewhere", "elsewhere/skills", "elsewhere/skills/outside"] {
+            std.sys.Fs.create_dir_mode(std.path.join(tmp.path(), dir), 0o700)?
+        }
+        let outside = std.path.join(tmp.path(), "elsewhere/skills/outside")
+        let other = std.path.join(outside, "SKILL.md")
+        std.sys.write_text(other, "off-limits")?
+        std.sys.Fs.symlink(tmp.join("elsewhere")?, std.path.join(r.home, ".codex"))?
+        std.sys.Fs.symlink(outside, std.path.join(r.profile, "skills/dir"))?
+        std.sys.Fs.symlink(other, std.path.join(r.profile, "skills/link/SKILL.md"))?
+        std.os.link(other, std.path.join(r.profile, "skills/shared/SKILL.md"))?
+        let script = std.path.join(r.profile, "plugins/text")
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(script), .CreateNew, 0o700)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, "#!synthetic-text\nThis is a text fixture.\n")?
+        std.sys.Fs.symlink(script, std.path.join(r.profile, "plugins/link"))?
+        let list = catalog(r)
+        assert list.plugins.is_empty() && list.skills.is_empty()
+        for name in ["outside", "dir", "link", "shared"] {
+            assert (try preview(r, name)) is .Err(.Missing)
+        }
+        assert (try verified_plugin(plugin_root(r)?, "text")) is .Err(.Untrusted)
+        assert (try verified_plugin(plugin_root(r)?, "link")) is .Err(.Untrusted)
+    }
+}
+
+test "invalid and unconfirmed requests stop before reading a plugin directory" {
+    provide { std.sys.Host, Metadata } {
+        let r = Roots { home: "", profile: "" }
+        let q = Request { op: "plugin", name: "example" }
+        assert (try dispatch(r, q)) is .Err(.Confirm)
+        q.confirmed = true
+        q.name = "../other"
+        assert (try dispatch(r, q)) is .Err(.Invalid)
+        q.name = "example"
+        q.input = std.text.repeat("a", INPUT_LIMIT + 1)
+        assert (try dispatch(r, q)) is .Err(.Size)
+        q.input = "a\0b"
+        assert (try dispatch(r, q)) is .Err(.Invalid)
+        let dup = "{\"op\":\"plugin\",\"name\":\"x\",\"confirmed\":false,\"confirmed\":true}"
+        assert (try std.json.decode<Request>(dup)).is_err()
+    }
+}
+
+test "skill preview is bounded independently of discovery" {
+    provide { std.sys.Host, Metadata } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-limits")?
+        defer tmp.close_quiet()
+        let r = Roots { home: tmp.join("home")?, profile: tmp.join("data")? }
+        std.sys.Fs.create_dir_mode(r.profile, 0o700)?
+        std.sys.Fs.create_dir_mode(std.path.join(r.profile, "skills"), 0o700)?
+        std.sys.Fs.create_dir_mode(std.path.join(r.profile, "skills/example"), 0o700)?
+        let path = std.path.join(r.profile, "skills/example/SKILL.md")
+        std.sys.write_text(path, std.text.repeat("a", SKILL_LIMIT))?
+        assert preview(r, "example")?.len() == SKILL_LIMIT
+        std.sys.write_text(path, std.text.repeat("a", SKILL_LIMIT + 1))?
+        assert (try preview(r, "example")) is .Err(.Size)
+        assert catalog(r).skills.contains("example")
+    }
+}
+
+test "private permissions are mandatory for profile, plugins and native executables" {
+    provide { std.sys.Host, std.os.Libc, Metadata } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-mode")?
+        defer tmp.close_quiet()
+        let r = Roots { home: tmp.join("home")?, profile: tmp.join("data")? }
+        std.sys.Fs.create_dir_mode(r.profile, 0o700)?
+        let base = std.path.join(r.profile, "plugins")
+        std.sys.Fs.create_dir_mode(base, 0o700)?
+        let path = std.path.join(base, "example")
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o700)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert (try file_info(path, true)).is_ok()
+        for mode in [0o755u32, 0o750u32, 0o600u32, 0o4700u32] {
+            std.os.fchmod(fd.borrow().raw_fd(), mode)?
+            assert (try file_info(path, true)) is .Err(.Untrusted)
+        }
+        std.os.fchmod(fd.borrow().raw_fd(), 0o500)?
+        assert (try file_info(path, true)).is_ok()
+        for path in [base, r.profile.clone()] {
+            let dir = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move dir)
+            std.os.fchmod(dir.borrow().raw_fd(), 0o750)?
+            assert (try plugin_root(r)) is .Err(.Untrusted)
+            std.os.fchmod(dir.borrow().raw_fd(), 0o700)?
+            assert (try plugin_root(r)).is_ok()
+        }
+    }
+}

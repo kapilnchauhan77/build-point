@@ -1,0 +1,147 @@
+namespace browser
+
+priv fn private_view() -> u64 needs { Gtk } {
+    let session = Gtk.session()
+    if session == 0 { return 0 }
+    defer Gtk.unref(session)
+    if Gtk.private_session(session) == 0 { return 0 }
+    // network-session is a construct-only GObject property. Use the typed
+    // properties API instead of a variadic constructor.
+    let value = Value {}
+    let _ = Gtk.init_value(mut value, Gtk.session_type())
+    defer Gtk.unset(mut value)
+    Gtk.assign(mut value, session)
+    let names: Vec<u64> = [c"network-session".as_ptr()]
+    let view = Gtk.make(Gtk.view_type(), 1, names, value)
+    if view == 0 || Gtk.for_view(view) != session { return 0 }
+    let options = Gtk.settings(view)
+    Gtk.inspector(options, 0)
+    Gtk.clipboard(options, 0)
+    Gtk.popups(options, 0)
+    Gtk.fullscreen(options, 0)
+    Gtk.playback(options, 1)
+    Gtk.media(options, 0)
+    Gtk.rtc(options, 0)
+    view
+}
+
+priv fn row(parent: u64) -> u64 needs { Gtk } {
+    let bar = Gtk.box(0, 8)
+    Gtk.start(bar, 12)
+    Gtk.end(bar, 12)
+    Gtk.top(bar, 8)
+    Gtk.bottom(bar, 8)
+    Gtk.add(parent, bar)
+    bar
+}
+
+priv fn button(win: u64, bar: u64, name: std.ffi.CStr, text: std.ffi.CStr) -> u64 needs { Gtk } {
+    let node = Gtk.button(text)
+    Gtk.put(win, name, node)
+    Gtk.add(bar, node)
+    let _ = Gtk.connect(node, c"clicked", Gtk.clicked().raw(), win, 0)
+    node
+}
+
+priv fn field(win: u64, bar: u64, name: std.ffi.CStr, hint: std.ffi.CStr) -> u64 needs { Gtk } {
+    let node = Gtk.entry()
+    Gtk.put(win, name, node)
+    Gtk.placeholder(node, hint)
+    // Keep a sentinel character so an oversized paste is rejected in full.
+    Gtk.limit(node, 4097)
+    Gtk.wide(node, 1)
+    Gtk.add(bar, node)
+    node
+}
+
+priv fn consent(win: u64, column: u64) needs { Gtk } {
+    let panel = Gtk.box(1, 12)
+    Gtk.tall(panel, 1)
+    Gtk.valign(panel, 3)
+    let icon = Gtk.image(c"web-browser-symbolic")
+    Gtk.pixel_size(icon, 42)
+    Gtk.add(panel, icon)
+    let heading = Gtk.label(c"An agent wants to open this page")
+    Gtk.style(heading, c"title-2")
+    Gtk.add(panel, heading)
+    Gtk.add(panel, Gtk.label(c"Review the address above. Choose Open to load it in a private session."))
+    Gtk.add(panel, Gtk.label(c"You decide whether to send the page address, title and any text you paste."))
+    Gtk.add(column, panel)
+    Gtk.put(win, c"consent", panel)
+}
+
+priv fn widgets(win: u64, view: u64, start: std.ffi.CStr, agent: bool) needs { Gtk } {
+    let column = Gtk.box(1, 0)
+    Gtk.set_size(win, 1060, 740)
+    Gtk.set_title(win, if agent { c"Build Point Browser · Agent request" } else { c"Build Point Browser · Private" })
+    Gtk.set_child(win, column)
+    let header = row(column)
+    Gtk.enable(button(win, header, c"back", c"Back"), 0)
+    Gtk.enable(button(win, header, c"next", c"Forward"), 0)
+    Gtk.enable(button(win, header, c"reload", c"Reload"), 0)
+    let url = field(win, header, c"address", c"Enter an http:// or https:// address")
+    Gtk.set(url, start)
+    Gtk.position(url, 0)
+    let _ = Gtk.connect(url, c"activate", Gtk.clicked().raw(), win, 0)
+    let open = button(win, header, c"go", c"Open")
+    Gtk.style(open, c"suggested-action")
+    Gtk.put(win, c"view", view)
+    Gtk.wide(view, 1)
+    Gtk.tall(view, 1)
+    if agent {
+        consent(win, column)
+        Gtk.visible(view, 0)
+    }
+    Gtk.add(column, view)
+    let footer = row(column)
+    Gtk.add(footer, Gtk.label(if agent { c"Agent request" } else { c"Build Point" }))
+    let notice = Gtk.label(if agent { c"Close this window to cancel without sending." } else { c"Private session" })
+    Gtk.style(notice, c"dim-label")
+    Gtk.wide(notice, 1)
+    Gtk.align(notice, 0.0)
+    Gtk.ellipsize(notice, 3)
+    Gtk.add(footer, notice)
+    Gtk.put(win, c"notice", notice)
+    if agent {
+        let controls = row(column)
+        let _ = button(win, controls, c"send", c"Send URL and title")
+        let _ = field(win, controls, c"selection", c"Paste selected page text to include with the URL and title")
+        let _ = button(win, controls, c"send_text", c"Send selection")
+        ready(win, false)
+    }
+}
+
+priv fn signals(win: u64, view: u64) -> bool needs { Gtk } {
+    let keys = Gtk.keys()
+    Gtk.phase(keys, 1)
+    Gtk.add_keys(win, keys)
+    Gtk.connect(win, c"close-request", Gtk.closed().raw(), win, 0) != 0 &&
+        Gtk.connect(keys, c"key-pressed", Gtk.key_press().raw(), win, 0) != 0 &&
+        Gtk.connect(view, c"load-changed", Gtk.changed().raw(), win, 0) != 0 &&
+        Gtk.connect(view, c"load-failed", Gtk.failed().raw(), win, 0) != 0 &&
+        Gtk.connect(view, c"notify::uri", Gtk.notify().raw(), win, 0) != 0 &&
+        Gtk.connect(view, c"notify::title", Gtk.page_title().raw(), win, 0) != 0 &&
+        Gtk.connect(view, c"web-process-terminated", Gtk.stopped().raw(), win, 0) != 0 &&
+        Gtk.connect(view, c"decide-policy", Gtk.policy().raw(), win, 0) != 0 &&
+        Gtk.connect(view, c"permission-request", Gtk.permission().raw(), win, 0) != 0 &&
+        Gtk.connect(view, c"run-file-chooser", Gtk.chooser().raw(), win, 0) != 0 &&
+        Gtk.connect(view, c"authenticate", Gtk.auth().raw(), win, 0) != 0 &&
+        Gtk.connect(Gtk.for_view(view), c"download-started", Gtk.download().raw(), win, 0) != 0
+}
+
+priv fn linux(start: std.ffi.CStr, agent: bool) -> u8 needs { Gtk } {
+    if Gtk.init() == 0 { return 2 }
+    let view = private_view()
+    if view == 0 { return 2 }
+    let events = Gtk.make_loop(0, 0)
+    defer Gtk.release(events)
+    let win = Gtk.window()
+    defer Gtk.destroy(win)
+    Gtk.put(win, c"events", events)
+    widgets(win, view, start, agent)
+    if !signals(win, view) { return 2 }
+    Gtk.present(win)
+    if !agent { navigate(win) }
+    Gtk.run(events)
+    if agent && Gtk.get(win, c"sent") == 0 { 3 } else { 0 }
+}

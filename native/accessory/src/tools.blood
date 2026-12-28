@@ -1,0 +1,106 @@
+namespace accessory
+
+priv struct Tools {
+    chooser: bool = false
+    selector: str = ""
+    screen: str = ""
+    keys: str = ""
+    speech: str = ""
+    recorder: str = ""
+    recognizer: str = ""
+    model: str = ""
+}
+
+priv fn installed(name: str) -> str needs { std.sys.Fs } {
+    // Never search the working directory or a repository-modified PATH.
+    for prefix in ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"] {
+        let path = "$prefix/$name"
+        let .Ok(info) = try std.sys.Fs.stat(path) else { continue }
+        if info.kind == .File && (info.mode & 0o111) != 0 { return path }
+    }
+    ""
+}
+
+priv fn discover() -> Tools needs { std.sys.Fs, std.sys.Env, Native } {
+    let tools = Tools {}
+    if std.os.target() is .Linux {
+        tools.chooser = !(std.sys.Env.var("DISPLAY") ?? "").is_empty() || !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty()
+        if !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty() {
+            tools.selector = installed("slurp")
+            if !tools.selector.is_empty() { tools.screen = installed("grim") }
+            tools.keys = installed("wtype")
+        }
+        tools.speech = installed("espeak-ng")
+        if tools.speech.is_empty() { tools.speech = installed("espeak") }
+        tools.recorder = installed("arecord")
+    } else if std.os.target() is .MacOs {
+        tools.chooser = true
+        tools.screen = "/usr/sbin/screencapture"
+        tools.keys = "macOS"
+        tools.speech = "/usr/bin/say"
+        tools.recorder = installed("ffmpeg")
+    }
+    let model = std.sys.Env.var("BUILD_POINT_WHISPER_MODEL") ?? ""
+    if model.starts_with("/") && model.len() <= 4096 && !model.contains("\n") {
+        if (try std.sys.Fs.stat(model)) is .Ok(meta) && meta.kind == .File {
+            tools.model = model.clone()
+            tools.recognizer = installed("whisper-cli")
+        }
+    }
+    tools
+}
+
+priv fn capabilities(tools: Tools) -> Vec<str> {
+    let names: Vec<str> = []
+    if tools.chooser { names.push("folder") }
+    if !tools.screen.is_empty() { names.push("capture") }
+    if !tools.keys.is_empty() { names.push("type") }
+    if !tools.speech.is_empty() { names.push("say") }
+    if !tools.recorder.is_empty() && !tools.recognizer.is_empty() && !tools.model.is_empty() {
+        names.push("dictate")
+    }
+    names
+}
+
+priv fn command(path: str, args: Vec<str>, seconds: u64) -> std.sys.Command {
+    let cmd = std.sys.command(path)
+    cmd.args = args.clone()
+    cmd.cwd = "/"
+    cmd.timeout_ns = seconds * 1_000_000_000
+    cmd.stderr = .Null
+    cmd
+}
+
+priv fn run(cmd: std.sys.Command, limit: u64, failure: Issue) -> str
+    needs { std.sys.Process } fails { Issue } {
+    let out = std.sys.run_bytes(cmd, limit) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail .Timeout,
+        _ => fail failure,
+    }
+    if out.timed_out { fail .Timeout }
+    if out.truncated || out.status != .Code(0) { fail failure }
+    std.text.from_utf8(out.stdout) catch { _ => fail failure }
+}
+
+// Send reviewed text down a private pipe. It is never shell input, a flag,
+// a child process argument, or clipboard data.
+priv fn feed(cmd: std.sys.Command, text: str)
+    needs { std.sys.Process } fails { Issue } {
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch { _ => fail .Unavailable }
+    child.write_all(text) catch {
+        e => {
+            std.sys.IoChild.abort(move child)
+            if e.kind == .TimedOut { fail .Timeout }
+            fail .Failed
+        },
+    }
+    child.close_stdin()
+    let status = std.sys.IoChild.wait(move child) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail .Timeout,
+        _ => fail .Failed,
+    }
+    if status != .Code(0) { fail .Failed }
+}

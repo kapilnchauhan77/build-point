@@ -1,0 +1,197 @@
+namespace profiles
+
+priv fn action(q: Request, home: str) -> Reply needs { Access } {
+    handle(std.json.encode(q), home)
+}
+
+priv fn registration(path: str) -> Request {
+    Request { op: "add", name: "work-1", provider: "codex", path: path.clone(), confirmed: true }
+}
+
+test "Profiles owner confirms private mappings, removal preserves files and retires the name" {
+    provide { std.sys.Host, Identity } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-accounts")?
+        defer tmp.close_quiet()
+        let home = tmp.join("private/profile")?
+        let config = tmp.join("external folder")?
+        std.sys.Fs.create_dir_mode(config, 0o700)?
+        std.sys.Fs.write("$config/untouched", [10, 20])?
+        let list = Request { op: "list" }
+        assert action(list, home).ok && !std.sys.Fs.exists(home)?
+        let q = registration(config)
+        q.confirmed = false
+        assert !action(q, home).ok && !std.sys.Fs.exists(home)?
+        q.confirmed = true
+        let first = action(q, home)
+        assert first.ok && first.accounts.len() == 1 && first.accounts[0] == "codex/work-1"
+        assert !std.json.encode(first).contains(config)
+        let base = "$home/accounts/codex/work-1"
+        let file = "$base.path"
+        let info = std.sys.Fs.lstat(file)?
+        assert info.kind == .File && info.nlink == 1 && (info.mode & 0o777) == 0o600
+        assert std.sys.Fs.read_text(file)? == "${std.sys.Fs.resolve(config)?}\n"
+        assert !action(q, home).ok
+        q.provider = "claude"
+        assert action(q, home).ok
+        let all = action(list, home)
+        assert all.accounts.len() == 2 && all.accounts[0] == "claude/work-1"
+        assert action(Request { op: "list", provider: "codex" }, home).accounts.len() == 1
+        q.op = "remove"
+        q.provider = "codex"
+        q.confirmed = false
+        assert !action(q, home).ok && std.sys.Fs.exists(file)?
+        q.confirmed = true
+        q.path = "/a/different/selection"
+        assert !action(q, home).ok && std.sys.Fs.exists(file)?
+        q.path = ""
+        let removed = action(q, home)
+        assert removed.ok && removed.accounts.len() == 1
+        assert !std.sys.Fs.exists(file)? && std.sys.Fs.exists("$base.retired")?
+        assert std.sys.Fs.read("$base.retired")?.is_empty()
+        assert (std.sys.Fs.lstat("$base.retired")?.mode & 0o777) == 0o600
+        assert std.sys.Fs.read("$config/untouched")?.len() == 2
+        assert !action(q, home).ok
+        let fresh = tmp.join("fresh")?
+        std.sys.Fs.create_dir_mode(fresh, 0o700)?
+        let refused = action(registration(fresh), home)
+        assert !refused.ok && refused.error.contains("retired")
+        // Stale references are manageable without opening the old target.
+        std.sys.Fs.rename(config, tmp.join("moved")?)?
+        q.provider = "claude"
+        assert action(list, home).accounts.len() == 1
+        assert action(q, home).ok && action(list, home).accounts.is_empty()
+    }
+}
+
+test "Profiles reject invalid provider names, indirect paths and unsafe config roots" {
+    provide { std.sys.Host, Identity } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-alias")?
+        defer tmp.close_quiet()
+        let home = tmp.join("profile")?
+        let target = tmp.join("folder")?
+        std.sys.Fs.create_dir_mode(target, 0o700)?
+        let q = registration(target)
+        for name in ["", ".hidden", "../alias", "a/b", "_test", "-arg", "a.b", "a\n", std.text.repeat("a", 49)] {
+            q.name = name.clone()
+            assert !action(q, home).ok
+        }
+        q.name = "ok"
+        for provider in ["", "../codex", "review", "something"] {
+            q.provider = provider.clone()
+            assert !action(q, home).ok
+        }
+        q.provider = "codex"
+        let linked = tmp.join("alias")?
+        std.sys.Fs.symlink(target, linked)?
+        let file = tmp.join("plain")?
+        std.sys.Fs.write(file, [1])?
+        for path in [".", "/", "$target\n", "$target\0", "$target/..", linked, file, tmp.join("absent")?] {
+            q.path = path.clone()
+            assert !action(q, home).ok
+        }
+        assert !std.sys.Fs.exists(home)?
+        assert !handle("{}", home).ok && !handle("{", home).ok
+        let wrong = tmp.join("wrong")?
+        std.sys.Fs.create_dir_mode(wrong, 0o500)?
+        assert !action(registration(target), wrong).ok
+        std.sys.Fs.symlink(target, home)?
+        assert !action(registration(target), home).ok
+        assert std.sys.Fs.list(target)?.is_empty()
+    }
+}
+
+test "Profiles never shadow or remove a dedicated account directory" {
+    provide { std.sys.Host, Identity } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-physical")?
+        defer tmp.close_quiet()
+        let home = tmp.join("app")?
+        let base = "$home/accounts/codex/work-1"
+        for dir in [home.clone(), "$home/accounts", "$home/accounts/codex", base.clone()] {
+            std.sys.Fs.create_dir_mode(dir, 0o700)?
+        }
+        let target = tmp.join("other")?
+        std.sys.Fs.create_dir_mode(target, 0o700)?
+        let q = registration(target)
+        let state = action(Request { op: "list" }, home)
+        assert state.ok && state.accounts.len() == 1 && state.accounts[0] == "codex/work-1"
+        assert !action(q, home).ok
+        q.op = "remove"
+        assert !action(q, home).ok
+        assert std.sys.Fs.lstat(base)?.kind == .Dir
+        assert !std.sys.Fs.exists("$base.path")? && !std.sys.Fs.exists("$base.retired")?
+    }
+}
+
+test "Profiles refuse hard links, symlinks, unrelated files and redirected metadata" {
+    provide { std.sys.Host, Identity } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-link-guards")?
+        defer tmp.close_quiet()
+        let home = tmp.join("private")?
+        let external = tmp.join("external")?
+        std.sys.Fs.create_dir_mode(external, 0o700)?
+        let q = registration(external)
+        assert action(q, home).ok
+        let dir = "$home/accounts/codex"
+        let valid = "$dir/work-1.path"
+        let original = std.sys.Fs.read_text(valid)?
+        assert !(try_publish(valid, "/changed\n"))
+        assert std.sys.Fs.read_text(valid)? == original
+        let unrelated = tmp.join("unrelated")?
+        publish(unrelated, original)?
+        std.sys.Fs.symlink(unrelated, "$dir/linked.path")?
+        std.sys.Fs.symlink(tmp.join("missing")?, "$dir/dangling.path")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(unrelated), std.path.OsPath.from_str("$dir/hard.path"))?
+        publish("$dir/extra.path", "/some/path\nsecond line\n")?
+        std.sys.Fs.create_dir_mode("$dir/dir.path", 0o700)?
+        for name in ["linked", "dangling", "hard", "extra", "dir"] {
+            q.name = name.clone()
+            q.op = "add"
+            assert !action(q, home).ok
+            q.op = "remove"
+            q.path = ""
+            assert !action(q, home).ok
+            q.path = external.clone()
+            assert present("$dir/$name.path")?
+        }
+        assert std.sys.Fs.read_text(unrelated)? == original
+        let list = action(Request { op: "list" }, home)
+        assert list.ok && list.accounts.len() == 1 && list.accounts[0] == "codex/work-1"
+        std.sys.Fs.symlink(external, "$home/accounts/claude")?
+        q.provider = "claude"
+        q.op = "add"
+        assert !action(q, home).ok
+        assert std.sys.Fs.list(external)?.is_empty()
+    }
+}
+
+priv fn try_publish(path: str, value: str) -> bool needs { std.sys.Fs } {
+    let attempt: Option<()> = try publish(path, value)
+    attempt.is_some()
+}
+
+test "Profiles competing mutations fail closed and interrupted retirement can finish" {
+    provide { std.sys.Host, Identity } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-profile-lock")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let target = tmp.join("outside")?
+        std.sys.Fs.create_dir_mode(target, 0o700)?
+        let q = registration(target)
+        assert action(q, home).ok
+        q.op = "remove"
+        q.path = ""
+        let base = "$home/accounts/codex/work-1"
+        let lock = std.sys.Fs.open("$home/accounts", .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move lock)
+        std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+        let busy = action(q, home)
+        assert !busy.ok && busy.error == message(.Busy)
+        assert present("$base.path")? && !present("$base.retired")?
+        std.sys.Fs.lock(lock, .Unlock)?
+        publish("$base.retired", "")?
+        let hidden = action(Request { op: "list" }, home)
+        assert hidden.ok && hidden.accounts.is_empty()
+        assert action(q, home).ok && !present("$base.path")?
+        assert !action(registration(target), home).ok
+    }
+}

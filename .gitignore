@@ -1,19 +1,12 @@
-# Build output, isolated toolchains and local replay state
 /.tools/
-/.work/
 /dist/
-/node_modules/
+/.work/
 **/target/
 **/.blood/
-/blood/audit.jsonl
+**/.blood-anything/
 *.log
+*.pyc
+__pycache__/
 .DS_Store
 .env
 .env.*
-**/.blood-anything/
-blood/room/recorded-from.json
-blood/room/REPORT.md
-
-# Python installer tests
-__pycache__/
-*.pyc

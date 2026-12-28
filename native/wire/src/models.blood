@@ -1,0 +1,114 @@
+namespace wire
+
+@derive(std.Json)
+pub struct Request {
+    pub op: str = ""
+    pub line: u64 = 0
+    pub project: u64 = 0
+    pub thread: u64 = 0
+    pub after: u64 = 0
+    pub before: u64 = 0
+    pub title: str = ""
+    pub path: str = ""
+    pub name: str = ""
+    pub role: str = ""
+    pub token: str = ""
+    pub grant: u64 = 0
+    pub ttl: u64 = 0
+    pub body: str = ""
+    pub client: str = ""
+    pub agents: Vec<str> = Vec.new<str>()
+    pub agent: str = ""
+    pub account: str = ""
+    pub claude_account: str = ""
+    pub codex_account: str = ""
+    pub write: bool = false
+    pub job: u64 = 0
+    pub lease: str = ""
+    pub session: str = ""
+    pub error: str = ""
+}
+
+@derive(std.Json)
+pub struct Project {
+    pub id: u64 = 0
+    pub title: str = ""
+    pub path: str = ""
+    pub write: bool = false
+}
+
+@derive(std.Json)
+pub struct Thread {
+    pub id: u64 = 0
+    pub project: u64 = 0
+    pub title: str = ""
+    pub updated: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Line {
+    pub id: u64 = 0
+    pub author: str = ""
+    pub kind: str = ""
+    pub body: str = ""
+    pub at: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Grant {
+    pub agents: Vec<str> = Vec.new<str>()
+    pub id: u64 = 0
+    pub name: str = ""
+    pub role: str = ""
+    pub expires: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Job {
+    pub project: u64 = 0
+    pub id: u64 = 0
+    pub thread: u64 = 0
+    pub line: u64 = 0
+    pub agent: str = ""
+    pub account: str = ""
+    pub state: str = ""
+    pub started: u64 = 0
+    pub updated: u64 = 0
+    pub path: str = ""
+    pub session: str = ""
+    pub body: str = ""
+    pub lease: str = ""
+    pub write: bool = false
+    pub error: str = ""
+}
+
+@derive(std.Json)
+pub struct Response {
+    pub denied: bool = false
+    pub before: u64 = 0
+    pub title: str = ""
+    pub agents: Vec<str> = Vec.new<str>()
+    pub ok: bool = false
+    pub error: str = ""
+    pub project: u64 = 0
+    pub thread: u64 = 0
+    pub role: str = ""
+    pub name: str = ""
+    pub token: str = ""
+    pub revision: u64 = 0
+    pub projects: Vec<Project> = Vec.new<Project>()
+    pub threads: Vec<Thread> = Vec.new<Thread>()
+    pub lines: Vec<Line> = Vec.new<Line>()
+    pub grants: Vec<Grant> = Vec.new<Grant>()
+    pub jobs: Vec<Job> = Vec.new<Job>()
+    pub job: Job = Job {}
+}
+
+test "request and snapshot JSON keep agent, account and Unicode" {
+    let a = Request { op: "post", body: "Hello • 世界", account: "test" }
+    let b = std.json.decode<Request>(std.json.encode(a))?
+    assert b.body == a.body && b.op == "post" && b.account == "test"
+    let r = Response { ok: true, job: Job { id: 4, agent: "codex" } }
+    let rr = std.json.decode<Response>(std.json.encode(r))?
+    assert rr.ok && rr.job.id == 4 && rr.job.agent == "codex"
+}

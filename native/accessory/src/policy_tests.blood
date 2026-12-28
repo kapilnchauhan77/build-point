@@ -1,0 +1,66 @@
+namespace accessory
+
+test "Only one reviewed local action is accepted" {
+    assert (try review(Request { op: "list" })).is_ok()
+    for op in ["folder", "capture", "type", "say", "dictate"] {
+        let payload = if op == "type" || op == "say" { "Reviewed" } else { "" }
+        assert !(try review(Request { op: op.clone(), text: payload.clone() })).is_ok()
+        assert (try review(Request { op: op.clone(), text: payload.clone(), confirmed: true })).is_ok()
+    }
+    for op in ["paste", "keys", "shell", "run", "upload", ""] {
+        assert !(try review(Request { op: op.clone(), confirmed: true })).is_ok()
+    }
+    assert !(try review(Request { op: "capture", text: "/tmp/out", confirmed: true })).is_ok()
+    assert !(try review(Request { op: "dictate", text: "other.wav", confirmed: true })).is_ok()
+    let q = std.json.decode<Request>("{\"op\":\"type\",\"text\":\"ok\"}")?
+    assert !q.confirmed
+    let result = std.json.encode(Response { ok: true, available: ["say"] })
+    let response = std.json.decode<Response>(result)?
+    assert response.ok && response.available.contains("say") && response.path.is_empty()
+}
+
+test "Typing allows Unicode and rejects control keys or invisible line separators" {
+    assert printable("Reviewed text · चाय 🍵", false)
+    assert printable("--a literal leading dash", false)
+    assert printable("two\nlines", true)
+    for text in ["", "  ", "tab\there", "line\n", "end\r", "a\0b", "a\u{1b}b", "a\u{2028}b", "a\u{202e}b"] {
+        assert !printable(text, false)
+    }
+    let text = "x"
+    for _ in 0..10 { text.push(text.clone()) }
+    assert printable(text, false)
+    text.push("x")
+    assert !printable(text, false) && printable(text, true)
+    for _ in 0..2 { text.push(text.clone()) }
+    assert !printable(text, true)
+}
+
+test "Only bounded region chooser output can reach the capture command" {
+    assert geometry("-1920,-120 1920x1080")
+    assert geometry("0,0 1x1")
+    assert geometry("30,400 3840x2160")
+    for invalid in ["", "-g", "1,1", "1x2", "0,-1 -10x4", "0,0 1x0", "0,0 1x2 extra",
+                    "0,0 16384x16384", "0,0 10x10\n--", "1,2 1x999999999999999999999"] {
+        assert !geometry(invalid)
+    }
+}
+
+test "Dictation requires the recorder, recognizer and an explicit local model" {
+    let local = Tools { screen: "screen", keys: "keys", recognizer: "cli", recorder: "audio" }
+    assert !capabilities(local).contains("dictate")
+    local.model = "model"
+    assert capabilities(local).contains("dictate")
+    assert capabilities(local).contains("capture") && capabilities(local).contains("type")
+    assert !capabilities(local).contains("say")
+    assert capabilities(Tools {}).is_empty()
+}
+
+test "Tools receive text over a pipe, reject excessive output and respect their deadline" {
+    provide { std.sys.Host } {
+        feed(command("/bin/cat", [], 2), "literal text")?
+        assert !(try run(command("/bin/echo", ["long output"], 3), 3, .Failed)).is_ok()
+        let slow = command("/bin/sleep", ["2"], 3)
+        slow.timeout_ns = 90_000_000
+        assert (try run(slow, 4, .Failed)) is .Err(.Timeout)
+    }
+}

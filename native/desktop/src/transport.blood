@@ -1,0 +1,134 @@
+namespace studio
+
+priv bundle Machine = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process }
+
+priv fn preferences(mut s: State) needs { std.sys.Fs } {
+    let peers = std.path.join(s.profile, "peers")
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(peers, 8192) else { return }
+    let .Ok(data) = try raw.to_str() else { return }
+    let names = data.split("\n")
+    for i in 0..names.len() {
+        let value = names[i].trim()
+        if alias_ok(value) {
+            if i == 0 { s.me = value.clone() }
+            else if value != s.me && value != "here" { s.trusted.push(move value) }
+        }
+    }
+}
+
+priv fn initialize() -> State needs { Machine } fails { std.sys.IoError, std.NotFound } {
+    let source = std.sys.Process.self_path()?
+    let bin = std.path.parent(std.sys.Fs.resolve(source)?)?
+    let home = std.sys.Env.var("HOME") ?? ""
+    let profile = std.sys.Env.var("BUILD_POINT_HOME") ?? std.path.join(home, ".local/share/build-point-native")
+    let .Ok(random) = try std.sys.Random.bytes(16) else { fail std.sys.IoError { kind: .Other(1), path: "" } }
+    let s = State { bin, profile, instance: std.enc.hex_str(random) }
+    preferences(mut s)
+    s
+}
+
+priv fn start(exe: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(exe)
+    cmd.args = args.clone()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true,
+        reset_sigpipe: true, detached: true,
+    }) catch { std.sys.IoError { .. } => return false }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => true,
+        std.Result.Err { error: std.sys.IoDetachError { child, error: _ } } => {
+            child.abort()
+            false
+        },
+    }
+}
+
+priv fn ssh_args(host: str, guest_mode: bool) -> Vec<str> {
+    let command = if guest_mode { "exec ~/.local/bin/build-point-core --serve-guest" }
+        else { "exec ~/.local/bin/build-point-core --fleet" }
+    [
+        "-T", "-a", "-x", "-oBatchMode=yes", "-oClearAllForwardings=yes",
+        "-oForwardAgent=no", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no",
+        "-oConnectTimeout=24", "-oServerAliveInterval=12", "-oServerAliveCountMax=3",
+        "--", host.clone(), command,
+    ]
+}
+
+priv fn channel(s: State) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.path.join(s.bin, "build-point-core"))
+    if !guest(s) {
+        cmd.args = ["--serve"]
+    } else if s.remote == "here" {
+        cmd.args = ["--serve-guest"]
+    } else {
+        if !alias_ok(s.remote) || !s.trusted.contains(s.remote) {
+            fail std.sys.IoError { kind: .Denied, path: "" }
+        }
+        cmd = std.sys.command("/usr/bin/ssh")
+        cmd.args = ssh_args(s.remote, true)
+    }
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    })?
+}
+
+priv struct Flight {
+    q: wire.Request = wire.Request {}
+    data: Vec<u8> = []
+    sent: u64 = 0
+    answer: std.bytes.Bytes = std.bytes.Bytes.new()
+    deadline: u64 = 0
+}
+
+@derive(Copy)
+priv enum Fault { Closed, Limit, Corrupt, Timeout }
+
+// Nonblocking SSH and SQLite traffic. Every response is a single JSON line.
+// A reconnect retries reads only. Unacknowledged sends keep their client ID.
+priv fn pump(mut child: std.sys.IoChild, mut s: State, mut f: Flight, now: u64) -> bool
+    fails { std.sys.IoError, Fault } {
+    if f.q.op.is_empty() {
+        let q = next_request(mut s, now)
+        if q.op == "" { return false }
+        let budget = if !s.live && guest(s) && s.remote != "here" { 45_000_000_000u64 } else { 15_000_000_000u64 }
+        f = Flight { data: std.bytes.of_str("${std.json.encode(q)}\n"), deadline: now + budget }
+        if f.data.len() > 262_144 { fail .Limit }
+        s.busy = q.op.clone()
+        f.q = move q
+    }
+    if now >= f.deadline { fail .Timeout }
+    if f.sent < f.data.len() {
+        let n = child.write_some(f.data.view_range(f.sent, f.data.len())) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return false,
+            e => fail e,
+        }
+        f.sent += n
+        if f.sent < f.data.len() { return false }
+    }
+    for _ in 0..16 {
+        let got = child.read_stdout_within(mut f.answer, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return false,
+            std.sys.IoError { kind: .WouldBlock, .. } => return false,
+            e => fail e,
+        }
+        if got == 0 { fail .Closed }
+        if f.answer.len() > 4_194_304 { fail .Limit }
+        if f.answer.byte(f.answer.len() - 1) != '\n' { continue }
+        let .Ok(raw) = try f.answer.to_str() else { fail .Corrupt }
+        let .Ok(r) = try std.json.decode<wire.Response>(raw) else { fail .Corrupt }
+        let redraw = receive(mut s, f.q, move r, now)
+        f = Flight {}
+        return redraw
+    }
+    false
+}
+
+priv fn offline(mut s: State) {
+    s.notice = if s.busy == "post" {
+        "Delivery is unconfirmed. You can resend the same message safely."
+    } else if guest(s) { "Reconnecting to the host…" } else { "Cannot reach the local workspace. Retrying…" }
+    s.live = false
+    s.busy = ""
+    s.next_poll = 0
+    s.reload = !guest(s)
+}

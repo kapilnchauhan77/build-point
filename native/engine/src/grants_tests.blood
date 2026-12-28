@@ -1,0 +1,79 @@
+namespace point
+
+test "Point guest denial distinguishes invalid credentials, action permissions and storage failures" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-denied")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("project")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        let q = wire.Request { op: "grant", thread: id, name: "Pat", role: "viewer" }
+        let grant = request(q, home, false)
+        assert grant.ok
+        let guest = wire.Request { op: "read" }
+        for token in ["", "short", std.text.repeat("A", 64), secret()?] {
+            guest.token = token.clone()
+            let refused = request(guest, home, true)
+            assert !refused.ok && refused.denied
+        }
+        guest.token = grant.token.clone()
+        assert request(guest, home, true).ok
+        guest.thread = id + 1
+        assert request(guest, home, true).denied
+        let owner = request(guest, home, false)
+        assert !owner.ok && !owner.denied
+        guest.thread = 0
+        guest.codex_account = "hidden"
+        let forbidden = request(guest, home, true)
+        assert !forbidden.ok && !forbidden.denied
+        guest.codex_account = ""
+        guest.op = "post"
+        let blocked = request(guest, home, true)
+        assert !blocked.ok && !blocked.denied
+        guest.op = "read"
+        let path = profile(home, false)?
+        let db = connect(path)?
+        defer disconnect(db)
+        // A temporary unsupported schema must not force a new login.
+        apply(db, "PRAGMA user_version=999", [])?
+        let unavailable = request(guest, home, true)
+        assert !unavailable.ok && !unavailable.denied
+        apply(db, "PRAGMA user_version=3", [])?
+        assert request(guest, home, true).ok
+        assert request(wire.Request { op: "revoke", grant: grant.grants[0].id }, home, false).ok
+        assert request(guest, home, true).denied
+        guest.token = request(q, home, false).token
+        apply(db, "UPDATE grants SET expires=1", [])?
+        assert request(guest, home, true).denied
+        guest.token = request(q, home, false).token
+        // Simulate an orphaned invitation in an incomplete backup.
+        apply(db, "PRAGMA foreign_keys=OFF", [])?
+        apply(db, "DELETE FROM projects", [])?
+        assert request(guest, home, true).denied
+    }
+}
+
+test "Point grants are scoped, expiring and revocable" {
+    provide { std.sys.Host, Native } {
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let tmp = std.r#test.TempDir.with_prefix("bp-grant")?
+        defer tmp.close_quiet()
+        let p = project(db, wire.Request { title: "Case", path: tmp.path() })?
+        let t = thread(db, wire.Request { project: p.project, title: "First" }, 1000)?
+        let item = grant(db, wire.Request {
+            thread: t.thread, name: "Pat", role: "contributor", agents: ["review"], ttl: 5,
+        }, 1000)?
+        let q = wire.Request { op: "read", token: item.token.clone() }
+        let access = authenticate(db, q, 1001)?
+        assert access.id == item.grants[0].id && access.agents[0] == "review"
+        assert (try authenticate(db, q, 6000)).is_err()
+        assert active_grants(db, t.thread, 5000)?.len() == 1
+        let _ = revoke(db, wire.Request { grant: access.id }, 3000)?
+        assert (try authenticate(db, q, 3001)).is_err()
+        assert active_grants(db, t.thread, 3001)?.is_empty()
+        assert catalog(db)?.threads[0].project == p.project
+    }
+}

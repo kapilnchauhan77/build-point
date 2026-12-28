@@ -1,0 +1,199 @@
+namespace mobile
+
+// One HTTP/1.1 message per connection. No forwarding headers, request URLs,
+// transfer codings, upgrades, cross-origin requests or open-ended bodies.
+priv const MAX_HEAD: u64 = 16_384
+priv const MAX_FORM: u64 = 50_000
+priv const HOST: str = "127.0.0.1:6779"
+priv const ORIGIN: str = "http://127.0.0.1:6779"
+priv const ROOT: str = "/mobile/"
+priv const KEY: str = "bp_mobile"
+
+@derive(Copy, Eq, Show)
+priv enum Route { Home, Health, Style, Feed, Paused, Older, Compose, Join, Post, Leave }
+
+@derive(Copy, Eq, Show)
+priv enum Problem { Bad, Forbidden, Size, Missing, Unavailable }
+
+priv struct Head {
+    route: Route
+    size: u64 = 0
+    cookie: str = ""
+}
+
+priv struct Form {
+    csrf: str = ""
+    before: u64 = 0
+    token: str = ""
+    body: str = ""
+    client: str = ""
+    agents: Vec<str> = []
+}
+
+priv struct Page {
+    status: u16 = 200
+    media: str = "text/html; charset=utf-8"
+    body: str = ""
+    cookie: str = ""
+    clear: bool = false
+    wake: bool = false
+}
+
+priv fn is_post(route: Route) -> bool {
+    route == .Join || route == .Post || route == .Leave || route == .Older
+}
+
+priv fn opaque(text: str) -> bool {
+    text.len() == 64 && std.enc.is_lower_hex(text)
+}
+
+priv fn cookie_id(value: str) -> str fails { Problem } {
+    let id = ""
+    for item in value.split(";") {
+        let pair = std.text.split_once(item.trim(), "=") catch { _ => fail .Bad }
+        if pair.before == KEY {
+            if !id.is_empty() || !opaque(pair.after) { fail .Bad }
+            id = pair.after.clone()
+        }
+    }
+    id
+}
+
+priv fn parse_head(text: str) -> Head fails { Problem } {
+    if text.len() > MAX_HEAD { fail .Size }
+    let lines = text.split("\r\n")
+    if lines.len() < 2 || lines.len() > 96 { fail .Bad }
+    let route: Route = match lines[0] {
+        "GET / HTTP/1.1" => .Home,
+        "GET /health HTTP/1.1" => .Health,
+        "GET /mobile/theme.css HTTP/1.1" => .Style,
+        "GET /mobile/ HTTP/1.1" => .Feed,
+        "GET /mobile/paused HTTP/1.1" => .Paused,
+        "GET /mobile/compose HTTP/1.1" => .Compose,
+        "POST /mobile/join HTTP/1.1" => .Join,
+        "POST /mobile/older HTTP/1.1" => .Older,
+        "POST /mobile/post HTTP/1.1" => .Post,
+        "POST /mobile/leave HTTP/1.1" => .Leave,
+        _ => fail .Missing,
+    }
+    let head = Head { route }
+    let seen: Vec<str> = []
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() || line.len() > 8192 { fail .Bad }
+        for j in 0..line.len() {
+            if line.byte(j) < 32 || line.byte(j) > 126 { fail .Bad }
+        }
+        let pair = std.text.split_once(line, ":") catch { _ => fail .Bad }
+        let name = std.text.ascii_lower_str(pair.before)
+        if name.is_empty() || seen.contains(name) { fail .Bad }
+        for j in 0..name.len() {
+            if !std.text.is_ascii_alnum(name.byte(j)) && name.byte(j) != '-' { fail .Bad }
+        }
+        let value = pair.after.trim()
+        match name {
+            "host" => { if value != HOST { fail .Forbidden } },
+            "origin" => { if value != ORIGIN { fail .Forbidden } },
+            "sec-fetch-site" => {
+                if value != "same-origin" && (is_post(route) || value != "none") { fail .Forbidden }
+            },
+            "cookie" => { head.cookie = cookie_id(value)? },
+            "content-length" => {
+                if value.len() > 6 { fail .Size }
+                head.size = std.num.parse_u64(value) catch { _ => fail .Bad }
+                if value != "${head.size}" { fail .Bad }
+                if head.size > MAX_FORM { fail .Size }
+            },
+            "content-type" => {
+                if std.text.ascii_lower_str(value) != "application/x-www-form-urlencoded" { fail .Bad }
+            },
+            "transfer-encoding" | "content-encoding" | "upgrade" | "expect" |
+            "forwarded" | "x-forwarded-host" | "x-forwarded-for" | "x-forwarded-proto" => fail .Bad,
+            _ => (),
+        }
+        seen.push(move name)
+    }
+    if !seen.contains("host") { fail .Bad }
+    if is_post(route) {
+        if !seen.contains("origin") { fail .Forbidden }
+        if !seen.contains("content-type") || head.size == 0 { fail .Bad }
+    } else if head.size != 0 { fail .Bad }
+    head
+}
+
+priv fn parse_form(head: Head, body: str) -> Form fails { Problem } {
+    if body.len() != head.size || body.len() > MAX_FORM { fail .Bad }
+    let form = Form {}
+    if !is_post(head.route) { return form }
+    let fields = body.split("&")
+    if fields.len() > 5 { fail .Bad }
+    let seen: Vec<str> = []
+    for field in fields {
+        let pair = std.text.split_once(field, "=") catch { _ => fail .Bad }
+        if seen.contains(pair.before) { fail .Bad }
+        let value = ""
+        std.enc.push_percent_decode_form(mut value, pair.after) catch { _ => fail .Bad }
+        if value.contains("\0") { fail .Bad }
+        match pair.before {
+            "csrf" => { form.csrf = move value },
+            "before" => {
+                if head.route != .Older { fail .Bad }
+                form.before = std.num.parse_u64(value) catch { _ => fail .Bad }
+                if value != "${form.before}" { fail .Bad }
+            },
+            "token" => {
+                if head.route != .Join { fail .Bad }
+                form.token = value.trim()
+            },
+            "body" => {
+                if head.route != .Post { fail .Bad }
+                form.body = value.replace("\r\n", "\n")
+            },
+            "client" => {
+                if head.route != .Post || !opaque(value) { fail .Bad }
+                form.client = move value
+            },
+            "review" | "navigator" => {
+                if head.route != .Post || value != "1" { fail .Bad }
+                form.agents.push(pair.before.clone())
+            },
+            _ => fail .Bad,
+        }
+        seen.push(pair.before.clone())
+    }
+    if !opaque(form.csrf) { fail .Forbidden }
+    if head.route == .Older && form.before == 0 { fail .Bad }
+    if head.route == .Post && (form.client.is_empty() || !seen.contains("body")) { fail .Bad }
+    form
+}
+
+priv fn reject(problem: Problem) -> Page {
+    let status: u16 = match problem {
+        .Bad => 400, .Forbidden => 403, .Missing => 404, .Size => 413, .Unavailable => 503,
+    }
+    Page { status, body: r#"<a href="/mobile/">Return to Build Point</a>"# }
+}
+
+priv fn packed(page: Page) -> std.bytes.Bytes {
+    let status = match page.status {
+        200 => "200 OK", 303 => "303 See Other", 400 => "400 Bad Request",
+        403 => "403 Forbidden", 404 => "404 Not Found", 413 => "413 Content Too Large",
+        429 => "429 Too Many Requests", _ => "503 Service Unavailable",
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 $status\r\nContent-Type: ${page.media}\r\n")
+    out.push_str("Content-Length: ${page.body.len()}\r\nConnection: close\r\n")
+    out.push_str("Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n")
+    out.push_str("X-Frame-Options: DENY\r\nReferrer-Policy: same-origin\r\n")
+    out.push_str("Cross-Origin-Resource-Policy: same-origin\r\n")
+    out.push_str("Content-Security-Policy: default-src 'none'; base-uri 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'\r\n")
+    if page.status == 303 { out.push_str("Location: $ROOT\r\n") }
+    if page.status == 429 { out.push_str("Retry-After: 60\r\n") }
+    if page.clear || opaque(page.cookie) {
+        let age = if page.clear { "0" } else { "900" }
+        out.push_str("Set-Cookie: $KEY=${page.cookie}; Path=$ROOT; Max-Age=$age; HttpOnly; SameSite=Strict\r\n")
+    }
+    out.push_str("\r\n")
+    out.push_str(page.body)
+    out
+}

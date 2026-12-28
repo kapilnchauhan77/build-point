@@ -1,0 +1,47 @@
+namespace browser
+
+priv fn line_address(raw: str) -> Option<std.url.Url> {
+    let end = if raw.ends_with("\r\n") { "\r\n" } else { "\n" }
+    let value = std.text.strip_suffix(raw, end) ?? raw.clone()
+    if value.contains("\n") || value.contains("\r") || value.contains("\0") { return .None }
+    address(value)
+}
+
+priv fn page_argument(arg: str) -> Option<std.url.Url> needs { std.sys.Stdio } {
+    if arg != "--stdin" { return address(arg) }
+    let .Ok(bytes) = try std.sys.Stdio.read_all_bytes(ADDRESS_LIMIT + 2) else { return .None }
+    let .Ok(line) = try bytes.to_str() else { return .None }
+    line_address(line)
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, Gtk, Mac } {
+    let agent = args.len() == 2 && args[0] == "--agent"
+    if !agent && args.len() != 1 || args.len() == 1 && args[0] == "--help" {
+        std.sys.Stdio.eprintln("Usage: build-point-browser [--agent] <http(s) URL | --stdin>")
+        std.sys.Stdio.eprintln("Use --stdin for a single URL up to 4096 bytes followed by EOF.")
+        std.sys.Stdio.eprintln("Agent mode waits for approval before opening. Send returns one JSON line with url, title and optional pasted selection. Closing cancels.")
+        return if args.len() == 1 { 0 } else { 1 }
+    }
+    let .Some(page) = page_argument(args[args.len() - 1]) else {
+        std.sys.Stdio.eprintln("Expected an absolute HTTP or HTTPS address without credentials.")
+        return 1
+    }
+    provide { std.mem.Arena } {
+        let .Ok(url) = try std.ffi.CStr.from_str(page.text) else { return 1 }
+        if std.os.target() is .Linux {
+            return linux(url, agent)
+        }
+        if std.os.target() is .MacOs {
+            return Mac.open(url, if agent { 1 } else { 0 }, Mac.allowed().raw(), Mac.capture().raw()).to_u8()
+        }
+        2
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Gtk, Mac } {
+        let result = run(std.os.args())
+        if result == 2 { std.sys.Stdio.eprintln("Could not start a private WebKit window.") }
+        result
+    }
+}

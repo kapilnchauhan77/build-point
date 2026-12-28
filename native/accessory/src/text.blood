@@ -1,0 +1,38 @@
+namespace accessory
+
+// Do not turn a reviewed line into Enter, Tab, Escape, other control keys
+// or a different visible order through bidirectional formatting characters.
+priv fn printable(text: str, speech: bool) -> bool {
+    if text.len() > (if speech { 4096u64 } else { 1024u64 }) || text.trim().is_empty() {
+        return false
+    }
+    for u in std.utf16.utf8_to_utf16(text) {
+        if speech && (u == 10 || u == 13 || u == 9) { continue }
+        if u < 32 || (u >= 127 && u <= 159) || (u >= 0x2028 && u <= 0x202e) ||
+            (u >= 0x2066 && u <= 0x2069) || u == 0x200e || u == 0x200f || u == 0xfeff {
+            return false
+        }
+    }
+    true
+}
+
+priv fn type_line(tools: Tools, text: str) needs { Native, std.sys.Process, std.sys.Clock } fails { Issue } {
+    if tools.keys.is_empty() { fail .Unavailable }
+    if std.os.target() is .MacOs {
+        if Native.text_permission() == 0 { fail .Permission }
+    }
+    // The owner action in the desktop shows this delay so the user can focus
+    // the destination. No previous focus, selection or clipboard is restored.
+    std.sys.Clock.sleep(std.time.Duration { ns: 3_000_000_000 })
+    if std.os.target() is .MacOs {
+        mac_insert(text)?
+    } else {
+        feed(command(tools.keys, ["-"], 8), text)?
+    }
+}
+
+priv fn speak(tools: Tools, text: str) needs { std.sys.Process } fails { Issue } {
+    if tools.speech.is_empty() { fail .Speech }
+    let args: Vec<str> = if std.os.target() is .MacOs { ["-f", "-"] } else { ["--stdin"] }
+    feed(command(tools.speech, args, 90), text)?
+}

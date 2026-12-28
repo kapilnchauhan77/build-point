@@ -1,0 +1,93 @@
+namespace point
+
+// The owner sees job status. Prompts, provider session ids and worker leases
+// travel only on a successful worker claim.
+priv fn statuses(db: u64, thread_id: u64, now: u64) -> Vec<wire.Job> needs { Native } fails { Issue } {
+    // A zero thread is reserved for the owner fleet. Omit free-form error
+    // details there, as they can include local paths.
+    let rows = if thread_id == 0 {
+        query(db, """
+        SELECT id,line,agent,account,started,updated,writable,'',project,thread,
+               CASE WHEN state='running' AND deadline<=? THEN 'expired' ELSE state END
+        FROM jobs ORDER BY updated DESC,id DESC LIMIT 80
+        """, ["$now"])?
+    } else {
+        query(db, """
+        SELECT id,line,agent,account,started,updated,writable,error,project,thread,
+               CASE WHEN state='running' AND deadline<=? THEN 'expired' ELSE state END
+        FROM jobs WHERE thread=? ORDER BY id DESC LIMIT 80
+        """, ["$now", "$thread_id"])?
+    }
+    let jobs: Vec<wire.Job> = []
+    for row in rows {
+        jobs.push(wire.Job {
+            id: number(row[0])?, project: number(row[8])?, thread: number(row[9])?, line: number(row[1])?,
+            agent: row[2].clone(), account: row[3].clone(),
+            started: number(row[4])?, updated: number(row[5])?, write: row[6] == "1",
+            error: row[7].clone(), state: row[10].clone(),
+        })
+    }
+    jobs
+}
+
+priv fn public_text(text: str, path: str, guest: bool) -> str {
+    if guest && text.contains(path) { text.replace(path, "[project]") } else { text.clone() }
+}
+
+priv fn snapshot(db: u64, who: Principal, after: u64, now: u64, before: u64 = 0)
+    -> wire.Response needs { Native } fails { Issue } {
+    if before > 0 && after > 0 { fail .Invalid }
+    let id = who.thread
+    let guest = who.id != 0
+    let info = one(db, """
+        SELECT t.project,t.title,t.updated,p.path FROM threads t
+        JOIN projects p ON p.id=t.project WHERE t.id=?
+        """, ["$id"])?
+    let response = wire.Response {
+        ok: true, thread: id, name: public_text(who.name, info[3], guest), role: who.role.clone(),
+        agents: who.agents.clone(), revision: after,
+        title: if guest { "Shared thread" } else { info[1].clone() },
+    }
+    if !guest {
+        response.project = number(info[0])?
+        response.grants = active_grants(db, id, now)?
+        response.jobs = statuses(db, id, now)?
+        response.threads.push(wire.Thread {
+            id, project: response.project, title: response.title.clone(), updated: number(info[2])?,
+        })
+    }
+    // Fetch in the requested direction, always excluding the cursor itself.
+    // One lookahead row distinguishes an exact final page from a truncated one.
+    let statement = if before > 0 {
+        "SELECT id,author,kind,body,at FROM lines WHERE thread=? AND id<? ORDER BY id DESC LIMIT 129"
+    } else if after == 0 {
+        "SELECT id,author,kind,body,at FROM lines WHERE thread=? AND id>? ORDER BY id DESC LIMIT 129"
+    } else {
+        "SELECT id,author,kind,body,at FROM lines WHERE thread=? AND id>? ORDER BY id ASC LIMIT 129"
+    }
+    let cursor = std.num.max(before, after)
+    let stmt = prepare(db, statement, ["$id", "$cursor"])?
+    defer finalize(stmt)
+    let bytes: u64 = 0
+    let more = false
+    loop {
+        let status = Native.step(stmt)
+        if status == 101 { break }
+        if status != 100 { checked(status)?; fail .Storage }
+        if response.lines.len() == 128 { more = true; break }
+        let body = public_text(column(stmt, 3)?, info[3], guest)
+        if bytes + body.len() > 327_680 && !response.lines.is_empty() { more = true; break }
+        bytes += body.len()
+        let line_id = number(column(stmt, 0)?)?
+        response.revision = std.num.max(response.revision, line_id)
+        response.lines.push(wire.Line {
+            id: line_id, author: public_text(column(stmt, 1)?, info[3], guest),
+            kind: column(stmt, 2)?, body, at: number(column(stmt, 4)?)?,
+        })
+    }
+    if after == 0 {
+        response.lines.reverse()
+        if more { response.before = response.lines[0].id }
+    }
+    response
+}

@@ -1,0 +1,19 @@
+Package {
+    name: "accessory"
+    entry: "accessory.main"
+    ffi: Ffi {
+        symbols: [
+            "gtk_*", "g_file_*", "g_object_*", "g_free", "g_main_loop_*", "g_cancellable_*",
+            "g_timeout_add_seconds", "g_source_remove", "bp_folder_*",
+            "lstat", "umask", "CGPreflightScreenCaptureAccess", "AXIsProcessTrusted",
+            "AXUIElementCreateSystemWide", "AXUIElementCopyAttributeValue", "AXUIElementSetAttributeValue",
+            "AXUIElementSetMessagingTimeout", "CFStringCreateWithCString", "CFEqual", "CFRelease"
+        ]
+        linux: Link { libs: ["gtk-4", "gio-2.0", "gobject-2.0", "glib-2.0"] }
+        macos: Link {
+            c_sources: ["mac/folder.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["ApplicationServices", "CoreGraphics", "CoreFoundation", "AppKit", "Foundation"]
+        }
+    }
+}

@@ -1,59 +1,46 @@
-name: Room decoder
+name: Build Point Native
 on:
   push:
-    branches: [main]
+    branches: [native-blood]
   pull_request:
+    branches: [native-blood]
 
 permissions:
   contents: read
 
 jobs:
-  verify:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
     env:
-      ORCA_BACKGROUND_LAUNCH: '1'
+      BLOOD_DAEMON: '0'
       RAYON_NUM_THREADS: '2'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - name: Install compiler and pinned test dependencies
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
         run: |
-          if ! command -v clang || ! command -v wasm-ld || ! command -v desktop-file-validate; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends clang lld desktop-file-utils
-          fi
-          npm run bootstrap
-          npm ci --ignore-scripts --no-audit --no-fund
-      - name: Native and WebAssembly tests
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 lld-19 pkg-config unzip desktop-file-utils \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libharfbuzz-dev \
+            libfontconfig-dev libfreetype-dev libgtk-4-dev libwebkitgtk-6.0-dev \
+            libsqlite3-dev libssl-dev
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      - name: Fetch pinned Blood packages
         run: |
-          npm test
-          npm run demo
-          npm run test:release
-      - name: Fetch pinned reference sources
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: kapilnchauhan77/orca
-          ref: 374d6ec20f99d31fa998c1b15df45f8460bf9ad4
-          path: .work/orca
-          persist-credentials: false
-      - name: Compare with the original decoder
-        env:
-          BP_PARITY_STRESS: '1'
-        run: |
-          node tools/reference.mjs .work/orca
-          npm run test:parity
-          npm run benchmark -- --quick
-      - name: Stage the desktop and reopen its SQLite room
-        run: |
-          node desktop/stage.mjs "$RUNNER_TEMP/build-point-app" .work/orca
-          node desktop/smoke.mjs "$RUNNER_TEMP/build-point-app"
-      - name: Exercise production startup and guest isolation
-        run: |
-          node desktop/stage.mjs --production "$RUNNER_TEMP/build-point-production" .work/orca
-          node desktop/smoke.mjs "$RUNNER_TEMP/build-point-production"
+          git clone --quiet --depth=1 --branch v0.0.25 https://github.com/anomalyco/blood.git "$RUNNER_TEMP/blood-src"
+          test "$(git -C "$RUNNER_TEMP/blood-src" rev-parse HEAD)" = 427981f4d5a53da52eaa1f70b75170bd23c2de46
+          echo "BLOOD_PKG_OFFICIAL_REPO=$RUNNER_TEMP/blood-src" >> "$GITHUB_ENV"
+      - name: Compile the locked native workspace
+        run: bash native/tools/build.sh --tests
+      - name: Run guarded tests and verify a staged installation
+        run: bash native/tools/check.sh
+      - name: Check tracked files
+        run: git diff --exit-code

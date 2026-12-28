@@ -1,0 +1,117 @@
+namespace worker
+
+@derive(Copy)
+priv struct Invalid {}
+
+priv struct Answer {
+    body: str
+    session: str = ""
+}
+
+priv fn valid_id(id: str) -> bool {
+    id.len() == 36 && (try std.Uuid.parse(id)).is_ok()
+}
+
+priv fn valid_account(name: str) -> bool {
+    if name.len() > 48 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && (i == 0 || b != '_' && b != '-') { return false }
+    }
+    true
+}
+
+// Nothing from the conversation can become a flag, program name or cwd.
+priv fn provider_args(job: wire.Job) -> Vec<str> fails { Invalid } {
+    if !valid_account(job.account) || !job.session.is_empty() && !valid_id(job.session) {
+        fail Invalid {}
+    }
+    if job.agent == "codex" {
+        let mode = if job.write { "workspace-write" } else { "read-only" }
+        let args: Vec<str> = [
+            "--ask-for-approval", "never", "exec", "--sandbox", mode,
+            "--json", "--color", "never", "--web-search", "disabled",
+            "--ignore-user-config", "--no-read-memories", "--no-subagents",
+        ]
+        if !job.session.is_empty() {
+            args.push("resume")
+            args.push(job.session.clone())
+        }
+        args.push("-")
+        return args
+    }
+    if job.agent == "claude" {
+        let args: Vec<str> = [
+            "-p", "--output-format", "json", "--permission-mode", "dontAsk",
+            "--tools", "Read,Glob,Grep", "--strict-mcp-config",
+            "--disable-slash-commands", "--setting-sources", "",
+            "--settings", "{\"disableAllHooks\":true}",
+        ]
+        if !job.session.is_empty() {
+            args.push("--resume")
+            args.push(job.session.clone())
+        }
+        return args
+    }
+    fail Invalid {}
+}
+
+priv fn answer(body: str, id: str, expected: str) -> Answer fails { Invalid } {
+    if !valid_id(id) || !expected.is_empty() && expected != id || body.trim().is_empty() {
+        fail Invalid {}
+    }
+    Answer { body: body.clone(), session: id.clone() }
+}
+
+// The event stream may also include command output, reasoning or tool payloads.
+// Retain only the final assistant response of exactly one completed turn.
+priv fn codex_reply(raw: str, expected: str) -> Answer fails { Invalid, std.json.Bad } {
+    let stream = std.json.Cursor.new(raw)
+    let id = ""
+    let body = ""
+    let started = false
+    let completed = false
+    while stream.next_doc()? is .Some(event) {
+        if completed { fail Invalid {} }
+        let kind = event.field("type")?.as_str()?
+        match kind {
+            "thread.started" => {
+                if !id.is_empty() || started { fail Invalid {} }
+                id = event.field("thread_id")?.as_str()?
+                if !valid_id(id) { fail Invalid {} }
+            },
+            "turn.started" => {
+                if started || id.is_empty() { fail Invalid {} }
+                started = true
+            },
+            "item.completed" => {
+                if !started { fail Invalid {} }
+                let item = event.field("item")?
+                if item.field("type")?.as_str()? == "agent_message" {
+                    let phase = item.str_or("phase", "")?
+                    if phase == "" || phase == "final_answer" {
+                        body = item.field("text")?.as_str()?
+                    }
+                }
+            },
+            "turn.completed" => {
+                if !started { fail Invalid {} }
+                completed = true
+            },
+            "error" | "turn.failed" | "turn.aborted" => fail Invalid {},
+            _ => {},
+        }
+    }
+    if !completed { fail Invalid {} }
+    answer(body, id, expected)?
+}
+
+priv fn claude_reply(raw: str, expected: str) -> Answer fails { Invalid, std.json.Bad } {
+    let stream = std.json.Cursor.new(raw)
+    let .Some(event) = stream.next_doc()? else { fail Invalid {} }
+    if stream.next_doc()?.is_some() || event.field("type")?.as_str()? != "result" ||
+       event.field("subtype")?.as_str()? != "success" || event.field("is_error")?.as_bool()? {
+        fail Invalid {}
+    }
+    answer(event.field("result")?.as_str()?, event.field("session_id")?.as_str()?, expected)?
+}

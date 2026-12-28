@@ -1,0 +1,156 @@
+namespace autopilot
+
+priv fn task_feed(core: str, rules: State) -> Vec<wire.Job> needs { std.sys.Process } fails { Issue } {
+    for plan in rules.plans {
+        let rule = plan.rule
+        if rule.enabled && (rule.events.contains("failed") || rule.events.contains("completed")) {
+            return call(core, wire.Request { op: "fleet" })?.jobs
+        }
+    }
+    []
+}
+
+priv fn configure(core: str, mut state: State, q: Request) needs { Access } fails { Issue } {
+    let rule = Rule { thread: q.thread, enabled: q.enabled, events: q.events.clone(), agents: q.agents.clone() }
+    if !valid(rule) { fail .Invalid }
+    let index = locate(state, q.thread)
+    if !rule.enabled {
+        if index is .Some(i) {
+            state.plans[i].rule.enabled = false
+            state.plans[i].pending = Note {}
+        }
+        return
+    }
+    let catalog = call(core, wire.Request { op: "list" })?
+    let target = project(catalog, q.thread)?
+    let dir = location(target)?
+    if index is .Some(i) {
+        if state.plans[i].rule == rule {
+            let _ = confirm(catalog, state.plans[i])?
+            return
+        }
+    } else if state.plans.len() >= MAX_RULES { fail .Limit }
+    let plan = Plan { rule: rule.clone(), project: target.id, device: dir.dev, inode: dir.inode }
+    let head = if rule.events.contains("head") { git_head(target.path) } else { "" }
+    let jobs = if rule.events.contains("failed") || rule.events.contains("completed") {
+        call(core, wire.Request { op: "fleet" })?.jobs
+    } else {
+        Vec.new<wire.Job>()
+    }
+    let _ = observe(mut plan, jobs, state.own, head, true)
+    if index is .Some(i) { state.plans[i] = plan } else { state.plans.push(plan) }
+}
+
+priv fn context(core: str, state: State, q: Request) -> Response needs { Access } fails { Issue } {
+    let .Some(i) = locate(state, q.thread) else { fail .Missing }
+    if !state.plans[i].rule.enabled { fail .Missing }
+    let note = owner_note(q)?
+    let _ = confirm(call(core, wire.Request { op: "list" })?, state.plans[i])?
+    let result = call(core, note)?
+    let response = summary(state)
+    response.revision = result.revision
+    response
+}
+
+priv fn pass(home: str, core: str, mut state: State) -> Response needs { Access } fails { Issue } {
+    let report = summary(state)
+    if !active(state) { return report }
+    let catalog = call(core, wire.Request { op: "list" })?
+    let tasks = task_feed(core, state)?
+    let cache: Map<u64, str> = Map.new()
+    let changed = false
+    for i in 0..state.plans.len() {
+        let now = now_ms()
+        if report.posted >= BATCH { break }
+        if !ready(state.plans[i], now) { continue }
+        let .Ok(item) = try confirm(catalog, state.plans[i]) else {
+            report.skipped += 1
+            continue
+        }
+        if state.plans[i].pending.serial == 0 {
+            let head = ""
+            if state.plans[i].rule.events.contains("head") {
+                if cache.lookup(item.id) is .Some(seen) {
+                    head = seen.clone()
+                } else {
+                    head = git_head(item.path)
+                    cache.insert(item.id, head.clone())
+                }
+            }
+            let before = std.json.encode(state.plans[i])
+            let plan = state.plans[i].clone()
+            let event = observe(mut plan, tasks, state.own, head, false)
+            if before != std.json.encode(plan) {
+                state.plans[i] = plan
+                changed = true
+            }
+            if !has_change(event) { continue }
+            prepare(mut state, i, event)?
+            // Persist the event and serial before touching the conversation.
+            // A lost acknowledgment reuses the same receipt and event text.
+            save(home, state)?
+            changed = false
+        }
+        let q = outgoing(state.plans[i], state.epoch)?
+        let result = call(core, q)?
+        delivered(mut state, i, result.revision, now_ms())?
+        save(home, state)?
+        changed = false
+        report.posted += 1
+    }
+    if changed { save(home, state)? }
+    report
+}
+
+priv fn execute(home: str, core: str, q: Request) -> Response needs { Access } fails { Issue } {
+    let limit = std.time.Duration { ns: 4_000_000_000 }
+    let lock = std.sys.Fs.lock_path_within(state_path(home), limit) catch { _ => fail .Busy }
+    defer lock.release()
+    let state = load(home)?
+    match q.op {
+        "list" => summary(state),
+        "configure" => {
+            configure(core, mut state, q)?
+            save(home, state)?
+            summary(state)
+        },
+        "remove" => {
+            if q.thread == 0 { fail .Invalid }
+            let kept: Vec<Plan> = []
+            for plan in state.plans {
+                if plan.rule.thread != q.thread { kept.push(plan.clone()) }
+            }
+            state.plans = kept
+            save(home, state)?
+            summary(state)
+        },
+        "context" => context(core, state, q)?,
+        "run" => pass(home, core, mut state)?,
+        _ => fail .Invalid,
+    }
+}
+
+priv fn watching(report: Response) -> bool {
+    for rule in report.rules {
+        if rule.enabled && !rule.events.is_empty() { return true }
+    }
+    false
+}
+
+priv fn watch(home: str, core: str) needs { Access } fails { Issue } {
+    let sentinel = std.path.join(home, "autopilot-watch")
+    let lock = std.sys.Fs.try_lock_path(sentinel) catch { _ => fail .Watch }
+    let .Some(guard) = move lock else { return }
+    defer guard.release()
+    loop {
+        let tick = execute(home, core, Request { op: "run" }) catch {
+            Issue.Busy | Issue.Core => {
+                std.sys.Clock.sleep(std.time.Duration { ns: 8_000_000_000 })
+                continue
+            },
+            issue => fail issue,
+        }
+        if !watching(tick) { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000_000 })
+    }
+}

@@ -1,0 +1,44 @@
+namespace extensions
+
+priv fn failure(issue: Issue) -> Response {
+    let error = match issue {
+        .Invalid => "Use a local name and valid extension request.",
+        .Missing => "The selected extension is unavailable.",
+        .Untrusted => "Check directory ownership, file type and permissions.",
+        .Confirm => "Confirm this plugin run first.",
+        .Size => "The input, file or output exceeds its size limit.",
+        .Read => "Cannot read this extension.",
+        .Timeout => "The plugin exceeded five seconds.",
+        .Child => "The plugin did not finish successfully.",
+        .Encoding => "Expected plain UTF-8 text without NUL bytes.",
+    }
+    Response { error }
+}
+
+priv fn dispatch(r: Roots, q: Request) -> Response needs { Access } fails { Issue } {
+    if q.op == "list" && q.name.is_empty() && q.input.is_empty() && !q.confirmed { return catalog(r) }
+    if q.op == "skill" && q.input.is_empty() && !q.confirmed {
+        return Response { ok: true, text: preview(r, q.name)? }
+    }
+    if q.op == "plugin" { return Response { ok: true, text: plugin(r, q)? } }
+    fail .Invalid
+}
+
+priv fn run() -> Response needs { Access, std.sys.Env, std.sys.Stdio } fails { Issue } {
+    let bytes = std.sys.Stdio.read_all_bytes(131_072) catch { _ => fail .Invalid }
+    let raw = bytes.to_str() catch { _ => fail .Invalid }
+    let q = std.json.decode<Request>(raw) catch { _ => fail .Invalid }
+    dispatch(roots()?, q)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Metadata } {
+        if std.sys.Env.arg(0).is_some() { return 2 }
+        let result = run() catch { issue => failure(issue) }
+        let json = std.json.encode(result)
+        std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$json\n").view_of()) catch {
+            std.sys.IoError { .. } => return 1,
+        }
+        0
+    }
+}

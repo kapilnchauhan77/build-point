@@ -1,0 +1,135 @@
+namespace point
+
+priv fn valid_alias(alias: str) -> bool {
+    if alias.is_empty() { return true }
+    if alias.len() > 48 || !std.text.is_ascii_alnum(alias.byte(0)) { return false }
+    for i in 1..alias.len() {
+        let b = alias.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+priv fn body_ok(body: str, limit: u64) -> bool {
+    body.len() <= limit && !body.contains("\0") && !body.trim().is_empty()
+}
+
+priv fn targets(q: wire.Request, who: Principal) -> Vec<str> fails { Issue } {
+    let separate = !q.claude_account.is_empty() || !q.codex_account.is_empty()
+    if who.id != 0 && (separate || !q.account.is_empty() || q.write || who.role != "contributor") { fail .Restricted }
+    if separate && !q.account.is_empty() { fail .Agent }
+    if !valid_alias(q.account) || !valid_alias(q.claude_account) || !valid_alias(q.codex_account) ||
+        q.agents.len() > 4 { fail .Agent }
+    let agents = q.agents.clone()
+    if !q.agent.is_empty() {
+        if !agents.is_empty() { fail .Agent }
+        agents.push(q.agent.clone())
+    }
+    let found: Vec<str> = []
+    let external = false
+    for agent in agents {
+        // Even a malformed stored grant cannot start a provider with host credentials.
+        if who.id != 0 && (!offline(agent) || !who.agents.contains(agent)) { fail .Restricted }
+        if found.contains(agent) { fail .Agent }
+        if !offline(agent) {
+            if agent != "codex" && agent != "claude" { fail .Agent }
+            external = true
+        }
+        found.push(agent.clone())
+    }
+    if !external && !q.account.is_empty() { fail .Agent }
+    if !q.claude_account.is_empty() && !found.contains("claude") { fail .Agent }
+    if !q.codex_account.is_empty() && !found.contains("codex") { fail .Agent }
+    found
+}
+
+priv fn agent_account(q: wire.Request, agent: str) -> str {
+    if offline(agent) { return "" }
+    if !q.account.is_empty() { return q.account.clone() }
+    if agent == "claude" { q.claude_account.clone() } else { q.codex_account.clone() }
+}
+
+// Keep legacy receipts byte-for-byte. A colon cannot occur in a valid alias,
+// so a per-provider selection cannot collide with any single account.
+priv fn receipt_accounts(q: wire.Request) -> str {
+    if q.claude_account.is_empty() && q.codex_account.is_empty() { return q.account.clone() }
+    ":${q.claude_account}:${q.codex_account}"
+}
+
+priv fn append_line(db: u64, thread_id: u64, author: str, kind: str, body: str, now: u64) -> u64
+    needs { Native } fails { Issue } {
+    let id = inserted(db, "INSERT INTO lines(thread,author,kind,body,at) VALUES(?,?,?,?,?)",
+        ["$thread_id", author.clone(), kind.clone(), body.clone(), "$now"])?
+    apply(db, "UPDATE threads SET updated=? WHERE id=?", ["$now", "$thread_id"])?
+    id
+}
+
+priv fn post(db: u64, q: wire.Request, who: Principal, now: u64) -> wire.Response needs { Native } fails { Issue } {
+    if !body_ok(q.body, 16_384) { fail .Body }
+    if !body_ok(q.client, 128) || q.client.trim() != q.client { fail .Client }
+    let agents = targets(q, who)?
+    let joined = std.text.join(agents, ",")
+    let accounts = receipt_accounts(q)
+    let thread_id = who.thread
+    let project_row = one(db, """
+        SELECT p.id,p.writable FROM threads t JOIN projects p ON p.id=t.project WHERE t.id=?
+        """, ["$thread_id"])?
+    // Scope receipts by actual principal. One visitor cannot collide with another's send.
+    let prior = query(db, """
+        SELECT p.line,p.agents,p.account,l.body FROM posts p JOIN lines l ON p.line=l.id
+        WHERE p.thread=? AND p.principal=? AND p.client=?
+        """, ["$thread_id", "${who.id}", q.client.clone()])?
+    if !prior.is_empty() {
+        let receipt = prior[0]
+        if receipt[1] != joined || receipt[2] != accounts || receipt[3] != q.body { fail .Client }
+        return wire.Response { ok: true, thread: thread_id, revision: number(receipt[0])? }
+    }
+    let kind = if who.id == 0 { "user" } else { "guest" }
+    let id = append_line(db, thread_id, who.name, kind, q.body, now)?
+    apply(db, "INSERT INTO posts(thread,principal,client,line,agents,account) VALUES(?,?,?,?,?,?)",
+        ["$thread_id", "${who.id}", q.client.clone(), "$id", joined, accounts])?
+    queue_jobs(db, wire.Job {
+        project: number(project_row[0])?, thread: thread_id, line: id,
+        write: who.id == 0 && project_row[1] == "1",
+    }, q, agents, now)?
+    wire.Response { ok: true, thread: thread_id, revision: id }
+}
+
+priv fn approve(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
+    if q.thread == 0 || q.line == 0 || !body_ok(q.body, 16_384) { fail .Approval }
+    if !q.token.is_empty() || !q.path.is_empty() || !q.lease.is_empty() || !q.session.is_empty() { fail .Invalid }
+    let agents = targets(q, Principal { thread: q.thread })?
+    if agents.is_empty() { fail .Approval }
+    // Match the exact body the owner reviewed and require a guest receipt.
+    // Workers always read the original immutable line, never the review copy.
+    let rows = query(db, """
+        SELECT p.id,p.writable FROM lines l
+        JOIN posts receipt ON receipt.line=l.id AND receipt.thread=l.thread
+        JOIN threads t ON t.id=l.thread JOIN projects p ON p.id=t.project
+        WHERE l.id=? AND l.thread=? AND l.kind='guest' AND l.body=? AND receipt.principal>0
+        """, ["${q.line}", "${q.thread}", q.body.clone()])?
+    if rows.len() != 1 { fail .Approval }
+    // The reviewed permission must match the authoritative project inside
+    // this transaction. The request cannot make a read-only project writable.
+    let writable = rows[0][1] == "1" && agents.contains("codex")
+    if writable && !q.write { fail .WriteConfirmation }
+    queue_jobs(db, wire.Job {
+        project: number(rows[0][0])?, thread: q.thread, line: q.line, write: writable,
+    }, q, agents, now)?
+    wire.Response { ok: true, thread: q.thread }
+}
+
+priv fn queue_jobs(db: u64, job: wire.Job, q: wire.Request, agents: Vec<str>, now: u64) needs { Native } fails { Issue } {
+    for agent in agents {
+        let writable = job.write && agent == "codex"
+        let account = agent_account(q, agent)
+        // An earlier offline job or an approval replay never changes an
+        // existing lease or retries a failed, interrupted or cancelled run.
+        apply(db, """
+            INSERT INTO jobs(project,thread,line,agent,account,writable,state,updated)
+            SELECT ?1,?2,?3,?4,?5,?6,'queued',?7 WHERE NOT EXISTS (
+                SELECT 1 FROM jobs WHERE line=?3 AND agent=?4 AND account=?5
+            )
+            """, ["${job.project}", "${job.thread}", "${job.line}", agent.clone(), account, bit(writable), "$now"])?
+    }
+}

@@ -1,0 +1,49 @@
+namespace autopilot
+
+priv fn failure(issue: Issue) -> Response {
+    let text = match issue {
+        .Invalid => "Check the rule, event names or context request.",
+        .Missing => "Select an existing thread and enable its rule first.",
+        .Profile => "Open the private Build Point profile first.",
+        .Storage => "Cannot read or update the private automation state.",
+        .Project => "The selected project path or directory identity has changed.",
+        .Core => "The local Build Point service could not process the request.",
+        .Busy => "Automation settings are busy. Try again.",
+        .Watch => "Cannot start the profile watcher.",
+        .Limit => "Remove a rule before adding another.",
+    }
+    Response { error: text }
+}
+
+priv fn run(mode: str) -> Response needs { Access, std.sys.Env, std.sys.Stdio } fails { Issue } {
+    let home = profile()?
+    let core = executable()?
+    if mode == "--watch" {
+        watch(home, core)?
+        return Response { ok: true }
+    }
+    let q = if mode == "--run" {
+        Request { op: "run" }
+    } else if mode.is_empty() {
+        let bytes = std.sys.Stdio.read_all_bytes(16_384) catch { _ => fail .Invalid }
+        let raw = bytes.to_str() catch { _ => fail .Invalid }
+        std.json.decode<Request>(raw) catch { _ => fail .Invalid }
+    } else {
+        fail .Invalid
+    }
+    execute(home, core, q)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let mode = std.sys.Env.arg(0) ?? ""
+        if std.sys.Env.arg(1).is_some() { return 2 }
+        let result = run(mode) catch { issue => failure(issue) }
+        if mode == "--watch" { return if result.ok { 0 } else { 1 } }
+        let json = std.json.encode(result)
+        std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$json\n").view_of()) catch {
+            std.sys.IoError { .. } => return 1,
+        }
+        0
+    }
+}

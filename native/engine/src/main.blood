@@ -1,0 +1,73 @@
+namespace point
+
+// The guest channel is chosen by the executable's invocation, never by JSON.
+// A token, prompt or provider key never appears in the argument vector.
+pub fn workspace_home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BUILD_POINT_HOME") is .Some(path) { return path.clone() }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.starts_with("/") || home == "/" { return "" }
+    std.path.join(home, ".local/share/build-point-native")
+}
+
+pub fn wake() -> bool needs { std.sys.Process, std.sys.Fs } {
+    let running = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return false }
+    let resolved = std.sys.Fs.resolve(running) catch { std.sys.IoError { .. } => return false }
+    let dir = std.path.parent(resolved) catch { std.NotFound => return false }
+    let exe = std.path.join(dir, "build-point-worker")
+    let info = std.sys.Fs.lstat(exe) catch { std.sys.IoError { .. } => return false }
+    if info.kind != .File || (info.mode & 0o111) == 0 { return false }
+    let child = std.sys.spawn_io(std.sys.command(exe), std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true,
+        reset_sigpipe: true, detached: true,
+    }) catch { std.sys.IoError { .. } => return false }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => true,
+        std.Result.Err { error: std.sys.IoDetachError { child, error: _ } } => {
+            child.abort()
+            false
+        },
+    }
+}
+
+priv fn answer(line: str, home: str, guest: bool) -> wire.Response needs { Access, std.sys.Process } {
+    let .Ok(q) = try std.json.decode<wire.Request>(line) else {
+        return wire.Response { error: "Invalid request." }
+    }
+    let result = request(q, home, guest)
+    if result.ok && ((q.op == "post" && (!q.agents.is_empty() || q.agent != "")) || q.op == "retry" || q.op == "approve") {
+        // The commit precedes dispatch. Keep the committed message visible on
+        // launch failure. The owner can wake the same queue without reposting.
+        if !wake() { result.error = "Saved. Start the worker to run the queued task." }
+    }
+    result
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Native } {
+        let mode = std.sys.Env.arg(0) ?? ""
+        if std.sys.Env.arg(1).is_some() { return 2 }
+        if mode == "--wake" { return if wake() { 0 } else { 1 } }
+        let stream = mode == "--serve-guest" || mode == "--serve"
+        let guest = mode == "--serve-guest" || mode == "--guest"
+        if mode != "" && mode != "--fleet" && !stream && !guest { return 2 }
+        let home = workspace_home()
+        if mode == "--fleet" {
+            let json = std.json.encode(request(wire.Request { op: "fleet" }, home, false))
+            if json.len() >= 4_194_304 { return 1 }
+            std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$json\n").view_of()) catch { std.sys.IoError { .. } => return 1 }
+            return 0
+        }
+        let input = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 262_144 })
+        loop {
+            let decoded: Option<Option<str>> = try input.next_line()
+            let .Some(line) = decoded else { return 2 }
+            let .Some(raw) = line else { return if stream { 0 } else { 2 } }
+            let json = std.json.encode(answer(raw, home, guest))
+            if json.len() >= 4_194_304 {
+                json = std.json.encode(wire.Response { error: "The result exceeds the workspace limit." })
+            }
+            std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$json\n").view_of()) catch { std.sys.IoError { .. } => return 1 }
+            if !stream { return 0 }
+        }
+    }
+}

@@ -1,0 +1,134 @@
+namespace studio
+
+// Keep the canvas calm. Saturated colors signal a selection, a role or a state.
+priv const CANVAS: u32 = 0x101419
+priv const RAIL: u32 = 0x151a21
+priv const PANEL: u32 = 0x1c232c
+priv const EDGE: u32 = 0x303b48
+priv const SUBTLE: u32 = 0x8d9bab
+priv const MUTED: u32 = 0xb5c0cc
+priv const TEXT: u32 = 0xeff3f7
+priv const PRIMARY: u32 = 0x6de4be
+priv const INK: u32 = 0x102721
+priv const ACCENT: u32 = 0x1b3d36
+priv const WARNING: u32 = 0xffb58c
+priv const DANGER: u32 = 0xff9d9a
+priv const BLUE: u32 = 0x9cc5ff
+priv const LILAC: u32 = 0xc3b5ff
+
+priv fn rgb(value: u32) -> ui.Color { ui.Color.from_rgb(value, 1.0) }
+
+priv fn fill(mut v: ui.View<Msg>, color: u32, radius: f32 = 0.0) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(color)), radius })
+}
+
+priv fn card(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(rgb(PANEL)), radius: 12.0, border: .Some(rgb(EDGE)), border_w: 1.0,
+    })
+}
+
+priv fn typeface(mut v: ui.View<Msg>, size: f32, color: u32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, face) })
+}
+
+priv fn label(mut v: ui.View<Msg>, key: str, value: str, size: f32 = 14.0,
+              color: u32 = TEXT, face: u8 = ui.FACE_REGULAR) {
+    let style = typeface(mut v, size, color, face)
+    v.text(key, value, style)
+}
+
+priv fn kicker(mut v: ui.View<Msg>, key: str, value: str, color: u32 = SUBTLE) {
+    let face = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    face.letter_spacing = 1.1
+    let style = v.style(ui.Style { color: .Some(rgb(color)), font: face })
+    v.text(key, value, style)
+}
+
+priv fn title(mut v: ui.View<Msg>, key: str, value: str, size: f32 = 22.0) {
+    label(mut v, key, value, size, TEXT, ui.FACE_SEMIBOLD)
+}
+
+priv fn short(value: str, size: u64) -> str {
+    if value.len() <= size { return value.clone() }
+    let end = std.text.floor_char_boundary(value, size)
+    let .Ok(text) = try std.bytes.of_str(value).to_str_range(0, end) else { return "…" }
+    "$text…"
+}
+
+priv fn block(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId) {
+    v.col(key, ui.Box { w, h, style }) { mut v => v.decorative() }
+}
+
+priv fn rule(mut v: ui.View<Msg>, key: str) {
+    let style = fill(mut v, EDGE)
+    block(mut v, key, .Fill, .Fixed(1.0), style)
+}
+
+priv fn gap(mut v: ui.View<Msg>, key: str) { v.spacer(key, .Fill, .Fixed(1.0)) }
+
+@derive(Copy, Eq)
+priv enum Tone { Primary, Plain, Quiet, Active, Danger, Subtle }
+
+priv fn action(mut v: ui.View<Msg>, key: str, caption: str, width: ui.Sizing,
+               move msg: Msg, tone: Tone = .Plain, height: f32 = 34.0) {
+    let bg = match tone {
+        .Primary => PRIMARY, .Active => ACCENT, .Quiet => RAIL, .Subtle => CANVAS, .Danger => 0x402628u32, .Plain => PANEL,
+    }
+    let hover = match tone {
+        .Primary => 0x9ef5d7u32, .Active => 0x214e44u32, .Danger => 0x593236u32, _ => 0x283440u32,
+    }
+    let fg = match tone {
+        .Primary => INK, .Active => PRIMARY, .Quiet => MUTED, .Subtle => MUTED, .Danger => DANGER, .Plain => TEXT,
+    }
+    let style = v.style(ui.Style {
+        bg: .Some(rgb(bg)), color: .Some(rgb(fg)), hover_bg: .Some(rgb(hover)),
+        pressed_bg: .Some(rgb(if tone == .Primary { 0x56cfa7u32 } else { EDGE })),
+        radius: 7.0, pad: ui.Insets.xy(4.0, (height - 16.0) * 0.5), text_align: .Some(.Center),
+        font: ui.Font.sized(if height < 31.0 { 12.0 } else { 13.0 }, ui.FACE_SEMIBOLD),
+    })
+    v.button_box(key, caption, width, .Fixed(height), style, move msg)
+}
+
+priv fn nav(mut v: ui.View<Msg>, key: str, caption: str, selected: bool, move msg: Msg) {
+    let style = v.style(ui.Style {
+        bg: .Some(rgb(if selected { ACCENT } else { RAIL })),
+        color: .Some(rgb(if selected { PRIMARY } else { TEXT })),
+        hover_bg: .Some(rgb(if selected { 0x204d43u32 } else { PANEL })),
+        pad: ui.Insets.xy(10.0, 9.0), radius: 7.0, text_align: .Some(.Left),
+        font: ui.Font.sized(13.5, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
+    })
+    v.button_box(key, caption, .Fill, .Fixed(34.0), style, move msg)
+}
+
+priv fn field(mut v: ui.View<Msg>, w: ui.Sizing = .Fill, h: f32 = 40.0) -> ui.FieldSpec {
+    let style = v.style(ui.Style {
+        bg: .Some(rgb(CANVAS)), border: .Some(rgb(EDGE)), border_w: 1.0,
+        radius: 7.0, pad: ui.Insets.xy(12.0, 8.0), color: .Some(rgb(TEXT)),
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR), caret_ink: .Some(rgb(PRIMARY)),
+    })
+    ui.FieldSpec { w, h: .Fixed(h), style }
+}
+
+priv fn row(gap_pt: f32 = 8.0) -> ui.Box { ui.Box { gap: gap_pt, align: .Center } }
+
+priv fn agent_label(name: str) -> str {
+    match name {
+        "codex" => "Codex", "claude" => "Claude", "review" => "Review", "navigator" => "Navigator",
+        _ => name.clone(),
+    }
+}
+
+priv fn agent_color(name: str) -> u32 {
+    match name {
+        "codex" | "Codex" => BLUE, "claude" | "Claude" => WARNING,
+        "review" | "Review" => LILAC, "navigator" | "Navigator" => PRIMARY, _ => TEXT,
+    }
+}
+
+priv fn status_color(state: str) -> u32 {
+    match state {
+        "queued" | "running" => BLUE, "failed" | "expired" => DANGER,
+        "cancelled" => MUTED, _ => PRIMARY,
+    }
+}

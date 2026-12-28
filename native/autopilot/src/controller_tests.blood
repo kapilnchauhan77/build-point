@@ -1,0 +1,63 @@
+namespace autopilot
+
+test "cooldown bounds a rule and a disabled rule cannot post" {
+    let plan = sample()
+    plan.posted = 10_000
+    assert !ready(plan, 10_001) && !ready(plan, 39_999) && ready(plan, 40_000)
+    plan.rule.enabled = false
+    assert !ready(plan, 45_000)
+    plan.pending = Note { serial: 1, head: HEAD }
+    assert (try outgoing(plan, "epoch")).is_err()
+}
+
+test "watcher exits with no enabled rules or a second profile lock" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-watch")?
+        defer tmp.close_quiet()
+        watch(tmp.path(), "/no/core/needed")?
+        let state = load(tmp.path())?
+        state.plans.push(sample())
+        save(tmp.path(), state)?
+        let lock = std.sys.Fs.lock_path(std.path.join(tmp.path(), "autopilot-watch"))?
+        defer lock.release()
+        watch(tmp.path(), "/no/core/needed")?
+        let off = execute(tmp.path(), "/no/core/needed", Request { op: "configure", thread: 7, enabled: false })?
+        assert !watching(off) && !active(load(tmp.path())?)
+        let list = execute(tmp.path(), "/no/core/needed", Request { op: "remove", thread: 7 })?
+        assert list.rules.is_empty()
+    }
+}
+
+test "an owner-approved project identity cannot follow directory replacement" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-replaced")?
+        defer tmp.close_quiet()
+        let dir = tmp.join("repo")?
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        let p = wire.Project { id: 42, path: dir.clone() }
+        let info = location(p)?
+        let plan = sample()
+        plan.device = info.dev
+        plan.inode = info.inode
+        let catalog = wire.Response { projects: [p], threads: [wire.Thread { id: 7, project: 42 }] }
+        assert confirm(catalog, plan)?.path == dir
+        std.sys.Fs.rename(dir, tmp.join("old")?)?
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        assert (try confirm(catalog, plan)).is_err()
+    }
+}
+
+test "unknown or repeated rules cannot dispatch from edited state" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-invalid")?
+        defer tmp.close_quiet()
+        let state = load(tmp.path())?
+        let plan = sample()
+        state.plans = [plan.clone(), plan.clone()]
+        assert (try save(tmp.path(), state)).is_err()
+        plan.rule.agents = ["claude"]
+        state.plans = [plan]
+        assert (try save(tmp.path(), state)).is_err()
+        assert !std.sys.Fs.exists(state_path(tmp.path()))?
+    }
+}

@@ -1,0 +1,22 @@
+namespace accessory
+
+// whisper-cli runs locally with an existing model. Never start a background
+// dictation service, change its settings or send audio to a cloud recognizer.
+priv fn dictate(tools: Tools) -> str needs { Access } fails { Issue } {
+    if !capabilities(tools).contains("dictate") { fail .Audio }
+    let audio = destination("wav")?
+    defer { std.sys.Fs.remove(audio) ?? () }
+    let args: Vec<str> = if std.os.target() is .MacOs {
+        ["-nostdin", "-loglevel", "error", "-f", "avfoundation", "-i", ":default",
+            "-t", "8", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-n", audio.clone()]
+    } else {
+        ["-q", "-d", "8", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "wav", audio.clone()]
+    }
+    let _ = run(command(tools.recorder, args, 15), 1024, .Transcription)?
+    file_header(audio, "RIFF", 524_288)?
+    let transcript = run(command(tools.recognizer,
+        ["-m", tools.model.clone(), "-f", audio.clone(), "-nt", "-np", "-t", "2"], 90), 4096, .Transcription)?
+    let draft = transcript.trim()
+    if !printable(draft, true) { fail .Transcription }
+    draft
+}

@@ -1,0 +1,3 @@
+Workspace {
+    members: ["wire", "engine", "worker", "desktop", "browser", "mobile", "autopilot", "accessory", "extensions", "profiles"]
+}

@@ -1,0 +1,153 @@
+namespace mobile
+
+// Session identifiers, form nonces and invite capabilities stay in the
+// foreground process. The browser only receives an opaque, host-only cookie.
+priv const LIFETIME_MS: u64 = 900_000
+priv const WINDOW_MS: u64 = 60_000
+priv const MAX_SESSIONS: u64 = 32
+
+priv struct Session {
+    id: str
+    csrf: str
+    issued: u64
+    token: str = ""
+    notice: str = ""
+}
+
+priv struct State {
+    home: str
+    sessions: Vec<Session> = []
+    failures: u64 = 0
+    window: u64 = 0
+}
+
+priv fn random_id() -> str needs { std.sys.Random } fails { Problem } {
+    let bytes = std.sys.Random.bytes(32) catch { _ => fail .Unavailable }
+    std.enc.hex_str(bytes)
+}
+
+priv fn clean(mut state: State, now: u64) {
+    if state.window > now || now - state.window >= WINDOW_MS {
+        state.window = now
+        state.failures = 0
+    }
+    let n = state.sessions.len()
+    while n > 0 {
+        n -= 1
+        let issued = state.sessions[n].issued
+        if issued > now || now - issued >= LIFETIME_MS {
+            if (try state.sessions.swap_remove(n)) is .Err(_) { return }
+        }
+    }
+}
+
+priv fn locate(state: State, id: str) -> u64 {
+    for i in 0..state.sessions.len() {
+        if state.sessions[i].id == id { return i }
+    }
+    state.sessions.len()
+}
+
+priv fn start(mut state: State, now: u64, notice: str) -> Page needs { std.sys.Random } fails { Problem } {
+    if state.sessions.len() >= MAX_SESSIONS {
+        // Never evict a signed-in visitor to serve a fresh login form.
+        let oldest = MAX_SESSIONS
+        for i in 0..state.sessions.len() {
+            if state.sessions[i].token.is_empty() &&
+                (oldest == MAX_SESSIONS || state.sessions[i].issued < state.sessions[oldest].issued) {
+                oldest = i
+            }
+        }
+        if oldest == MAX_SESSIONS { fail .Unavailable }
+        let _ = state.sessions.swap_remove(oldest) catch { _ => fail .Unavailable }
+    }
+    let visit = Session { id: random_id()?, csrf: random_id()?, issued: now }
+    let page = Page { body: login(visit.csrf, notice), cookie: visit.id.clone() }
+    state.sessions.push(move visit)
+    page
+}
+
+priv fn read_guest(home: str, token: str, before: u64 = 0) -> wire.Response needs { point.Access } {
+    point.request(wire.Request { op: "read", token: token.clone(), before }, home, true)
+}
+
+priv fn sign_in(mut state: State, i: u64, form: Form, now: u64) -> Page
+    needs { point.Access } fails { Problem } {
+    if !state.sessions[i].token.is_empty() { fail .Forbidden }
+    if state.failures >= 8 {
+        return Page { status: 429, body: login(state.sessions[i].csrf, "Try again in one minute.") }
+    }
+    let valid = false
+    if opaque(form.token) {
+        let auth = read_guest(state.home, form.token)
+        if !auth.ok && !auth.denied { fail .Unavailable }
+        valid = auth.ok
+    }
+    if !valid {
+        state.failures += 1
+        state.sessions[i].csrf = random_id()?
+        return Page { status: 403, body: login(state.sessions[i].csrf, "This invitation is invalid or has expired.") }
+    }
+    // Rotate both secrets across the authentication boundary.
+    state.sessions[i] = Session {
+        id: random_id()?, csrf: random_id()?, issued: now, token: form.token.clone(),
+    }
+    Page { status: 303, cookie: state.sessions[i].id.clone() }
+}
+
+priv fn respond(mut state: State, head: Head, form: Form, now: u64) -> Page
+    needs { point.Access } fails { Problem } {
+    clean(mut state, now)
+    if head.route == .Health { return Page { body: "ok\n", media: "text/plain; charset=utf-8" } }
+    if head.route == .Style { return Page { body: theme(), media: "text/css; charset=utf-8" } }
+    if head.route == .Home { return Page { status: 303 } }
+    let i = locate(state, head.cookie)
+    if i == state.sessions.len() {
+        if is_post(head.route) { fail .Forbidden }
+        let notice = if head.cookie.is_empty() { "" } else { "Your session ended. Enter the invitation again." }
+        return start(mut state, now, notice)?
+    }
+    if is_post(head.route) {
+        if form.csrf != state.sessions[i].csrf { fail .Forbidden }
+        if head.route == .Leave {
+            let _ = state.sessions.swap_remove(i) catch { _ => fail .Unavailable }
+            return Page { status: 303, clear: true }
+        }
+        if head.route == .Join { return sign_in(mut state, i, form, now)? }
+    }
+    if state.sessions[i].token.is_empty() {
+        if is_post(head.route) { fail .Forbidden }
+        return Page { body: login(state.sessions[i].csrf, "") }
+    }
+    // Always revalidate the grant. No role, thread id or dispatch permissions
+    // are accepted from the browser, cached in a cookie, or retained here.
+    let token = state.sessions[i].token.clone()
+    let view = read_guest(state.home, token, form.before)
+    if !view.ok {
+        if !view.denied { fail .Unavailable }
+        let _ = state.sessions.swap_remove(i) catch { _ => fail .Unavailable }
+        return start(mut state, now, "The thread is unavailable. Check your invitation.")?
+    }
+    if head.route == .Post {
+        state.sessions[i].csrf = random_id()?
+        if view.role != "contributor" { fail .Forbidden }
+        for agent in form.agents {
+            if !view.agents.contains(agent) { fail .Forbidden }
+        }
+        let posted = point.request(wire.Request {
+            op: "post", token, body: form.body.clone(), client: "mobile-${form.client}",
+            agents: form.agents.clone(),
+        }, state.home, true)
+        if !posted.ok {
+            return Page { status: 400, body: compose(view, state.sessions[i].csrf, form, posted.error) }
+        }
+        return Page { status: 303, wake: !form.agents.is_empty() }
+    }
+    if head.route == .Compose {
+        if view.role != "contributor" { fail .Forbidden }
+        return Page { body: compose(view, state.sessions[i].csrf, Form { client: random_id()? }, "") }
+    }
+    let page = Page { body: feed(view, state.sessions[i].csrf, state.sessions[i].notice, now, head.route) }
+    state.sessions[i].notice = ""
+    page
+}

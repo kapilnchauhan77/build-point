@@ -1,0 +1,133 @@
+namespace point
+
+// Only internal statements are prepared. Every request value is a bound parameter.
+// An immediate transaction serializes claims, grants, post receipts and completion.
+priv fn migrate(db: u64, guest: bool) needs { Native } fails { Issue } {
+    apply(db, "PRAGMA trusted_schema=OFF", [])?
+    apply(db, "PRAGMA foreign_keys=ON", [])?
+    let schema = scalar(db, "PRAGMA user_version", [])?
+    // Guest reads and ordinary posts work on earlier schemas. Only the owner
+    // can migrate a profile or grant a second account work on the same line.
+    if schema == "3" || (guest && (schema == "1" || schema == "2")) { return }
+    if guest || (schema != "0" && schema != "1" && schema != "2") { fail .Storage }
+    apply(db, "BEGIN IMMEDIATE", [])?
+    errdefer rollback(db)
+    // Concurrent first launches can both observe a new, empty database.
+    let locked = scalar(db, "PRAGMA user_version", [])?
+    if locked == "0" {
+        install(db)?
+    } else if locked == "1" || locked == "2" {
+        // SQLite requires a table rebuild to widen UNIQUE(line,agent). Keep
+        // every job id, state, lease and session in the same transaction.
+        apply(db, "ALTER TABLE jobs RENAME TO jobs_previous", [])?
+        create_jobs(db)?
+        apply(db, """
+            INSERT INTO jobs(id,project,thread,line,agent,account,writable,state,started,updated,lease,deadline,session,error)
+            SELECT id,project,thread,line,agent,account,writable,state,started,updated,lease,deadline,session,error
+            FROM jobs_previous
+            """, [])?
+        apply(db, "DROP TABLE jobs_previous", [])?
+        index_jobs(db)?
+    } else if locked != "3" { fail .Storage }
+    if locked != "3" { apply(db, "PRAGMA user_version=3", [])? }
+    apply(db, "COMMIT", [])?
+}
+
+priv fn install(db: u64) needs { Native } fails { Issue } {
+    apply(db, """
+        CREATE TABLE projects (
+            id INTEGER PRIMARY KEY, title TEXT NOT NULL, path TEXT NOT NULL UNIQUE,
+            device TEXT NOT NULL, inode TEXT NOT NULL,
+            writable INTEGER NOT NULL CHECK(writable IN (0,1)),
+            UNIQUE(device,inode)
+        )
+        """, [])?
+    apply(db, """
+        CREATE TABLE threads (
+            id INTEGER PRIMARY KEY, project INTEGER NOT NULL REFERENCES projects,
+            title TEXT NOT NULL, updated INTEGER NOT NULL
+        )
+        """, [])?
+    apply(db, "CREATE INDEX by_project ON threads(project,updated DESC,id DESC)", [])?
+    apply(db, """
+        CREATE TABLE grants (
+            id INTEGER PRIMARY KEY, thread INTEGER NOT NULL REFERENCES threads,
+            name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('viewer','contributor')),
+            expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0,
+            agents TEXT NOT NULL, digest TEXT NOT NULL UNIQUE
+        )
+        """, [])?
+    apply(db, "CREATE INDEX by_thread_grants ON grants(thread,revoked,expires)", [])?
+    apply(db, """
+        CREATE TABLE lines (
+            id INTEGER PRIMARY KEY, thread INTEGER NOT NULL REFERENCES threads,
+            author TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('user','guest','assistant')),
+            body TEXT NOT NULL, at INTEGER NOT NULL
+        )
+        """, [])?
+    apply(db, "CREATE INDEX by_thread_lines ON lines(thread,id)", [])?
+    apply(db, """
+        CREATE TABLE posts (
+            thread INTEGER NOT NULL REFERENCES threads, principal INTEGER NOT NULL,
+            client TEXT NOT NULL, line INTEGER NOT NULL UNIQUE REFERENCES lines,
+            agents TEXT NOT NULL, account TEXT NOT NULL,
+            PRIMARY KEY(thread,principal,client)
+        )
+        """, [])?
+    create_jobs(db)?
+    index_jobs(db)?
+    apply(db, """
+        CREATE TABLE sessions (
+            thread INTEGER NOT NULL REFERENCES threads, agent TEXT NOT NULL, account TEXT NOT NULL,
+            session TEXT NOT NULL COLLATE NOCASE, PRIMARY KEY(thread,agent,account),
+            UNIQUE(agent,session)
+        )
+        """, [])?
+}
+
+priv fn create_jobs(db: u64) needs { Native } fails { Issue } {
+    apply(db, """
+        CREATE TABLE jobs (
+            id INTEGER PRIMARY KEY, project INTEGER NOT NULL REFERENCES projects,
+            thread INTEGER NOT NULL REFERENCES threads, line INTEGER NOT NULL REFERENCES lines,
+            agent TEXT NOT NULL CHECK(agent IN ('claude','codex','review','navigator')),
+            account TEXT NOT NULL, writable INTEGER NOT NULL CHECK(writable IN (0,1)),
+            state TEXT NOT NULL CHECK(state IN ('queued','running','failed','expired','complete','cancelled')),
+            started INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL,
+            lease TEXT NOT NULL DEFAULT '', deadline INTEGER NOT NULL DEFAULT 0,
+            session TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+            UNIQUE(line,agent,account)
+        )
+        """, [])?
+}
+
+priv fn index_jobs(db: u64) needs { Native } fails { Issue } {
+    apply(db, "CREATE INDEX by_job_activity ON jobs(updated DESC,id DESC)", [])?
+    apply(db, "CREATE INDEX by_state ON jobs(state,id)", [])?
+    apply(db, "CREATE INDEX by_thread_jobs ON jobs(thread,id)", [])?
+    apply(db, "CREATE INDEX by_project_jobs ON jobs(project,state)", [])?
+    apply(db, "CREATE UNIQUE INDEX project_writer ON jobs(project) WHERE state='running' AND writable=1", [])?
+    apply(db, "CREATE UNIQUE INDEX session_worker ON jobs(thread,agent,account) WHERE state='running'", [])?
+}
+
+priv fn number(value: str) -> u64 fails { Issue } {
+    std.num.parse_u64(value) catch { _ => fail .Storage }
+}
+
+priv fn one(db: u64, statement: str, args: Vec<str>) -> Vec<str> needs { Native } fails { Issue } {
+    let rows = query(db, statement, args)?
+    if rows.len() == 0 { fail .Missing }
+    if rows.len() != 1 { fail .Storage }
+    rows.pop() catch { _ => fail .Storage }
+}
+
+priv fn scalar(db: u64, statement: str, args: Vec<str>) -> str needs { Native } fails { Issue } {
+    let row = one(db, statement, args)?
+    if row.len() != 1 { fail .Storage }
+    row.pop() catch { _ => fail .Storage }
+}
+
+priv fn inserted(db: u64, statement: str, args: Vec<str>) -> u64 needs { Native } fails { Issue } {
+    apply(db, statement, args)?
+    number(scalar(db, "SELECT last_insert_rowid()", [])?)?
+}

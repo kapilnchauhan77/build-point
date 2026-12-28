@@ -1,0 +1,28 @@
+namespace browser
+
+@target(os: "macos")
+priv extern service Mac {
+    @c_symbol("bp_browser_allowed")
+    fn allowed() -> std.ffi.CFn<fn(std.ffi.CStr) -> i32>
+    @c_symbol("bp_browser_capture")
+    fn capture() -> std.ffi.CFn<fn(std.ffi.CStr, std.ffi.CStr, std.ffi.CStr, i32) -> i32>
+    fn open(url: std.ffi.CStr, agent: i32, allowed: u64, send: u64) -> i32 = "bp_browser_open"
+}
+
+// WKWebView delegates call these synchronously with borrowed NSString UTF-8.
+// Neither the web page nor the native bridge can bypass Blood's parsing rules.
+@c_fn("bp_browser_allowed")
+pub fn mac_allowed(raw: std.ffi.CStr) -> i32 {
+    if raw.len() > ADDRESS_LIMIT { return 0 }
+    let .Ok(uri) = try raw.to_str() else { return 0 }
+    if address(uri).is_some() { 1 } else { 0 }
+}
+
+@c_fn("bp_browser_capture")
+pub fn mac_capture(raw: std.ffi.CStr, heading: std.ffi.CStr, text: std.ffi.CStr, include_text: i32) -> i32 needs { std.os.Libc } {
+    if raw.len() > ADDRESS_LIMIT || text.len() > SELECTION_LIMIT { return 0 }
+    let .Ok(uri) = try raw.to_str() else { return 0 }
+    let title = if heading.len() > TITLE_LIMIT { "" } else { heading.to_str() ?? "" }
+    let .Ok(selection) = try text.to_str() else { return 0 }
+    if send_capture(uri, title, selection, include_text == 1) { 1 } else { 0 }
+}

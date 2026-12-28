@@ -1,0 +1,177 @@
+namespace mobile
+
+priv fn grant_for(home: str, repo: str, role: str) -> wire.Response needs { point.Access } {
+    let project = point.request(wire.Request { op: "project", path: repo.clone() }, home, false)
+    assert project.ok
+    let thread = point.request(wire.Request {
+        op: "thread", project: project.project, title: "<script>hidden</script>",
+    }, home, false)
+    assert thread.ok
+    let line = point.request(wire.Request {
+        op: "post", thread: thread.thread, client: "one", body: "<img src=x> & ' \" $repo",
+    }, home, false)
+    assert line.ok
+    let q = wire.Request {
+        op: "grant", thread: thread.thread, role: role.clone(), name: "Pat <svg/onload=alert()>",
+    }
+    if role == "contributor" { q.agents = ["review", "navigator"] }
+    let grant = point.request(q, home, false)
+    assert grant.ok
+    grant
+}
+
+priv fn sign_in_for(mut state: State, grant: wire.Response, now: u64) -> str
+    needs { point.Access } fails { Problem, std.Malformed } {
+    let initial = respond(mut state, Head { route: .Feed }, Form {}, now)?
+    assert opaque(initial.cookie) && initial.body.contains("Invitation token")
+    let head = Head { route: .Join, cookie: initial.cookie.clone() }
+    let form = Form { csrf: state.sessions[0].csrf.clone(), token: grant.token.clone() }
+    let signed = respond(mut state, head, form, now)?
+    assert signed.status == 303 && signed.cookie != initial.cookie && opaque(signed.cookie)
+    assert state.sessions[0].csrf != form.csrf
+    assert (try respond(mut state, head, form, now)).is_err()
+    let headers = packed(signed).to_str()?
+    for required in ["HttpOnly", "SameSite=Strict", "Path=/mobile/", "Max-Age=900", "Location: /mobile/",
+                     "Cache-Control: no-store", "X-Frame-Options: DENY", "X-Content-Type-Options: nosniff",
+                     "default-src 'none'", "form-action 'self'", "frame-ancestors 'none'"] {
+        assert headers.contains(required)
+    }
+    assert !headers.contains(grant.token)
+    signed.cookie.clone()
+}
+
+test "Mobile viewer escapes host and guest data, cannot post and loses access on revocation" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-mobile-view")?
+        defer tmp.close_quiet()
+        let state = State { home: tmp.join("home")? }
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let grant = grant_for(state.home, std.sys.Fs.resolve(repo)?, "viewer")
+        let cookie = sign_in_for(mut state, grant, 1000)?
+        let head = Head { route: .Feed, cookie: cookie.clone() }
+        let page = respond(mut state, head, Form {}, 1000)?
+        assert page.body.contains("View only") && page.body.contains("Sign out")
+        assert page.body.contains("Shared thread") && !page.body.contains("hidden&lt;")
+        assert page.body.contains("&lt;img src=x&gt; &amp; &#39; &quot; [project]")
+        assert page.body.contains("Pat &lt;svg/onload=alert()&gt;")
+        for hidden in [grant.token.clone(), cookie, repo, "<script", "<img", "<svg", "/mobile/compose"] {
+            assert !page.body.contains(hidden)
+        }
+        head.route = .Compose
+        assert (try respond(mut state, head, Form {}, 1000)).is_err()
+        head.route = .Post
+        let form = Form { csrf: state.sessions[0].csrf.clone(), body: "denied", client: random_id()? }
+        assert (try respond(mut state, head, form, 1000)).is_err()
+        let revoked = point.request(wire.Request { op: "revoke", grant: grant.grants[0].id }, state.home, false)
+        assert revoked.ok
+        head.route = .Feed
+        let later = respond(mut state, head, Form {}, 1001)?
+        assert later.body.contains("Invitation token") && !later.body.contains("hidden&lt;")
+        assert later.cookie != head.cookie && state.sessions[0].token.is_empty()
+    }
+}
+
+test "Mobile contributor requires fresh CSRF, deduplicates dispatch, and signs out" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-mobile-send")?
+        defer tmp.close_quiet()
+        let state = State { home: tmp.join("home")? }
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let grant = grant_for(state.home, repo, "contributor")
+        let cookie = sign_in_for(mut state, grant, 1000)?
+        let head = Head { route: .Compose, cookie }
+        let page = respond(mut state, head, Form {}, 1000)?
+        assert page.body.contains("Navigator") && page.body.contains("Review")
+        assert !page.body.contains("codex") && !page.body.contains("http-equiv")
+        head.route = .Post
+        let form = Form { client: random_id()?, csrf: random_id()?, body: "test", agents: ["review","navigator"] }
+        assert (try respond(mut state, head, form, 1001)).is_err()
+        form.csrf = state.sessions[0].csrf.clone()
+        let result = respond(mut state, head, form, 1001)?
+        assert result.status == 303 && result.wake
+        assert (try respond(mut state, head, form, 1002)).is_err()
+        form.csrf = state.sessions[0].csrf.clone()
+        assert respond(mut state, head, form, 1002)?.status == 303
+        form.agents = ["claude"]
+        form.csrf = state.sessions[0].csrf.clone()
+        assert (try respond(mut state, head, form, 1003)).is_err()
+        let owner = point.request(wire.Request { op: "read", thread: grant.thread }, state.home, false)
+        assert owner.lines.len() == 2 && owner.lines[1].kind == "guest" && owner.jobs.len() == 2
+        for job in owner.jobs { assert job.state == "queued" && !job.write && job.account.is_empty() }
+        head.route = .Paused
+        let paused = respond(mut state, head, Form {}, 1004)?
+        assert paused.body.contains("Resume live") && !paused.body.contains("http-equiv")
+        head.route = .Leave
+        let logout = Form { csrf: state.sessions[0].csrf.clone() }
+        let signed_out = respond(mut state, head, logout, 1004)?
+        assert packed(signed_out).to_str()?.contains("Max-Age=0")
+        assert state.sessions.is_empty()
+        head.route = .Post
+        assert (try respond(mut state, head, form, 1005)).is_err()
+    }
+}
+
+test "Mobile login throttling, expiry, bounded memory and clock rollback" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-mobile-ttl")?
+        defer tmp.close_quiet()
+        let state = State { home: tmp.join("home")? }
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let grant = grant_for(state.home, repo, "contributor")
+        let now: u64 = 100_000
+        let start = respond(mut state, Head { route: .Feed }, Form {}, now)?
+        let head = Head { route: .Join, cookie: start.cookie.clone() }
+        for _ in 0..8 {
+            let wrong = Form { csrf: state.sessions[0].csrf.clone(), token: random_id()? }
+            let denied = respond(mut state, head, wrong, now)?
+            assert denied.status == 403 && !denied.body.contains(wrong.token)
+        }
+        let q = Form { csrf: state.sessions[0].csrf.clone(), token: grant.token.clone() }
+        assert respond(mut state, head, q, now + 1)?.status == 429
+        let ok = respond(mut state, head, q, now + WINDOW_MS)?
+        assert ok.status == 303
+        let signed = now + WINDOW_MS
+        let post = Head { route: .Post, cookie: ok.cookie.clone() }
+        let form = Form { csrf: state.sessions[0].csrf.clone(), body: "too late", client: random_id()? }
+        for _ in 0..40 {
+            let _ = respond(mut state, Head { route: .Feed }, Form {}, signed)?
+        }
+        assert state.sessions.len() == MAX_SESSIONS && locate(state, ok.cookie) < MAX_SESSIONS
+        assert (try respond(mut state, post, form, signed + LIFETIME_MS)).is_err()
+        assert state.sessions.is_empty()
+        let _ = sign_in_for(mut state, grant, signed)?
+        clean(mut state, signed - 1)
+        assert state.sessions.is_empty()
+    }
+}
+
+test "Mobile viewer can page back through a grant without exposing the underlying thread title" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-mobile-history")?
+        defer tmp.close_quiet()
+        let state = State { home: tmp.join("home")? }
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let grant = grant_for(state.home, repo, "viewer")
+        for n in 0..128 {
+            let line = wire.Request { op: "post", thread: grant.thread, client: "c$n", body: "recent$n" }
+            assert point.request(line, state.home, false).ok
+        }
+        let cookie = sign_in_for(mut state, grant, 1000)?
+        let head = Head { route: .Feed, cookie }
+        let latest = respond(mut state, head, Form {}, 1001)?
+        assert latest.body.contains("Show older messages") && !latest.body.contains("&lt;img")
+        assert latest.body.contains("recent127") && latest.body.contains("recent0")
+        head.route = .Older
+        let field = "csrf=${state.sessions[0].csrf}&before=2"
+        head.size = field.len()
+        let form = parse_form(head, field)?
+        let old = respond(mut state, head, form, 1002)?
+        assert old.body.contains("Earlier messages") && old.body.contains("&lt;img")
+        assert !old.body.contains("recent0") && !old.body.contains("Show older messages")
+        assert !old.body.contains("hidden&lt;") && !old.body.contains("http-equiv")
+    }
+}

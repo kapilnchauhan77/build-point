@@ -1,0 +1,73 @@
+namespace accessory
+
+@repr(C) @derive(Copy)
+priv struct Reference { value: u64 = 0 }
+
+priv extern service Native {
+    fn metadata(path: std.ffi.CStr, mut info: std.sys.CStat) -> i32 = "lstat"
+    fn mask(mode: u32) -> u32 = "umask"
+    @target(os: "macos")
+    fn screen_permission() -> u8 = "CGPreflightScreenCaptureAccess"
+    @target(os: "macos")
+    fn text_permission() -> u8 = "AXIsProcessTrusted"
+    @target(os: "macos")
+    fn system() -> u64 = "AXUIElementCreateSystemWide"
+    @target(os: "macos")
+    fn timeout(element: u64, seconds: f32) -> i32 = "AXUIElementSetMessagingTimeout"
+    @target(os: "macos")
+    fn get(element: u64, name: u64, mut result: Reference) -> i32 = "AXUIElementCopyAttributeValue"
+    @target(os: "macos")
+    fn insert(element: u64, name: u64, text: u64) -> i32 = "AXUIElementSetAttributeValue"
+    @target(os: "macos")
+    fn string(allocator: u64, text: std.ffi.CStr, encoding: u32) -> u64 = "CFStringCreateWithCString"
+    @target(os: "macos")
+    fn equal(left: u64, right: u64) -> u8 = "CFEqual"
+    @target(os: "macos")
+    fn release(ptr: u64) = "CFRelease"
+}
+
+priv fn cf(text: std.ffi.CStr) -> u64 needs { Native } fails { Issue } {
+    let ptr = Native.string(0, text, 0x08000100)
+    if ptr == 0 { fail .Field }
+    ptr
+}
+
+priv fn attribute(node: u64, name: std.ffi.CStr) -> u64 needs { Native } fails { Issue } {
+    let key = cf(name)?
+    defer Native.release(key)
+    let slot = Reference {}
+    if Native.get(node, key, mut slot) != 0 || slot.value == 0 { fail .Field }
+    slot.value
+}
+
+// Insert into a focused editable field. Never query its value or selected text,
+// synthesize keys, run AppleScript, read the clipboard or request permission.
+priv fn mac_insert(text: str) needs { Native } fails { Issue } {
+    let system = Native.system()
+    if system == 0 { fail .Field }
+    defer Native.release(system)
+    if Native.timeout(system, 1.0) != 0 { fail .Field }
+    let field = attribute(system, c"AXFocusedUIElement")?
+    defer Native.release(field)
+    let role = attribute(field, c"AXRole")?
+    defer Native.release(role)
+    let input = cf(c"AXTextField")?
+    defer Native.release(input)
+    let area = cf(c"AXTextArea")?
+    defer Native.release(area)
+    if Native.equal(role, input) == 0 && Native.equal(role, area) == 0 { fail .Field }
+    if (try attribute(field, c"AXSubrole")) is .Ok(subrole) {
+        defer Native.release(subrole)
+        let secure = cf(c"AXSecureTextField")?
+        defer Native.release(secure)
+        if Native.equal(subrole, secure) != 0 { fail .Field }
+    }
+    let key = cf(c"AXSelectedText")?
+    defer Native.release(key)
+    provide { std.mem.Arena } {
+        let bytes = std.ffi.CStr.from_str(text) catch { _ => fail .Type }
+        let value = cf(bytes)?
+        defer Native.release(value)
+        if Native.insert(field, key, value) != 0 { fail .Field }
+    }
+}

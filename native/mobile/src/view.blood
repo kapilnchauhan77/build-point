@@ -1,0 +1,148 @@
+namespace mobile
+
+// Untrusted text is only ever placed in an HTML text node. Links, methods,
+// class names and button values are constants chosen by the application.
+priv fn html(value: str) -> str {
+    value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+priv fn frame(content: str, live: bool = false) -> str {
+    let refresh = if live { r#"<meta http-equiv="refresh" content="12">"# } else { "" }
+    """
+    <!doctype html><html lang="en"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="theme-color" content="#101315"><title>Build Point</title>
+    $refresh<link rel="stylesheet" href="/mobile/theme.css"></head>
+    <body><main>$content</main></body></html>
+    """
+}
+
+priv fn bar(csrf: str) -> str {
+    let leave = if csrf.is_empty() { "" } else {
+        """
+        <form method="post" action="/mobile/leave"><input type="hidden" name="csrf" value="$csrf">
+        <button class="quiet" type="submit">Sign out</button></form>
+        """
+    }
+    """
+    <header><a class="brand" href="/mobile/"><i aria-hidden="true"></i>Build Point</a>$leave</header>
+    """
+}
+
+priv fn flash(notice: str) -> str {
+    if notice.is_empty() { return "" }
+    "<p class=\"notice\" role=\"status\">${html(notice)}</p>"
+}
+
+priv fn login(csrf: str, notice: str) -> str {
+    frame("""
+        ${bar("")}
+        <section class="login">
+        <small>Private invitation</small>
+        <h1>Open a thread</h1>
+        <p>Paste the invitation token from your host. You can stay signed in for up to 15 minutes.</p>
+        ${flash(notice)}
+        <form method="post" action="/mobile/join" autocomplete="off">
+        <input type="hidden" name="csrf" value="$csrf">
+        <label for="token">Invitation token</label>
+        <input type="password" name="token" id="token" autocomplete="off" autocapitalize="none"
+            autocorrect="off" spellcheck="false" maxlength="64" minlength="64" required>
+        <button class="button" type="submit">Open thread <span aria-hidden="true">→</span></button></form>
+        </section>
+        """)
+}
+
+priv fn heading(view: wire.Response) -> str {
+    let name = html(view.name)
+    let title = html(view.title)
+    let role = if view.role == "contributor" { "Contributor" } else { "Viewer" }
+    """
+    <section class="heading"><small>$role</small><h1 dir="auto">$title</h1>
+    <p>Signed in as <bdi>$name</bdi></p></section>
+    """
+}
+
+priv fn age(at: u64, now: u64) -> str {
+    if at >= now || now - at < 60_000 { return "Now" }
+    let minutes = (now - at) / 60_000
+    if minutes < 60 { return "${minutes}m ago" }
+    if minutes < 1440 { return "${minutes / 60}h ago" }
+    "${minutes / 1440}d ago"
+}
+
+priv fn entry(line: wire.Line, now: u64) -> str {
+    let role = match line.kind { "user" => "host", "assistant" => "agent", _ => "guest" }
+    let author = if line.kind == "user" { "Host" } else { html(line.author) }
+    let kind = match line.kind { "assistant" => "Agent", "guest" => "Guest", _ => "" }
+    """
+    <article class="$role"><div class="by"><strong><bdi>$author</bdi></strong>
+    <span>$kind</span><time>${age(line.at, now)}</time></div>
+    <div class="text" dir="auto">${html(line.body)}</div></article>
+    """
+}
+
+priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route) -> str {
+    let live = route == .Feed
+    let section = if route == .Older { "Earlier messages" } else { "Latest messages" }
+    let toggle = if live {
+        r#"<a class="live" href="/mobile/paused">Live · Pause</a>"#
+    } else {
+        r#"<a class="quiet" href="/mobile/">Resume live</a>"#
+    }
+    let content = """
+        ${bar(csrf)}${heading(view)}${flash(notice)}
+        <nav><h2>$section</h2>$toggle</nav>
+        """
+    if view.lines.is_empty() {
+        content.push(r#"<p class="empty">No messages yet.</p>"#)
+    }
+    let n = view.lines.len()
+    while n > 0 {
+        n -= 1
+        content.push(entry(view.lines[n], now))
+    }
+    if view.before > 0 {
+        content.push("""
+            <form method="post" action="/mobile/older">
+            <input type="hidden" name="csrf" value="$csrf">
+            <input type="hidden" name="before" value="${view.before}">
+            <button type="submit" class="quiet">Show older messages ↓</button></form>
+            """)
+    }
+    if view.role == "contributor" {
+        content.push(r#"<footer><a class="button" href="/mobile/compose">Write a message <span aria-hidden="true">↗</span></a></footer>"#)
+    } else {
+        content.push(r#"<footer><p>View only</p><a class="quiet" href="/mobile/">Refresh</a></footer>"#)
+    }
+    frame(content, live)
+}
+
+priv fn compose(view: wire.Response, csrf: str, draft: Form, error: str) -> str {
+    let agents = ""
+    for agent in ["review", "navigator"] {
+        if !view.agents.contains(agent) { continue }
+        let checked = if draft.agents.contains(agent) { " checked" } else { "" }
+        let title = if agent == "review" { "Review" } else { "Navigator" }
+        agents.push("""
+            <label class="choice"><input type="checkbox" name="$agent" value="1"$checked>$title</label>
+            """)
+    }
+    if !agents.is_empty() {
+        agents = """
+            <fieldset><legend>Ask local agents</legend><p>Optional · Read only</p>
+            <div class="options">$agents</div></fieldset>
+            """
+    }
+    frame("""
+        ${bar(csrf)}${heading(view)}${flash(error)}
+        <form method="post" action="/mobile/post" autocomplete="off" class="compose">
+        <input type="hidden" name="csrf" value="$csrf">
+        <input type="hidden" name="client" value="${draft.client}">
+        <label for="message">New message</label>
+        <textarea id="message" name="body" dir="auto" rows="7" maxlength="16384" required
+            placeholder="Share a note with the thread…">${html(draft.body)}</textarea>
+        $agents<button class="button" type="submit">Send message <span aria-hidden="true">↑</span></button>
+        <a class="quiet" href="/mobile/">Cancel</a></form>
+        """)
+}

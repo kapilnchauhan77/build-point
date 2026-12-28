@@ -1,0 +1,14 @@
+Package {
+    name: "browser"
+    entry: "browser.main"
+    ffi: Ffi {
+        symbols: ["bp_browser_*", "gtk_*", "webkit_*", "g_object_*", "g_value_*",
+            "g_signal_connect_object", "g_main_loop_*", "strnlen", "memcpy"]
+        linux: Link { libs: ["webkitgtk-6.0", "gtk-4", "gobject-2.0", "glib-2.0"] }
+        macos: Link {
+            c_sources: ["mac/webkit.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["Foundation", "AppKit", "WebKit"]
+        }
+    }
+}

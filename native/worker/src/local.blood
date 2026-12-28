@@ -1,0 +1,184 @@
+namespace worker
+
+// Only aggregate counts leave the workspace. Skip hidden entries, generated
+// directories, symlinks, oversized files and unsupported source formats.
+priv struct Scan {
+    files: u64 = 0
+    folders: u64 = 0
+    bytes: u64 = 0
+    visited: u64 = 0
+    renewed: u64 = 0
+    tests: u64 = 0
+    source: u64 = 0
+    blood: u64 = 0
+    conflicts: u64 = 0
+    trailing: u64 = 0
+    markers: u64 = 0
+    limited: bool = false
+    manifests: Vec<str> = Vec.new<str>()
+}
+
+priv fn source_name(name: str) -> bool {
+    for suffix in [".blood", ".rs", ".go", ".py", ".rb", ".js", ".mjs", ".ts", ".tsx", ".jsx",
+                   ".cpp", ".cc", ".java", ".swift", ".kt", ".cs", ".c", ".h", ".css", ".html", ".sql"] {
+        if name.ends_with(suffix) { return true }
+    }
+    false
+}
+
+priv fn inspect_source(mut scan: Scan, body: str) {
+    let conflict = false
+    for line in body.lines() {
+        if line.starts_with("<<<<<<< ") || line.starts_with(">>>>>>> ") { conflict = true }
+        if line.ends_with(" ") || line.ends_with("\t") { scan.trailing += 1 }
+        if line.contains("TODO") || line.contains("FIXME") { scan.markers += 1 }
+    }
+    if conflict { scan.conflicts += 1 }
+}
+
+priv fn walk(mut scan: Scan, dir: str, depth: u64, review: bool, renew: || -> bool)
+    needs { std.sys.Fs, std.sys.Clock } fails { Problem } {
+    if depth > 5 || scan.folders >= 128 || scan.visited >= 4000 {
+        scan.limited = true
+        return
+    }
+    let entries = std.sys.Fs.list(dir) catch {
+        _ => {
+            if depth == 0 { fail .Project }
+            scan.limited = true
+            return
+        },
+    }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    scan.folders += 1
+    for entry in entries {
+        if scan.visited >= 4000 { scan.limited = true; break }
+        scan.visited += 1
+        let now = std.sys.Clock.now()
+        if now - scan.renewed >= HEARTBEAT {
+            if !renew() { fail .LostLease }
+            scan.renewed = now
+        }
+        let name = entry.name
+        if name.starts_with(".") || entry.hidden || entry.kind == .Symlink { continue }
+        let path = std.path.join(dir, name)
+        if entry.kind == .Dir {
+            if name == "node_modules" || name == "target" || name == "vendor" || name == "build" ||
+               name == "dist" || name == "out" || name == "__pycache__" { continue }
+            if (std.sys.Fs.resolve(path) ?? "") == path { walk(mut scan, path, depth + 1, review, renew)? }
+            continue
+        }
+        if entry.kind != .File { continue }
+        scan.files += 1
+        if depth == 0 && (name == "package.blood" || name == "workspace.blood" ||
+            name == "Cargo.toml" || name == "go.mod" || name == "pyproject.toml" || name == "Makefile" ||
+            name == "Package.swift" || name == "package.json" || name == "CMakeLists.txt") {
+            scan.manifests.push(name.clone())
+        }
+        if !source_name(name) { continue }
+        scan.source += 1
+        if name.ends_with(".blood") { scan.blood += 1 }
+        if name.contains("_test.") || name.contains("_tests.") || name.contains(".test.") ||
+           name.starts_with("test_") || name.contains(".spec.") || name == "tests.blood" {
+            scan.tests += 1
+        }
+        if !review { continue }
+        if scan.bytes >= 4_194_304 { scan.limited = true; continue }
+        let cap = std.num.min(131_072, 4_194_304 - scan.bytes)
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, cap) catch {
+            std.sys.IoError { .. } => { scan.limited = true; continue },
+        }
+        scan.bytes += data.len()
+        let text = data.to_str() catch { std.Malformed { .. } => { scan.limited = true; continue } }
+        inspect_source(mut scan, text)
+    }
+}
+
+priv fn count(n: u64, singular: str, plural: str) -> str {
+    if n == 1 { "1 $singular" } else { "$n $plural" }
+}
+
+priv fn overview(scan: Scan) -> str {
+    let files = count(scan.files, "file", "files")
+    let dirs = count(scan.folders, "directory", "directories")
+    let sources = count(scan.source, "source file", "source files")
+    let blood = count(scan.blood, "Blood file", "Blood files")
+    let tests = count(scan.tests, "named test file", "named test files")
+    let text = "Found $files in $dirs. The scan counted $sources, $blood and $tests."
+    if !scan.manifests.is_empty() {
+        let names = std.text.join(scan.manifests, ", ")
+        text.push("\nRoot build files include $names.")
+    }
+    if scan.limited { text.push("\nSome paths were skipped because of size, depth or access limits.") }
+    text
+}
+
+// A staged diff compares the index with HEAD, so Git need not run clean
+// filters on working-tree files. Never include paths or hunk text in a reply.
+priv fn diff_command(path: str) -> std.sys.Command {
+    let cmd = std.sys.command("/usr/bin/git")
+    cmd.cwd = path.clone()
+    cmd.timeout_ns = 4_000_000_000
+    cmd.args = [
+        "--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+        "diff", "--cached", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all",
+        "--no-renames", "--no-color", "--numstat", "-z", "--",
+    ]
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0",
+        "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="])
+    cmd.stderr = .Null
+    cmd
+}
+
+priv fn staged_stats(data: str) -> str fails { Invalid } {
+    let files: u64 = 0
+    let added: u64 = 0
+    let removed: u64 = 0
+    let binary: u64 = 0
+    if !data.is_empty() && !data.ends_with("\0") { fail Invalid {} }
+    for row in data.split("\0") {
+        if row.is_empty() { continue }
+        let fields = row.split("\t")
+        if fields.len() < 3 { fail Invalid {} }
+        files += 1
+        if fields[0] == "-" && fields[1] == "-" { binary += 1; continue }
+        let ins = std.num.parse_u64(fields[0]) catch { _ => fail Invalid {} }
+        let del = std.num.parse_u64(fields[1]) catch { _ => fail Invalid {} }
+        if ins > std.u64.MAX - added || del > std.u64.MAX - removed { fail Invalid {} }
+        added += ins
+        removed += del
+    }
+    if files == 0 { return "No staged changes." }
+    let paths = count(files, "file", "files")
+    let insertions = count(added, "addition", "additions")
+    let deletions = count(removed, "deletion", "deletions")
+    let binaries = count(binary, "binary file", "binary files")
+    "Staged changes cover $paths, with $insertions, $deletions and $binaries."
+}
+
+priv fn staged(path: str) -> str needs { std.sys.Fs, ProcessAccess } {
+    let metadata = std.path.join(path, ".git")
+    let info = std.sys.Fs.lstat(metadata) catch { std.sys.IoError { .. } => return "No Git metadata at the project root." }
+    if info.kind != .File && info.kind != .Dir { return "Git summary unavailable." }
+    let .Ok(raw) = try exchange(diff_command(path), "", 524_288, HEARTBEAT) { true } else {
+        return "Git summary unavailable."
+    }
+    staged_stats(raw) ?? "Git summary unavailable."
+}
+
+priv fn local_agent(job: wire.Job, renew: || -> bool) -> Answer needs { std.sys.Fs, ProcessAccess } fails { Problem } {
+    let scan = Scan { renewed: std.sys.Clock.now() }
+    let review = job.agent == "review"
+    walk(mut scan, job.path, 0, review, renew)?
+    let body = overview(scan)
+    if review {
+        body.push("\n")
+        body.push(staged(job.path))
+        let conflicts = count(scan.conflicts, "file", "files")
+        let whitespace = count(scan.trailing, "line", "lines")
+        let todos = count(scan.markers, "TODO or FIXME line", "TODO or FIXME lines")
+        body.push("\nThe source scan found $conflicts with possible conflict markers, ")
+        body.push("$whitespace with trailing whitespace and $todos.")
+    }
+    Answer { body }
+}

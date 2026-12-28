@@ -1,0 +1,161 @@
+namespace point
+
+test "Point checks authoritative Codex write permission before dispatching any approved job" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-permission")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, true)
+        let grant = request(wire.Request {
+            op: "grant", thread: id, name: "Guest", role: "contributor",
+        }, home, false)
+        let sent = request(wire.Request {
+            op: "post", token: grant.token.clone(), client: "guest", body: "Read",
+        }, home, true)
+        assert sent.ok
+        let q = wire.Request {
+            op: "approve", thread: id, line: sent.revision, body: "Read", agent: "codex", codex_account: "one",
+        }
+        assert !request(q, home, false).ok
+        q.agent = ""
+        q.claude_account = "two"
+        q.agents = ["claude", "codex"]
+        assert !request(q, home, false).ok && get_job(home).id == 0
+        q.agents = ["claude"]
+        assert !request(q, home, false).ok
+        q.codex_account = ""
+        assert request(q, home, false).ok
+        let read = get_job(home)
+        assert read.agent == "claude" && read.account == "two" && !read.write
+        q.agents = ["claude", "codex"]
+        q.codex_account = "one"
+        q.write = true
+        q.account = "other"
+        assert !request(q, home, false).ok
+        q.account = ""
+        assert request(q, home, false).ok && request(q, home, false).ok
+        assert completed(home, read, "01234567-89ab-4def-8123-456789abcdef")
+        let write = get_job(home)
+        assert write.agent == "codex" && write.account == "one" && write.write
+        let status = request(wire.Request { op: "read", thread: id }, home, false)
+        assert status.jobs.len() == 2 && status.lines.len() == 2
+    }
+}
+
+test "Point approval binds exact guest text and thread, preserves an offline lease and deduplicates by account" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-approve")?
+        defer tmp.close_quiet()
+        let home = tmp.join("private")?
+        let repo = tmp.join("project")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, true)
+        let other = request(wire.Request { op: "thread", project: 1, title: "Sibling" }, home, false)
+        let grant = request(wire.Request {
+            op: "grant", thread: id, name: "Guest", role: "contributor", agents: ["review"],
+        }, home, false)
+        assert grant.ok && other.ok
+        let text = "Inspect this file.\nKeep the exact text ★  "
+        let post = wire.Request {
+            op: "post", token: grant.token.clone(), client: "phone", body: text.clone(), agents: ["review"],
+        }
+        let sent = request(post, home, true)
+        assert sent.ok
+        let review = get_job(home)
+        assert review.agent == "review" && review.line == sent.revision
+        let q = wire.Request { op: "approve", thread: id, line: sent.revision, body: text.clone() }
+        assert !request(q, home, false).ok
+        q.agents = ["review", "codex"]
+        q.account = "work"
+        let unconfirmed = request(q, home, false)
+        assert !unconfirmed.ok && unconfirmed.error.contains("Confirm")
+        q.write = true
+        q.token = grant.token.clone()
+        assert !request(q, home, true).ok && !request(q, home, false).ok
+        q.token = ""
+        q.thread = other.thread
+        assert !request(q, home, false).ok
+        q.thread = id
+        q.body = text.trim()
+        assert !request(q, home, false).ok
+        q.body = text.clone()
+        q.account = "../malformed"
+        assert !request(q, home, false).ok
+        q.account = "work"
+        let owner_msg = request(wire.Request {
+            op: "post", thread: id, body: text.clone(), client: "owner",
+        }, home, false)
+        q.line = owner_msg.revision
+        assert !request(q, home, false).ok
+        q.line = sent.revision
+        assert request(q, home, false).ok && request(q, home, false).ok
+        assert request(post, home, true).revision == sent.revision
+        assert get_job(home).id == 0
+        let state = request(wire.Request { op: "read", thread: id }, home, false)
+        assert state.jobs.len() == 2 && state.lines.len() == 2
+        assert state.jobs[1].id == review.id && state.jobs[1].state == "running"
+        assert completed(home, review)
+        let approved = get_job(home)
+        assert approved.line == sent.revision && approved.body == text && approved.write
+        assert approved.agent == "codex" && approved.account == "work"
+        q.account = "personal"
+        assert request(q, home, false).ok
+        assert get_job(home).id == 0
+        let cancel = wire.Request { op: "cancel", thread: id, job: approved.id }
+        assert request(cancel, home, false).ok
+        let different = get_job(home)
+        assert different.line == approved.line && different.account == "personal"
+        assert different.write && different.id != approved.id
+        assert completed(home, different, "01234567-89ab-4def-8123-456789abcdef")
+        q.account = "work"
+        q.agents = []
+        q.agent = "codex"
+        assert request(q, home, false).ok && get_job(home).id == 0
+        let final = request(wire.Request { op: "read", thread: id }, home, false)
+        assert final.lines.len() == 4 && final.jobs.len() == 3
+        assert final.jobs[1].id == approved.id && final.jobs[1].state == "cancelled"
+        q.line = final.lines[3].id
+        q.body = final.lines[3].body.clone()
+        assert !request(q, home, false).ok
+    }
+}
+
+test "Point approval migration keeps a running lease and removes the v2 uniqueness restriction" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-upgrade")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        // Simulate an existing v2 queue with its stricter line/agent index.
+        apply(db, "CREATE UNIQUE INDEX old_queue ON jobs(line,agent)", [])?
+        apply(db, "PRAGMA user_version=2", [])?
+        let p = project(db, wire.Request { path: tmp.path() })?
+        let t = thread(db, wire.Request { project: p.project, title: "Thread" }, 10)?
+        let guest = Principal { thread: t.thread, id: 1, name: "Peer", role: "contributor", agents: ["review"] }
+        let sent = post(db, wire.Request { client: "first", body: "Read", agent: "review" }, guest, 20)?
+        let prior = claim(db, 30)?.job
+        assert prior.id > 0
+        migrate(db, true)?
+        assert scalar(db, "PRAGMA user_version", [])? == "2"
+        migrate(db, false)?
+        assert scalar(db, "PRAGMA user_version", [])? == "3"
+        let completion = wire.Request { op: "complete", job: prior.id, lease: prior.lease.clone(), body: "finished" }
+        let _ = finish_job(db, completion, 40)?
+        let q = wire.Request {
+            op: "approve", thread: t.thread, line: sent.revision, body: "Read", agents: ["codex","review"],
+        }
+        let _ = approve(db, q, 50)?
+        q.account = "other"
+        q.write = true
+        let _ = approve(db, q, 51)?
+        let _ = approve(db, q, 52)?
+        let jobs = statuses(db, t.thread, 60)?
+        assert jobs.len() == 3 && jobs[2].id == prior.id && jobs[2].state == "complete"
+        assert !jobs[0].write && !jobs[1].write
+        assert jobs[0].account == "other" && jobs[1].account.is_empty()
+        assert query(db, "PRAGMA foreign_key_check", [])?.is_empty()
+    }
+}

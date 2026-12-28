@@ -1,0 +1,87 @@
+namespace autopilot
+
+const SHA: str = "1111111111111111111111111111111111111111"
+const HEAD: str = "2222222222222222222222222222222222222222"
+
+priv fn sample() -> Plan {
+    Plan {
+        project: 42, device: 5, inode: 6,
+        rule: Rule { thread: 7, enabled: true, events: ["head", "completed", "failed"], agents: ["review", "navigator"] },
+    }
+}
+
+test "reject external agents, repeated names, writes, and invalid Git output" {
+    let rule = sample().rule
+    assert valid(rule)
+    rule.agents = ["codex"]
+    assert !valid(rule)
+    rule.agents = ["review", "review"]
+    assert !valid(rule)
+    rule.agents = ["review"]
+    rule.events = ["failed"]
+    assert !valid(rule)
+    rule.events = ["head", "anything"]
+    assert !valid(rule)
+    assert !object_id("short") && !object_id(SHA.replace("1", "x"))
+    assert object_id(HEAD) && !object_id("$HEAD\nhello")
+    let cmd = head_command("/p; dangerous")
+    assert cmd.program == "/usr/bin/git" && cmd.args.contains("HEAD")
+    assert !cmd.args.contains(cmd.cwd) && cmd.args.contains("--no-optional-locks")
+}
+
+test "establish baseline, coalesce transitions, suppress own tasks and preserve privacy" {
+    let plan = sample()
+    let old = wire.Job { id: 1, project: 42, started: 5, updated: 7, state: "running" }
+    assert !has_change(observe(mut plan, [old.clone()], [], SHA, true))
+    let done = old.clone()
+    done.state = "complete"
+    let failure = wire.Job { id: 2, project: 42, updated: 10, state: "failed", body: "PRIVATE", error: "PRIVATE" }
+    let tasks: Vec<wire.Job> = [
+        done, failure, wire.Job { id: 3, project: 43, state: "failed" },
+        wire.Job { id: 4, project: 42, state: "complete", line: 99 },
+    ]
+    let event = observe(mut plan, tasks, [99], HEAD, false)
+    assert event.completed == 1 && event.failed == 1 && event.head == HEAD
+    assert !has_change(observe(mut plan, tasks, [99], HEAD, false))
+    assert !std.json.encode(plan).contains("PRIVATE")
+    tasks[0].started = 12
+    let retry = observe(mut plan, tasks, [99], "", false)
+    assert retry.completed == 1 && retry.head.is_empty() && plan.head == HEAD
+}
+
+test "private durable pending state replays the same receipt after a restart" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-state")?
+        defer tmp.close_quiet()
+        let state = load(tmp.path())?
+        state.plans.push(sample())
+        prepare(mut state, 0, Note { head: SHA, completed: 1 })?
+        let q = outgoing(state.plans[0], state.epoch)?
+        assert q.agents.len() == 2 && q.body.contains("111111111111")
+        save(tmp.path(), state)?
+        let next = load(tmp.path())?
+        let again = outgoing(next.plans[0], next.epoch)?
+        assert q.client == again.client && q.body == again.body
+        delivered(mut next, 0, 12, 1000)?
+        save(tmp.path(), next)?
+        let final_state = load(tmp.path())?
+        assert final_state.own.contains(12) && !has_change(final_state.plans[0].pending)
+        assert !ready(final_state.plans[0], 1010) && ready(final_state.plans[0], 31000)
+        assert (std.sys.Fs.lstat(state_path(tmp.path()))?.mode & 0o777) == 0o600
+        prepare(mut next, 0, Note { failed: 2 })?
+        let plain = outgoing(next.plans[0], next.epoch)?
+        assert plain.agents.is_empty() && plain.client != q.client
+    }
+}
+
+test "manual context requires a bounded id and can only post plain text" {
+    let q = Request { op: "context", thread: 7, body: "Release approved", client: "demo-2" }
+    let note = owner_note(q)?
+    assert note.agents.is_empty() && !note.write && note.token.is_empty()
+    assert owner_note(q)?.client == note.client
+    q.agents = ["review"]
+    assert (try owner_note(q)).is_err()
+    q.agents = []
+    q.client = "../profile"
+    assert (try owner_note(q)).is_err()
+}

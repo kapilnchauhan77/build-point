@@ -1,0 +1,83 @@
+namespace accessory
+
+priv fn owned(path: str) -> bool needs { Native } {
+    let .Some(uid) = std.os.current_euid() else { return false }
+    let meta = std.sys.zero_stat()
+    provide { std.mem.Arena } {
+        let .Ok(name) = try std.ffi.CStr.from_str(path) else { return false }
+        Native.metadata(name, mut meta) == 0 && std.sys.stat_uid(meta) == uid
+    }
+}
+
+priv fn directory(path: str) needs { Native, std.sys.Fs } fails { Issue } {
+    let info = std.sys.Fs.lstat(path) catch { _ => fail .Profile }
+    if info.kind != .Dir || (info.mode & 0o777) != 0o700 || !owned(path) { fail .Profile }
+}
+
+priv fn destination(extension: str) -> str needs { Access } fails { Issue } {
+    let home = if std.sys.Env.var("BUILD_POINT_HOME") is .Some(value) {
+        value.clone()
+    } else {
+        let base = std.sys.Env.var("HOME") ?? ""
+        if !base.starts_with("/") || base == "/" { fail .Profile }
+        std.path.join(base, ".local/share/build-point-native")
+    }
+    if !home.starts_with("/") || home.ends_with("/") || home.ends_with("/.") || home.ends_with("/..") ||
+        home.contains("\n") || home.contains("\r") || home.contains("\0") { fail .Profile }
+    directory(home)?
+    let base = std.sys.Fs.resolve(home) catch { _ => fail .Profile }
+    let folder = std.path.join(base, "captures")
+    std.sys.Fs.create_dir_mode(folder, 0o700) catch {
+        std.sys.IoError { kind: .Exists, .. } => directory(folder)?,
+        _ => fail .Storage,
+    }
+    directory(folder)?
+    let id = std.Uuid.v4() catch { _ => fail .Storage }
+    "$folder/${id.text()}.$extension"
+}
+
+priv fn file_header(path: str, prefix: [u8], limit: u64) needs { Native, std.sys.Fs } fails { Issue } {
+    let meta = std.sys.Fs.lstat(path) catch { _ => fail .Cancelled }
+    if meta.kind != .File || meta.nlink != 1 || (meta.mode & 0o077) != 0 ||
+        meta.len <= prefix.len() || meta.len > limit || !owned(path) { fail .Storage }
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { _ => fail .Storage }
+    defer std.sys.Fs.close_quiet(move file)
+    let bytes = std.sys.Fs.read_exact_at(file, 0, prefix.len()) catch { _ => fail .Storage }
+    if !std.bytes.starts_with(bytes, prefix) { fail .Storage }
+}
+
+priv fn decimal(s: str) -> Option<i64> {
+    let result: Option<i64> = try std.text.parse_i64(s)
+    result
+}
+
+// slurp can return negative coordinates on monitors left or above the origin.
+priv fn geometry(value: str) -> bool {
+    let .Ok(pair) = try value.split_once(" ") else { return false }
+    let .Ok(origin) = try pair.before.split_once(",") else { return false }
+    let .Ok(size) = try pair.after.split_once("x") else { return false }
+    let .Some(x) = decimal(origin.before) else { return false }
+    let .Some(y) = decimal(origin.after) else { return false }
+    let .Some(w) = decimal(size.before) else { return false }
+    let .Some(h) = decimal(size.after) else { return false }
+    value == "$x,$y ${w}x$h" && x >= -131072 && x <= 131072 && y >= -131072 && y <= 131072 &&
+        w > 0 && w <= 16384 && h > 0 && h <= 16384 && w * h <= 33_554_432
+}
+
+priv fn capture(tools: Tools) -> str needs { Access } fails { Issue } {
+    if tools.screen.is_empty() { fail .NoCapture }
+    let path = destination("png")?
+    errdefer { std.sys.Fs.remove(path) ?? () }
+    if std.os.target() is .MacOs {
+        if Native.screen_permission() == 0 { fail .Permission }
+        let _ = run(command(tools.screen, ["-i", "-s", "-x", "-t", "png", path.clone()], 60), 1024, .Cancelled)?
+    } else {
+        let raw = run(command(tools.selector, ["-f", "%x,%y %wx%h"], 60), 128, .Cancelled)?
+        let area = raw.trim()
+        if !geometry(area) { fail .Cancelled }
+        let _ = run(command(tools.screen, ["-g", area, "-t", "png", path.clone()], 12), 1024, .Failed)?
+    }
+    let png: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    file_header(path, png, 134_217_728)?
+    path
+}

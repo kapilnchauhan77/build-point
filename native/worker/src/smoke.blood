@@ -1,0 +1,109 @@
+namespace worker
+
+// Integration harness compiled as a separate executable. Copies of this very
+// binary are the only two providers on PATH, even on a signed-in machine.
+priv fn settled(core: std.sys.Command, thread: u64, running: bool) -> wire.Response
+    needs { ProcessAccess } fails { Problem } {
+    let start = std.sys.Clock.now()
+    loop {
+        let page = request(core, wire.Request { op: "read", thread })?
+        let busy = false
+        for job in page.jobs {
+            if !job.lease.is_empty() || !job.session.is_empty() { fail .InvalidJob }
+            if job.state == "running" && running { return page }
+            if job.state == "queued" || job.state == "running" { busy = true }
+        }
+        if !running && !busy && !page.jobs.is_empty() { return page }
+        if std.sys.Clock.now() - start > 30_000_000_000 { fail .TimedOut }
+        std.sys.Clock.sleep(std.time.Duration { ns: 80_000_000 })
+    }
+}
+
+priv fn check_turn(core: std.sys.Command, thread: u64, q: wire.Request, expected: str)
+    needs { ProcessAccess } fails { Problem } {
+    let post = q.clone()
+    post.op = "post"
+    post.thread = thread
+    let before = request(core, post)?
+    if !before.error.is_empty() { fail .Unavailable }
+    let page = settled(core, thread, false)?
+    if page.jobs.is_empty() || page.lines.is_empty() { fail .Failed }
+    let last = page.lines[page.lines.len() - 1]
+    let job = page.jobs[0]
+    if expected.is_empty() {
+        if job.state != "failed" || job.error.is_empty() || job.error.contains("PRIVATE-TEST") ||
+            last.kind == "assistant" { fail .Failed }
+    } else if job.state != "complete" || last.kind != "assistant" || last.body != expected {
+        fail .Failed
+    }
+}
+
+priv fn smoke(core: std.sys.Command, root: str, slow: bool)
+    needs { WorkerAccess } fails { Problem, std.sys.IoError } {
+    let app = std.path.join(root, "data")
+    let project = std.path.join(root, "demo")
+    std.sys.Fs.create_dir_mode(project, 0o700)?
+    std.sys.write_text(std.path.join(project, "package.blood"), "Package { name: \"example\" }\n")?
+    let p = request(core, wire.Request { op: "project", path: project, title: "Demo" })?
+    let t = request(core, wire.Request { op: "thread", project: p.project, title: "Work" })?
+    let id = t.thread
+    for dir in ["accounts", "accounts/claude", "accounts/claude/one"] {
+        std.sys.Fs.create_dir_mode(std.path.join(app, dir), 0o700)?
+    }
+    let mapped = std.path.join(root, "second account")
+    std.sys.Fs.create_dir_mode(mapped, 0o700)?
+    let mapping = std.path.join(app, "accounts/claude/two.path")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(mapping), .ReadWriteCreateNoFollow, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "$mapped\n")?
+    let both = wire.Request {
+        op: "post", thread: id, client: "both", body: "Inspect", agents: ["review", "navigator"],
+    }
+    let first = request(core, both)?
+    if !first.error.is_empty() || request(core, both)?.revision != first.revision { fail .Failed }
+    let page = settled(core, id, false)?
+    if page.jobs.len() != 2 || page.lines.len() != 3 { fail .Failed }
+    check_turn(core, id, wire.Request { client: "a", body: "BP-EXPECT-PROFILE=one", agent: "claude", account: "one" }, "Fixture claude, new session, read-only.")?
+    check_turn(core, id, wire.Request { client: "b", body: "BP-EXPECT-PROFILE=second account", agent: "claude", account: "two" }, "Fixture claude, new session, read-only.")?
+    check_turn(core, id, wire.Request { client: "c", body: "again", agent: "claude", account: "one" }, "Fixture claude, resumed session, read-only.")?
+    check_turn(core, id, wire.Request { client: "d", body: "--flag\nΔ", agent: "codex", account: "" }, "Fixture codex, new session, read-only.")?
+    check_turn(core, id, wire.Request { client: "e", body: "again", agent: "codex", account: "" }, "Fixture codex, resumed session, read-only.")?
+    check_turn(core, id, wire.Request { client: "f", body: "BP-MISMATCH", agent: "claude", account: "one" }, "")?
+    check_turn(core, id, wire.Request { client: "g", body: "BP-FAIL", agent: "codex", account: "" }, "")?
+    check_turn(core, id, wire.Request { client: "h", body: "absent profile", agent: "claude", account: "none" }, "")?
+    if slow {
+        let slow_job = wire.Request {
+            op: "post", thread: id, client: "slow", body: "BP-SLOW", agent: "claude", account: "two",
+        }
+        let _ = request(core, slow_job)?
+        let live = settled(core, id, true)?
+        std.sys.Clock.sleep(std.time.Duration { ns: 350_000_000 })
+        let _ = request(core, wire.Request { op: "cancel", thread: id, job: live.jobs[0].id })?
+        check_turn(core, id, wire.Request { client: "i", body: "again", agent: "claude", account: "two" }, "Fixture claude, resumed session, read-only.")?
+        let after = settled(core, id, false)?
+        if after.jobs.len() < 2 || after.jobs[1].state != "cancelled" ||
+           after.lines.len() != live.lines.len() + 2 { fail .Failed }
+    }
+    std.sys.Clock.sleep(std.time.Duration { ns: 300_000_000 })
+}
+
+pub fn smoke_entry() -> u8 needs { WorkerAccess, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError, Problem } {
+    let path = std.sys.Process.self_path()?
+    let name = std.path.file_name(path) ?? ""
+    if name == "codex" || name == "claude" { return fixture_entry() }
+    let tmp = std.r#test.TempDir.with_prefix("bp-smoke")?
+    defer tmp.close_quiet()
+    let root = tmp.path()
+    let bin = std.path.join(root, "bin")
+    std.sys.Fs.create_dir_mode(bin, 0o700)?
+    for command in ["codex", "claude"] {
+        let _ = std.sys.Fs.copy_file_with(path, std.path.join(bin, command), std.sys.CopyOptions {})?
+    }
+    let core = core_command()?
+    core.cwd = root.clone()
+    core.env = .Some(["HOME=$root", "TMPDIR=$root", "PATH=$bin", "BUILD_POINT_HOME=$root/data"])
+    smoke(core, root, (std.sys.Env.arg(0) ?? "") == "--slow")?
+    std.sys.Stdio.write_out("Passed native queue, local agents, account isolation, resume and failure checks.\n")?
+    0
+}

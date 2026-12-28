@@ -1,0 +1,6 @@
+Package {
+    name: "autopilot"
+    version: "0.1.0"
+    entry: "autopilot.main"
+    deps: [Dep { name: "wire", source: .Path { path: "../wire" } }]
+}

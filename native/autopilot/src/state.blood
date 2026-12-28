@@ -1,0 +1,78 @@
+namespace autopilot
+
+priv bundle Access = { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random }
+
+priv fn profile() -> str needs { std.sys.Fs, std.sys.Env } fails { Issue } {
+    let path = if std.sys.Env.var("BUILD_POINT_HOME") is .Some(custom) {
+        custom.clone()
+    } else {
+        let base = std.sys.Env.var("HOME") ?? ""
+        if !base.starts_with("/") || base == "/" { fail .Profile }
+        std.path.join(base, ".local/share/build-point-native")
+    }
+    if !path.starts_with("/") || path == "/" || path.contains("\0") { fail .Profile }
+    let info = std.sys.Fs.lstat(path) catch { _ => fail .Profile }
+    if info.kind != .Dir || (info.mode & 0o777) != 0o700 { fail .Profile }
+    std.sys.Fs.resolve(path) catch { _ => fail .Profile }
+}
+
+priv fn state_path(home: str) -> str {
+    std.path.join(home, "autopilot.json")
+}
+
+priv fn check_state(state: State) fails { Issue } {
+    if state.format != 1 || state.plans.len() > MAX_RULES || state.own.len() > 128 ||
+       state.epoch.len() != 36 || !(try std.Uuid.parse(state.epoch)).is_ok() {
+        fail .Storage
+    }
+    let seen: Vec<u64> = []
+    for plan in state.plans {
+        let rule = plan.rule
+        if !valid(rule) || seen.contains(rule.thread) || plan.tasks.len() > 80 ||
+           (!plan.head.is_empty() && !object_id(plan.head)) ||
+           (rule.enabled && (plan.project == 0 || plan.inode == 0)) ||
+           plan.pending.serial > state.serial { fail .Storage }
+        if plan.pending.serial != 0 { let _ = outgoing(plan, state.epoch)? }
+        seen.push(rule.thread)
+    }
+}
+
+priv fn load(home: str) -> State needs { std.sys.Fs, std.sys.Random } fails { Issue } {
+    let path = state_path(home)
+    let info = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            let epoch = std.Uuid.v4() catch { _ => fail .Storage }
+            return State { epoch: epoch.text() }
+        },
+        _ => fail .Storage,
+    }
+    if info.kind != .File || (info.mode & 0o777) != 0o600 || info.nlink != 1 { fail .Storage }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 524_288) catch { _ => fail .Storage }
+    let raw = bytes.to_str() catch { _ => fail .Storage }
+    let state = std.json.decode<State>(raw) catch { _ => fail .Storage }
+    check_state(state)?
+    state
+}
+
+priv fn save(home: str, state: State) needs { std.sys.Fs } fails { Issue } {
+    check_state(state)?
+    let json = std.json.encode(state)
+    if json.len() > 524_288 { fail .Storage }
+    let file = std.sys.AtomicFile.create(state_path(home), 0o600) catch { _ => fail .Storage }
+    file.write_all(json) catch {
+        _ => { file.abort(); fail .Storage },
+    }
+    file.commit_durable(.Stable) catch { _ => fail .Storage }
+}
+
+priv fn locate(state: State, thread: u64) -> Option<u64> {
+    for i in 0..state.plans.len() {
+        if state.plans[i].rule.thread == thread { return .Some(i) }
+    }
+    .None
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns > 0 { ns.to_u64() / 1_000_000 } else { 0 }
+}

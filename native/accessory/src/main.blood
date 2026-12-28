@@ -1,0 +1,105 @@
+namespace accessory
+
+// One local request per process. There is deliberately no listener, command
+// string, user-provided executable, input path or destination argument.
+@derive(std.Json)
+priv struct Request {
+    op: str
+    confirmed: bool = false
+    text: str = ""
+}
+
+@derive(std.Json)
+priv struct Response {
+    ok: bool = false
+    error: str = ""
+    path: str = ""
+    text: str = ""
+    available: Vec<str> = []
+}
+
+@derive(Copy)
+priv enum Issue {
+    Invalid, Folder, Review, Unavailable, NoCapture, Permission, Field, Profile, Storage,
+    Timeout, Type, Speech, Audio, Transcription, Cancelled, Failed,
+}
+
+priv bundle Access = { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Native, Picker, Panel }
+
+priv fn failure(issue: Issue) -> Response {
+    let error = match issue {
+        .Invalid => "Choose one supported local action.",
+        .Folder => "No folder selected. Choose an existing local folder.",
+        .Review => "Review this action and confirm it in the owner window.",
+        .Unavailable => "This tool is unavailable on this desktop.",
+        .NoCapture => "Use a Wayland desktop with slurp and grim, or macOS Screen Capture.",
+        .Permission => "Check this app’s Screen Recording or Accessibility access in System Settings.",
+        .Field => "Focus an editable text field that supports inserting text, then try again.",
+        .Profile => "Open a private Build Point profile before saving captures.",
+        .Storage => "Could not save a private file. Check permissions and disk space.",
+        .Timeout => "The local action timed out.",
+        .Type => "Review one visible line of up to 1024 bytes. Control keys are not supported.",
+        .Speech => "Enter up to 4096 bytes of text. Speech needs say, espeak-ng or espeak.",
+        .Audio => "No local recognizer. Use system dictation in the composer, or configure whisper-cli and a local model.",
+        .Transcription => "Could not transcribe this recording. Check the microphone and local model.",
+        .Cancelled => "No region was captured. Try again or check screen capture permission.",
+        .Failed => "The desktop tool could not complete this action.",
+    }
+    Response { error: move error }
+}
+
+priv fn review(q: Request) fails { Issue } {
+    if q.op == "list" && q.text.is_empty() { return }
+    if !q.confirmed { fail .Review }
+    match q.op {
+        "folder" | "capture" | "dictate" => if !q.text.is_empty() { fail .Invalid },
+        "type" => if !printable(q.text, false) { fail .Type },
+        "say" => if !printable(q.text, true) { fail .Speech },
+        _ => fail .Invalid,
+    }
+}
+
+priv fn execute(q: Request) -> Response needs { Access } fails { Issue } {
+    review(q)?
+    let tools = discover()
+    match q.op {
+        "list" => Response { ok: true, available: capabilities(tools) },
+        "folder" => Response { ok: true, path: folder()? },
+        "capture" => Response { ok: true, path: capture(tools)? },
+        "dictate" => Response { ok: true, text: dictate(tools)? },
+        "type" => {
+            type_line(tools, q.text)?
+            Response { ok: true }
+        },
+        "say" => {
+            speak(tools, q.text)?
+            Response { ok: true }
+        },
+        _ => fail .Invalid,
+    }
+}
+
+priv fn read() -> Request needs { std.sys.Stdio, std.sys.Env } fails { Issue } {
+    if std.sys.Env.arg(0).is_some() { fail .Invalid }
+    let bytes = std.sys.Stdio.read_all_bytes(32_768) catch { _ => fail .Invalid }
+    let text = bytes.to_str() catch { _ => fail .Invalid }
+    std.json.decode<Request>(text) catch { _ => fail .Invalid }
+}
+
+priv fn request() -> Response needs { Access, std.sys.Stdio } fails { Issue } {
+    execute(read()?)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Native, Picker, Panel } {
+        // Covers private files created by every child, including the system
+        // capture tool. This helper exits immediately after a single response.
+        let _ = Native.mask(0o077)
+        let result = request() catch { issue => failure(issue) }
+        let line = std.json.encode(result)
+        std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$line\n").view_of()) catch {
+            std.sys.IoError { .. } => return 1,
+        }
+        0
+    }
+}

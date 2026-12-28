@@ -1,0 +1,92 @@
+namespace worker
+
+priv bundle ProcessAccess = { std.sys.Process, std.sys.Clock }
+priv const HEARTBEAT: u64 = 12_000_000_000
+
+@derive(Copy)
+priv enum Problem {
+    Unavailable,
+    Failed,
+    TimedOut,
+    Limit,
+    Malformed,
+    LostLease,
+    Profile,
+    Project,
+    Conflict,
+    InvalidJob,
+    Core,
+}
+
+// Read concurrently with writing stdin. Even a child that never reads its
+// prompt, or closes stdout early, must not postpone lease renewal indefinitely.
+priv fn pump(mut child: std.sys.IoChild, input: [u8], limit: u64, budget: u64,
+             interval: u64, renew: || -> bool) -> str
+    needs { ProcessAccess } fails { Problem, std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    let renewed = start
+    let output = std.bytes.Bytes.new()
+    let sent: u64 = 0
+    let closed = false
+    let eof = false
+    loop {
+        let now = std.sys.Clock.now()
+        if now - start >= budget { fail .TimedOut }
+        if now - renewed >= interval {
+            if !renew() { fail .LostLease }
+            renewed = now
+            continue
+        }
+        let wait = std.num.min(budget - (now - start), interval - (now - renewed))
+        if eof {
+            if child.wait_within(wait)?.is_some() { break }
+            continue
+        }
+        if sent < input.len() {
+            let wrote = child.write_some(input[sent..input.len()]) catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => 0u64,
+                e => fail e,
+            }
+            sent += wrote
+            if wrote > 0 { continue }
+            wait = std.num.min(wait, 20_000_000)
+        } else if !closed {
+            child.close_stdin()
+            closed = true
+        }
+        let count = child.read_stdout_within(mut output, wait) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            e => fail e,
+        }
+        if output.len() > limit { fail .Limit }
+        if count == 0 {
+            if !closed { fail .Failed }
+            eof = true
+        }
+    }
+    output.to_str() catch { _ => fail .Malformed }
+}
+
+// Never forward stderr, a provider event stream or the child's exit text.
+// Aborting the group also stops subprocesses started by the provider.
+priv fn exchange(cmd: std.sys.Command, input: str, limit: u64, interval: u64,
+                 renew: || -> bool) -> str needs { ProcessAccess } fails { Problem } {
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(cmd, options) catch { _ => fail .Unavailable }
+    let output = pump(mut child, input, limit, cmd.timeout_ns, interval, renew) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.IoChild.abort(move child)
+            if kind == .TimedOut { fail .TimedOut }
+            fail .Failed
+        },
+        problem => {
+            std.sys.IoChild.abort(move child)
+            fail problem
+        },
+    }
+    let status = std.sys.IoChild.wait(move child) catch { _ => fail .Failed }
+    if status != .Code(0) { fail .Failed }
+    output
+}

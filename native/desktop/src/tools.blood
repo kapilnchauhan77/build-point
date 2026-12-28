@@ -1,0 +1,266 @@
+namespace studio
+
+@derive(std.Json)
+priv struct DeviceCall { op: str, text: str = "", confirmed: bool = false }
+
+@derive(std.Json)
+priv struct AccountCall {
+    op: str
+    provider: str = ""
+    path: str = ""
+    name: str = ""
+    confirmed: bool = false
+}
+
+@derive(std.Json)
+priv struct ExtensionCall { op: str, name: str = "", input: str = "", confirmed: bool = false }
+
+@derive(std.Json)
+priv struct Rule {
+    thread: u64 = 0
+    enabled: bool = false
+    events: Vec<str> = []
+    agents: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct BotCall {
+    op: str
+    thread: u64 = 0
+    enabled: bool = false
+    events: Vec<str> = []
+    agents: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct ToolReply {
+    ok: bool = false
+    error: str = ""
+    title: str = ""
+    url: str = ""
+    selection: str = ""
+    text: str = ""
+    available: Vec<str> = []
+    skills: Vec<str> = []
+    plugins: Vec<str> = []
+    accounts: Vec<str> = []
+    rules: Vec<Rule> = []
+    path: str = ""
+    posted: u64 = 0
+    revision: u64 = 0
+    skipped: u64 = 0
+}
+
+priv struct Auxiliary {
+    queued: str = ""
+    running: bool = false
+    input: str = ""
+    selection: str = ""
+    preview: str = ""
+    capture: str = ""
+    devices: Vec<str> = []
+    skills: Vec<str> = []
+    plugins: Vec<str> = []
+    plugin: bool = false
+    events: Vec<str> = []
+    bots: bool = false
+    configured: bool = false
+    peer: str = ""
+    claude: bool = true
+}
+
+priv fn provider(s: State) -> str { if s.aux.claude { "claude" } else { "codex" } }
+
+priv fn tool(mut s: State, op: str) {
+    if guest(s) { return }
+    if s.aux.running || !s.aux.queued.is_empty() {
+        s.notice = "Finish the current tool first."
+        return
+    }
+    if op == "agent" && s.thread == 0 { s.notice = "Open a thread first."; return }
+    if op == "open" || op == "agent" {
+        let url = s.url.trim()
+        if url.len() > 4096 || url.contains("\n") || url.contains("\r") || url.contains("\0") {
+            s.notice = "Use a single web address."
+            return
+        }
+        let .Ok(page) = try std.url.parse_view(url) else { s.notice = "Use a full HTTP or HTTPS address."; return }
+        if page.host.is_empty() || !page.userinfo.is_empty() || (page.scheme != "https" && page.scheme != "http") {
+            s.notice = "Use HTTP or HTTPS without embedded credentials."
+            return
+        }
+    }
+    if op == "copy-path" {
+        s.copy_now = s.aux.capture.clone()
+        return
+    }
+    if op == "copy-output" { s.copy_now = s.aux.preview.clone(); return }
+    if op == "skill" { s.aux.plugin = false }
+    if op == "configure" && s.aux.events.is_empty() {
+        s.notice = "Select an event to watch."
+        return
+    }
+    s.notice = ""
+    s.aux.queued = op.clone()
+}
+
+priv fn append_context(mut s: State) {
+    if !can_post(s) || guest(s) || s.aux.preview.is_empty() { return }
+    let context = s.aux.preview.clone()
+    if s.draft.len() + context.len() + 2 > 16_384 {
+        s.notice = "This content is too long to add. Copy the relevant portion."
+        return
+    }
+    if !s.draft.is_empty() { s.draft = "${s.draft}\n\n" }
+    s.draft = "${s.draft}$context"
+    s.client = ""
+    show(mut s, .Chat)
+}
+
+priv struct Task {
+    op: str
+    name: str
+    args: Vec<str> = []
+    input: str
+    budget: u64 = 15
+    page: Page
+    thread: u64
+}
+
+priv fn configure(s: State, op: str) -> Task {
+    let task = Task { op: op.clone(), name: "", input: "", page: s.page, thread: s.thread }
+    match op {
+        "skill" | "plugin" | "inventory" => {
+            task.name = "extensions"
+            let call = ExtensionCall { op: if op == "inventory" { "list" } else { op.clone() } }
+            if op != "inventory" { call.name = s.aux.selection.clone() }
+            if op == "plugin" { call.input = s.aux.input.clone(); call.confirmed = true }
+            task.input = std.json.encode(call)
+        },
+        "configure" | "rules" | "remove" | "run" => {
+            task.name = "autopilot"
+            let call = BotCall { op: if op == "rules" { "list" } else { op.clone() } }
+            if op == "configure" || op == "remove" { call.thread = s.thread }
+            if op == "configure" {
+                call.enabled = true
+                call.events = s.aux.events.clone()
+                if s.aux.bots && s.aux.events.contains("head") { call.agents = ["review", "navigator"] }
+            }
+            task.input = std.json.encode(call)
+        },
+        "accounts" | "attach" | "unlink" => {
+            task.name = "profiles"
+            let call = AccountCall { op: "list" }
+            if op != "accounts" {
+                call.op = if op == "attach" { "add" } else { "remove" }
+                call.provider = provider(s)
+                call.name = s.account.trim()
+                if op == "attach" { call.path = s.path.trim() }
+                call.confirmed = true
+            }
+            task.input = std.json.encode(call)
+        },
+        "devices" | "capture" | "say" | "type" | "dictate" | "folder" => {
+            task.name = "accessory"
+            let call = DeviceCall { op: if op == "devices" { "list" } else { op.clone() }, confirmed: op != "devices" }
+            if op == "type" || op == "say" { call.text = s.aux.input.clone() }
+            task.input = std.json.encode(call)
+            task.budget = 130
+        },
+        "agent" | "open" => {
+            task.name = "browser"
+            task.args = if op == "agent" { ["--agent", "--stdin"] } else { ["--stdin"] }
+            task.input = s.url.trim()
+            task.budget = 3600
+        },
+        "peer" => {
+            if alias_ok(s.aux.peer) && s.trusted.contains(s.aux.peer) {
+                task.name = "peer"
+                task.budget = 45
+                task.args = ssh_args(s.aux.peer, false)
+                task.input = std.json.encode(wire.Request { op: "fleet" })
+            }
+        },
+        _ => {},
+    }
+    task
+}
+
+priv fn consume(mut s: State, task: Task, raw: str) needs { std.sys.Process, std.sys.Clock } {
+    if task.page != s.page || task.thread != s.thread || guest(s) { return }
+    if task.op == "peer" {
+        let .Ok(fleet) = try std.json.decode<wire.Response>(raw) else {
+            s.notice = "Peer unavailable. Check the trusted SSH connection."
+            return
+        }
+        if !fleet.ok { s.notice = "Cannot read the peer’s fleet."; return }
+        s.fleet = move fleet
+        s.next_poll = std.sys.Clock.now() + 5_000_000_000
+        return
+    }
+    if task.op == "agent" && raw.trim().is_empty() { s.notice = "Browser request cancelled."; return }
+    let .Ok(reply) = try std.json.decode<ToolReply>(raw) else {
+        s.notice = "The tool did not return a valid result."
+        return
+    }
+    if task.op == "agent" {
+        if reply.url.is_empty() { s.notice = "No browser context received."; return }
+        s.aux.preview = "Browser reference\n${reply.title}\n${reply.url}"
+        if !reply.selection.is_empty() { s.aux.preview = "${s.aux.preview}\n${reply.selection}" }
+        append_context(mut s)
+        s.notice = "Browser context added to your draft. Review before sending."
+        return
+    }
+    if !reply.ok { s.notice = reply.error.clone(); return }
+    s.notice = ""
+    match task.op {
+        "folder" => s.path = move reply.path,
+        "devices" => s.aux.devices = move reply.available,
+        "capture" => {
+            s.aux.capture = move reply.path
+            s.notice = "Selection saved locally. No image was sent."
+        },
+        "type" => s.notice = "Text inserted.",
+        "say" => s.notice = "Finished speaking.",
+        "dictate" => {
+            s.aux.input = reply.text.clone()
+            s.aux.preview = move reply.text
+            s.notice = "Review the transcript before using it."
+        },
+        "inventory" => {
+            s.aux.skills = move reply.skills
+            s.aux.plugins = move reply.plugins
+            s.aux.plugin = false
+        },
+        "skill" | "plugin" => s.aux.preview = move reply.text,
+        "rules" | "configure" | "remove" | "run" => {
+            s.aux.events = []
+            s.aux.bots = false
+            s.aux.configured = false
+            for rule in reply.rules {
+                if rule.thread == s.thread && rule.enabled {
+                    s.aux.configured = true
+                    s.aux.events = rule.events.clone()
+                    s.aux.bots = !rule.agents.is_empty()
+                }
+            }
+            if task.op == "configure" {
+                let ok = start(std.path.join(s.bin, "build-point-autopilot"), ["--watch"])
+                s.notice = if ok { "Bot saved. Watching for events." } else { "Saved. Could not start the watcher." }
+            }
+            if task.op == "remove" { s.notice = "Stopped watching this thread." }
+            if task.op == "run" { s.notice = "Checked events. Posted ${reply.posted} notes." }
+        },
+        "accounts" | "attach" | "unlink" => {
+            s.accounts = move reply.accounts
+            if task.op == "attach" { s.path = ""; s.notice = "Account reference saved." }
+            if task.op == "unlink" {
+                // Retain the alias in saved drafts so a removed account cannot
+                // silently fall back to another login.
+                s.account = ""
+                s.notice = "Alias retired. Choose a new login for any thread using it."
+            }
+        },
+        _ => {},
+    }
+}

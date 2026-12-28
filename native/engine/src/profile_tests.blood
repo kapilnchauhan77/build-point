@@ -1,0 +1,109 @@
+namespace point
+
+test "Point owner-only profile and token digest" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-profile")?
+        defer tmp.close_quiet()
+        let home = tmp.join("one")?
+        assert (try profile(home, true)).is_err()
+        let path = profile(home, false)?
+        assert profile(home, true)? == path
+        assert project_path(home)? == std.sys.Fs.resolve(home)?
+        assert (try project_path(path)).is_err()
+        let token = secret()?
+        assert token.len() == 64 && token != secret()?
+        assert digest("abc")? == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert now_ms() > 0
+        let db = connect(path)?
+        defer disconnect(db)
+        apply(db, "CREATE TABLE box (id INTEGER PRIMARY KEY)", [])?
+        assert profile(home, true)? == path
+    }
+}
+
+test "Point schema survives a new connection" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-schema")?
+        defer tmp.close_quiet()
+        let path = profile(tmp.join("home")?, false)?
+        let db = connect(path)?
+        migrate(db, false)?
+        let id = inserted(db, "INSERT INTO projects(title,path,device,inode,writable) VALUES(?,?,?,?,?)", ["One", "/tmp/a", "1", "2", "0"])?
+        disconnect(db)
+        let later = connect(path)?
+        defer disconnect(later)
+        migrate(later, true)?
+        assert scalar(later, "SELECT title FROM projects WHERE id=?", ["$id"])? == "One"
+    }
+}
+
+test "Point rejects linked profiles, linked database files and profile overlap" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-private")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let file = profile(home, false)?
+        let alias = tmp.join("alias")?
+        std.sys.Fs.symlink(home, alias)?
+        assert (try profile(alias, false)).is_err()
+        assert (try profile("$alias/", false)).is_err()
+        let second = tmp.join("second")?
+        std.sys.Fs.create_dir_mode(second, 0o700)?
+        std.sys.Fs.symlink(file, "$second/point.sqlite3")?
+        assert (try profile(second, false)).is_err()
+        assert (try profile(second, true)).is_err()
+        let third = tmp.join("third")?
+        std.sys.Fs.create_dir_mode(third, 0o700)?
+        let path = std.path.OsPath.from_str("$third/point.sqlite3")
+        let fd = std.sys.Fs.open_mode_os(path, .ReadWriteCreateNew, 0o400)?
+        std.sys.Fs.close(move fd)?
+        assert (try profile(third, false)).is_err()
+        std.sys.Fs.create_dir("$home/nested")?
+        for candidate in [tmp.path(), home.clone(), alias.clone(), "$home/nested"] {
+            let q = wire.Request { op: "project", path: candidate.clone(), write: true }
+            assert !request(q, home, false).ok
+        }
+        let catalog = request(wire.Request { op: "list" }, home, false)
+        assert catalog.ok && catalog.projects.is_empty()
+    }
+}
+
+test "Point writable project roots cannot nest or overlap another project" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-overlap")?
+        defer tmp.close_quiet()
+        let top = tmp.join("root%_")?
+        let sub = "$top/child"
+        let similar = tmp.join("root%_sibling")?
+        std.sys.Fs.make_dir_all(sub)?
+        std.sys.Fs.create_dir(similar)?
+        let outer = wire.Request { op: "project", path: top.clone(), write: true }
+        let inner = wire.Request { op: "project", path: sub.clone() }
+        let first = tmp.join("one")?
+        assert request(outer, first, false).ok
+        assert !request(inner, first, false).ok
+        let neighbor = wire.Request { op: "project", path: similar, write: true }
+        assert request(neighbor, first, false).ok
+        let second = tmp.join("two")?
+        assert request(inner, second, false).ok
+        assert !request(outer, second, false).ok
+        outer.write = false
+        assert request(outer, second, false).ok
+    }
+}
+
+test "Point fleet index upgrades once and a guest cannot migrate the database" {
+    provide { Native } {
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        install(db)?
+        apply(db, "PRAGMA user_version=1", [])?
+        migrate(db, true)?
+        assert scalar(db, "PRAGMA user_version", [])? == "1"
+        migrate(db, false)?
+        migrate(db, false)?
+        assert scalar(db, "PRAGMA user_version", [])? == "3"
+        let check = "SELECT count(*) FROM sqlite_master WHERE type='index' AND name='by_job_activity'"
+        assert scalar(db, check, [])? == "1"
+    }
+}

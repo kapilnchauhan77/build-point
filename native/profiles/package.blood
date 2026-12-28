@@ -1,0 +1,5 @@
+Package {
+    name: "profiles"
+    entry: "profiles.main"
+    ffi: Ffi { symbols: ["lstat"] }
+}

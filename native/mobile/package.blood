@@ -1,0 +1,8 @@
+Package {
+    name: "mobile"
+    entry: "mobile.main"
+    deps: [
+        Dep { name: "wire", source: .Path { path: "../wire" } }
+        Dep { name: "point", source: .Path { path: "../engine" }, allow_ffi: true }
+    ]
+}

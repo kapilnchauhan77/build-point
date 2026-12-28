@@ -1,0 +1,194 @@
+namespace worker
+
+priv bundle WorkerAccess = { ProcessAccess, std.sys.Fs, std.sys.Env }
+
+priv fn core_command() -> std.sys.Command needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+    let running = std.sys.Process.self_path() catch { _ => fail .Core }
+    let real = std.sys.Fs.resolve(running) catch { _ => fail .Core }
+    let bin = std.path.parent(real) catch { _ => fail .Core }
+    let exe = std.path.join(bin, "build-point-core")
+    let info = std.sys.Fs.lstat(exe) catch { _ => fail .Core }
+    if !absolute(exe) || info.kind != .File || (info.mode & 0o111) == 0 { fail .Core }
+    let cmd = std.sys.command(exe)
+    cmd.stderr = .Null
+    cmd.timeout_ns = 10_000_000_000
+    cmd
+}
+
+priv fn request(core: std.sys.Command, query: wire.Request) -> wire.Response
+    needs { ProcessAccess } fails { Problem } {
+    let input = std.json.encode(query)
+    input.push("\n")
+    let output = exchange(core, input, 1_048_576, HEARTBEAT) { true } catch { _ => fail .Core }
+    let response = std.json.decode<wire.Response>(output) catch { _ => fail .Core }
+    if !response.ok { fail .Core }
+    response
+}
+
+priv fn ticket(job: wire.Job, op: str) -> wire.Request {
+    wire.Request { op: op.clone(), job: job.id, lease: job.lease.clone() }
+}
+
+priv fn alive(core: std.sys.Command, job: wire.Job) -> bool needs { ProcessAccess } {
+    let response = request(core, ticket(job, "heartbeat")) ?? wire.Response {}
+    response.ok && response.thread == job.thread
+}
+
+priv fn valid_job(job: wire.Job) -> bool {
+    if job.id == 0 || job.thread == 0 || job.project == 0 || job.state != "running" ||
+        job.lease.len() != 64 || job.body.len() > 16_384 || job.body.contains("\0") ||
+        job.body.trim().is_empty() || !valid_account(job.account) { return false }
+    if job.write && job.agent != "codex" { return false }
+    if job.agent == "review" || job.agent == "navigator" {
+        return job.session.is_empty() && job.account.is_empty()
+    }
+    (job.agent == "codex" || job.agent == "claude") && (job.session.is_empty() || valid_id(job.session))
+}
+
+priv fn external(core: std.sys.Command, home: str, job: wire.Job) -> Answer
+    needs { WorkerAccess } fails { Problem } {
+    let cmd = provider_command(home, job)?
+    checked_project(job.path, home)?
+    let raw = exchange(cmd, job.body, 8_388_608, HEARTBEAT) { alive(core, job) }?
+    let result = if job.agent == "codex" {
+        codex_reply(raw, job.session) catch { _ => fail .Malformed }
+    } else {
+        claude_reply(raw, job.session) catch { _ => fail .Malformed }
+    }
+    if result.body.len() > 65_536 { fail .Limit }
+    if result.body.contains("\0") { fail .Malformed }
+    result
+}
+
+// Prevent a retry from overlapping a still-running worker after lease expiry.
+priv fn project_lock(home: str, job: wire.Job) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { Problem } {
+    let id = job.project
+    let path = std.path.join(home, "project-$id")
+    let mode: std.sys.Fs.Lock.Kind = if job.write { .Exclusive } else { .Shared }
+    let lock = std.sys.Fs.try_lock_path(path, mode) catch { _ => fail .Profile }
+    let .Some(held) = move lock else { fail .Conflict }
+    move held
+}
+
+priv fn thread_lock(home: str, job: wire.Job) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { Problem } {
+    let id = job.thread
+    let agent = job.agent
+    let account = job.account
+    let path = std.path.join(home, "worker-$id-$agent-$account")
+    let lock = std.sys.Fs.try_lock_path(path) catch { _ => fail .Profile }
+    let .Some(held) = move lock else { fail .Conflict }
+    move held
+}
+
+priv fn locked_turn(core: std.sys.Command, home: str, job: wire.Job) -> Answer
+    needs { WorkerAccess } fails { Problem } {
+    if !valid_job(job) { fail .InvalidJob }
+    let project = project_lock(home, job)?
+    defer project.release()
+    let thread = thread_lock(home, job)?
+    defer thread.release()
+    checked_project(job.path, home)?
+    if !alive(core, job) { fail .LostLease }
+    if job.agent == "review" || job.agent == "navigator" { return local_agent(job) { alive(core, job) }? }
+    external(core, home, job)?
+}
+
+// Cancellation releases the database lease immediately. The old process may
+// hold its OS lock until its next heartbeat. Retry only a pre-launch conflict.
+priv fn perform(core: std.sys.Command, home: str, job: wire.Job) -> Answer
+    needs { WorkerAccess } fails { Problem } {
+    let start = std.sys.Clock.now()
+    let renewed = start
+    loop {
+        let result = locked_turn(core, home, job) catch {
+            Problem.Conflict => {
+                let now = std.sys.Clock.now()
+                if now - start > 25_000_000_000 { fail .Conflict }
+                if now - renewed >= HEARTBEAT {
+                    if !alive(core, job) { fail .LostLease }
+                    renewed = now
+                }
+                std.sys.Clock.sleep(std.time.Duration { ns: 150_000_000 })
+                continue
+            },
+            problem => fail problem,
+        }
+        return result
+    }
+}
+
+priv fn description(problem: Problem) -> str {
+    match problem {
+        .Unavailable => "The local agent executable is missing or cannot be started. Check PATH.",
+        .Failed => "The agent stopped without a reply. Check the selected account's sign-in and CLI version.",
+        .TimedOut => "The agent reached its time limit. Review any changes before retrying.",
+        .Limit => "The agent exceeded the output limit. Ask for a shorter response.",
+        .Malformed => "The agent did not confirm a completed response for this session.",
+        .Profile => "The selected account profile is unavailable. Check the local directory and its permissions.",
+        .Project => "The project directory is unavailable or has changed.",
+        .Conflict => "Another worker is using this project or session. Check its status before retrying.",
+        .InvalidJob => "The job contains an invalid agent, session, or permission.",
+        .LostLease => "The job lease expired.",
+        .Core => "The local Build Point service is unavailable.",
+    }
+}
+
+priv fn completion(job: wire.Job, result: Result<Answer, Problem>) -> wire.Request fails { Problem } {
+    match result {
+        .Ok(reply) => {
+            let action = ticket(job, "complete")
+            action.body = reply.body.clone()
+            action.session = reply.session.clone()
+            // A highly escaped reply can exceed the line reader's byte limit.
+            if std.json.encode(action).len() >= 262_144 {
+                action = ticket(job, "fail")
+                action.error = description(.Limit)
+            }
+            action
+        },
+        .Err(.LostLease) => fail .LostLease,
+        .Err(problem) => {
+            let action = ticket(job, "fail")
+            action.error = description(problem)
+            action
+        },
+    }
+}
+
+priv fn drain() needs { WorkerAccess } fails { Problem } {
+    let core = core_command()?
+    let profile = data_home()?
+    loop {
+        let job = request(core, wire.Request { op: "claim" })?.job
+        if job.id == 0 { return }
+        let home = private_dir(profile)?
+        let result = try perform(core, home, job)
+        let action = completion(job, result) catch {
+            Problem.LostLease => continue,
+            other => fail other,
+        }
+        // Cancellation may race a final event. The core still fences every
+        // completion. Never repeat a command or publish a stale reply.
+        let _ = request(core, action) catch {
+            Problem.Core => {
+                if !alive(core, job) { continue }
+                fail .Core
+            },
+            other => fail other,
+        }
+    }
+}
+
+// A failed provider turn does not strand unrelated queued work.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        if std.sys.Env.arg(0).is_some() { return 2 }
+        drain() catch {
+            _ => {
+                std.sys.Stdio.eprintln("Worker stopped. Check the local queue and job lease before retrying.")
+                return 1
+            },
+        }
+        0
+    }
+}

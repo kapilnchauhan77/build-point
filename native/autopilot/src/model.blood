@@ -1,0 +1,118 @@
+namespace autopilot
+
+const MAX_RULES: u64 = 16
+const BATCH: u64 = 4
+const QUIET_MS: u64 = 30_000
+
+@derive(Copy)
+priv enum Issue { Invalid, Missing, Profile, Storage, Project, Core, Busy, Watch, Limit }
+
+@derive(std.Json)
+priv struct Request {
+    op: str = ""
+    thread: u64 = 0
+    enabled: bool = false
+    events: Vec<str> = Vec.new<str>()
+    agents: Vec<str> = Vec.new<str>()
+    client: str = ""
+    body: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct Rule {
+    thread: u64 = 0
+    enabled: bool = false
+    events: Vec<str> = Vec.new<str>()
+    agents: Vec<str> = Vec.new<str>()
+}
+
+@derive(std.Json)
+priv struct Response {
+    ok: bool = false
+    error: str = ""
+    rules: Vec<Rule> = Vec.new<Rule>()
+    posted: u64 = 0
+    revision: u64 = 0
+    skipped: u64 = 0
+}
+
+// Store only task identity and state. The source thread's title, body,
+// account name, credentials and free-form failure details never enter state.
+@derive(std.Json, Eq)
+priv struct Mark {
+    id: u64
+    started: u64
+    phase: str
+}
+
+@derive(std.Json, Eq)
+priv struct Note {
+    serial: u64 = 0
+    head: str = ""
+    completed: u64 = 0
+    failed: u64 = 0
+}
+
+@derive(std.Json)
+priv struct Plan {
+    rule: Rule
+    project: u64 = 0
+    device: u64 = 0
+    inode: u64 = 0
+    head: str = ""
+    tasks: Vec<Mark> = Vec.new<Mark>()
+    highest: u64 = 0
+    through: u64 = 0
+    posted: u64 = 0
+    pending: Note = Note {}
+}
+
+@derive(std.Json)
+priv struct State {
+    format: u64 = 1
+    epoch: str = ""
+    serial: u64 = 0
+    plans: Vec<Plan> = Vec.new<Plan>()
+    own: Vec<u64> = Vec.new<u64>()
+}
+
+priv fn known(values: Vec<str>, choices: Vec<str>) -> bool {
+    let used: Vec<str> = []
+    for value in values {
+        if !choices.contains(value) || used.contains(value) { return false }
+        used.push(value.clone())
+    }
+    true
+}
+
+priv fn valid(rule: Rule) -> bool {
+    rule.thread != 0 && known(rule.events, ["head", "failed", "completed"]) &&
+        known(rule.agents, ["review", "navigator"]) &&
+        (rule.agents.is_empty() || rule.events.contains("head"))
+}
+
+priv fn active(state: State) -> bool {
+    for plan in state.plans {
+        if plan.rule.enabled { return true }
+    }
+    false
+}
+
+priv fn summary(state: State) -> Response {
+    let result = Response { ok: true }
+    for plan in state.plans { result.rules.push(plan.rule.clone()) }
+    result
+}
+
+priv fn owner_note(q: Request) -> wire.Request fails { Issue } {
+    if q.thread == 0 || q.body.len() > 2048 || q.body.trim().is_empty() ||
+       q.body.contains("\0") || q.client.is_empty() || q.client.len() > 80 ||
+       !q.agents.is_empty() || !q.events.is_empty() { fail .Invalid }
+    for i in 0..q.client.len() {
+        let b = q.client.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' { fail .Invalid }
+    }
+    let text = q.body.trim()
+    let id = q.client
+    wire.Request { op: "post", thread: q.thread, body: "Owner context · $text", client: "bp-context-$id" }
+}

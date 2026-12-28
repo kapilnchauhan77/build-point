@@ -1,0 +1,35 @@
+namespace autopilot
+
+priv fn object_id(id: str) -> bool {
+    if id.len() != 40 && id.len() != 64 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+// Git resolves detached, packed or linked-worktree HEADs. No branch names,
+// subjects, diffs or arbitrary commands are consumed. A missing HEAD leaves
+// the previous checkpoint intact.
+priv fn head_command(path: str) -> std.sys.Command {
+    let cmd = std.sys.command("/usr/bin/git")
+    cmd.cwd = path.clone()
+    cmd.timeout_ns = 2_000_000_000
+    cmd.args = ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false",
+                "-c", "core.hooksPath=/dev/null", "rev-parse", "--quiet", "--verify", "HEAD"]
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_ALLOW_PROTOCOL=", "GIT_NO_LAZY_FETCH=1",
+                     "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"])
+    cmd.stderr = .Null
+    cmd
+}
+
+priv fn git_head(path: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let meta = std.path.join(path, ".git")
+    let .Ok(info) = try std.sys.Fs.lstat(meta) else { return "" }
+    if info.kind != .Dir && info.kind != .File { return "" }
+    let .Ok(out) = try std.sys.run_bytes(head_command(path), 256) else { return "" }
+    if out.truncated || out.timed_out || out.status != .Code(0) { return "" }
+    let id = (std.text.from_utf8(out.stdout) ?? "").trim()
+    if object_id(id) { id } else { "" }
+}

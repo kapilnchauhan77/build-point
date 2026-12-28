@@ -1,0 +1,105 @@
+namespace profiles
+
+// Publish a complete mode-0600 file by linking it to an unused name. link
+// refuses existing files and dangling symlinks, even after a racing lookup.
+priv fn publish(path: str, value: str) needs { std.sys.Fs } fails { Issue, std.sys.IoError } {
+    let stage = std.sys.AtomicFile.create(path, 0o600)?
+    let (temporary, fd) = std.sys.AtomicFile.into_parts(move stage)
+    errdefer { std.sys.Fs.remove_os(temporary) ?? () }
+    defer std.sys.Fs.close_quiet(move fd)
+    if (std.sys.Fs.stat_fd(fd)?.mode & 0o777) != 0o600 { fail .Storage }
+    std.sys.Fs.write_all(fd, value)?
+    std.sys.Fs.sync(fd, .Stable)?
+    std.sys.Fs.link_os(temporary, std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind: .Exists, .. } => fail .Used,
+        e => fail e,
+    }
+    std.sys.Fs.remove_os(temporary)?
+}
+
+priv fn change(q: Request, dir: str, target: str) needs { Access } fails { Issue, std.sys.IoError } {
+    let base = std.path.join(dir, q.name)
+    let path = "$base.path"
+    let retired = "$base.retired"
+    if present(base)? { fail .Physical }
+    let directory = std.path.OsPath.from_str(dir)
+    if q.op == "add" {
+        if present(retired)? { fail .Retired }
+        if present(path)? { fail .Used }
+        publish(path, "$target\n")?
+    } else {
+        if !present(path)? { fail .Missing }
+        let original = reference(path)?
+        if !q.path.is_empty() && q.path != original { fail .Missing }
+        // Write the empty tombstone first. A crash at any point leaves either
+        // the original reference in effect or an alias that cannot be rebound.
+        if !present(retired)? { publish(retired, "")? }
+        let marker = std.sys.Fs.lstat(retired)?
+        if marker.kind != .File || marker.nlink != 1 || (marker.mode & 0o777) != 0o600 ||
+            marker.len != 0 || !owned(retired) { fail .Storage }
+        std.sys.Fs.sync_dir_os(directory)?
+        std.sys.Fs.remove(path)?
+    }
+    std.sys.Fs.sync_dir_os(directory)?
+}
+
+priv fn inventory(root: str, filter: str) -> Reply needs { Access } fails { Issue, std.sys.IoError } {
+    let result = Reply { ok: true }
+    for provider in ["claude", "codex"] {
+        if !filter.is_empty() && provider != filter { continue }
+        let dir = std.path.join(root, provider)
+        if !private_folder(dir, false)? { continue }
+        for entry in std.sys.Fs.list(dir)? {
+            if entry.kind == .Dir && alias_ok(entry.name) {
+                let base = std.path.join(dir, entry.name)
+                if present("$base.path")? || present("$base.retired")? { continue }
+                if (private_folder(base, false) ?? false) {
+                    result.accounts.push("$provider/${entry.name}")
+                }
+            } else if entry.kind == .File {
+                let .Ok(name) = try std.text.strip_suffix(entry.name, ".path") else { continue }
+                if !alias_ok(name) { continue }
+                let base = std.path.join(dir, name)
+                if present(base)? || present("$base.retired")? { continue }
+                if !(reference("$base.path") ?? "").is_empty() { result.accounts.push("$provider/$name") }
+            }
+        }
+    }
+    result.accounts.sort_by { a, b => std.text.cmp(a, b) }
+    result
+}
+
+priv fn run(q: Request, home: str) -> Reply needs { Access } fails { Issue, std.sys.IoError } {
+    let listing = q.op == "list"
+    let adding = q.op == "add"
+    if !listing && !adding && q.op != "remove" { fail .Request }
+    if (!listing || !q.provider.is_empty()) && q.provider != "codex" && q.provider != "claude" { fail .Request }
+    if !listing && !q.confirmed { fail .Confirm }
+    if !listing && !alias_ok(q.name) { fail .Alias }
+    if !absolute(home) || home.ends_with("/") || home.ends_with("/.") || home.ends_with("/..") { fail .Storage }
+    let target = if adding { selected(q.path)? } else { "" }
+    if adding && !present(home)? {
+        let parent = std.path.parent(home) catch { _ => fail .Storage }
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    let accounts = std.path.join(home, "accounts")
+    if !private_folder(home, adding)? || !private_folder(accounts, adding)? {
+        if !listing { fail .Missing }
+        return Reply { ok: true }
+    }
+    let root = std.sys.Fs.resolve(accounts)?
+    let lock = std.sys.Fs.open(root, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let mode: std.os.FlockMode = if listing { .SharedNonBlocking } else { .ExclusiveNonBlocking }
+    std.sys.Fs.lock(lock, mode) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => fail .Busy,
+        e => fail e,
+    }
+    if listing { return inventory(root, q.provider)? }
+    // Refuse an unreadable catalog before changing any mapping.
+    let _ = inventory(root, "")?
+    let dir = std.path.join(root, q.provider)
+    if !private_folder(dir, adding)? { fail .Missing }
+    change(q, dir, target)?
+    inventory(root, "")?
+}
