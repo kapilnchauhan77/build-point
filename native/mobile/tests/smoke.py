@@ -71,13 +71,26 @@ class Browser:
             conn.close()
 
     def join(self, token):
-        fields = Forms(self.send()).forms[ROOT + "join"]
+        login = self.send()
+        check("Share → Copy link" in login and "SSH tunnel" in login and 'maxlength="256"' in login,
+              "desktop invitation support is missing")
+        fields = Forms(login).forms[ROOT + "join"]
         before = self.cookie
-        self.send(ROOT + "join", dict(fields, token=token), 303)
+        redirect = self.send(ROOT + "join", dict(fields, token=token), 303)
         check(self.cookie and self.cookie != before, "login did not rotate the session")
         feed = self.send()
-        check(token not in feed, "the invitation was returned to the browser")
+        credential = token.strip().rsplit("/", 1)[-1]
+        check(all(credential not in part for part in (redirect, feed, self.cookie)),
+              "the invitation was returned to the browser")
         return feed
+
+    def reject_invitation(self, value):
+        fields = Forms(self.send()).forms[ROOT + "join"]
+        before = self.cookie
+        denied = self.send(ROOT + "join", dict(fields, token=value), 403)
+        check(self.cookie == before and ROOT + "join" in Forms(denied).forms, "invalid invitation opened a session")
+        credential = value.strip().rsplit("/", 1)[-1].split("?", 1)[0]
+        check(credential[-64:] not in denied, "rejected invitation echoed to browser")
 
     def draft(self, text, **agents):
         fields = Forms(self.send(ROOT + "compose")).forms[ROOT + "post"]
@@ -117,14 +130,20 @@ def run(binaries, temp):
         check(ready.startswith(b"Build Point mobile at "), "start failed, check that port 6779 is free")
         read, write = Browser(server), Browser(server)
         check(read.send("/health") == "ok\n", "health endpoint")
-        first = read.join(viewer["token"])
+        token = viewer["token"]
+        for wrong in (f"buildpoint://bad@host/{token}", f"buildpoint://desk/{token}?x=1",
+                      f"https://desk/{token}", f"buildpoint://-option/{token}"):
+            read.reject_invitation(wrong)
+        alias = "Test_Mac-1." + "x" * 52
+        first = read.join(f"\t buildpoint://{alias}/{token}\r\n")
+        check(alias not in first and "active task" not in first, "unexpected guest activity or alias")
         check("View only" in first and "Host &lt;message&gt; &amp; reply" in first, "viewer feed")
         check(str(repo) not in first and "Private project" not in first and "Private title" not in first, "project metadata in guest feed")
         read.send(ROOT + "compose", status=403)
         csrf = Forms(first).forms[ROOT + "leave"]["csrf"]
         read.send(ROOT + "post", dict(csrf=csrf, client=secrets.token_hex(32), body="denied"), 403)
 
-        check("Write a message" in write.join(writer["token"]), "composer link")
+        check("Write a message" in write.join("  " + writer["token"] + "\n"), "composer link")
         draft = write.draft("From the phone ★")
         write.send(ROOT + "post", draft, 403, "http://127.0.0.1:6780")
         write.send(ROOT + "post", draft, 303)
@@ -152,12 +171,12 @@ def run(binaries, temp):
         stale = write.draft("after revocation")
         owner("revoke", grant=writer["grants"][0]["id"])
         denied = write.send(ROOT + "post", stale)
-        check("Invitation token" in denied and "From the phone" not in denied, "revocation did not end access")
+        check("Invitation link" in denied and "From the phone" not in denied, "revocation did not end access")
         write.send(ROOT + "post", stale, 403)
         check(len(owner("read", thread=thread)["lines"]) == len(lines), "post landed after revocation")
         logout = Forms(read.send()).forms[ROOT + "leave"]
         read.send(ROOT + "leave", logout, 303)
-        check(not read.cookie and "Invitation token" in read.send(), "sign out did not clear the session")
+        check(not read.cookie and "Invitation link" in read.send(), "sign out did not clear the session")
     finally:
         server.terminate()
         try:
@@ -217,7 +236,8 @@ def paired(binaries, temp):
         check(server.stderr.readline().startswith(b"Build Point mobile at "), "owner service unavailable")
         check((profile / "phone.sock").stat().st_mode & 0o777 == 0o600, "control socket permissions")
         visitor, owner, another = Browser(server), Browser(server), Browser(server)
-        visitor.join(guest["token"])
+        initial = visitor.join("buildpoint://other.invalid/" + guest["token"])
+        check("active task" not in initial and "other.invalid" not in initial, "guest saw a sibling task or alias")
         message = "Check <first> & keep this\nline exactly ★  "
         visitor.send(ROOT + "post", visitor.draft(message), 303)
         line = core("read", thread=thread)["lines"][0]["id"]
@@ -246,7 +266,8 @@ def paired(binaries, temp):
             visitor.send(ROOT + route, dict(hidden, **changes), 403)
         invalid = Forms(another.send()).forms[ROOT + "join"]
         another.send(ROOT + "join", dict(invalid, token=old), 403)
-        view = owner.join(token)
+        another.reject_invitation("buildpoint://desk/" + token)
+        view = owner.join(" \t" + token + "\n")
         check("Paired owner" in view and "Only &lt;this&gt;" in view and "Outside the pairing" not in view,
               "pairing escaped the selected thread")
         invalid = Forms(another.send()).forms[ROOT + "join"]
@@ -279,6 +300,10 @@ def paired(binaries, temp):
         jobs = core("read", thread=thread)
         check(len(jobs["lines"]) == 1 and len(jobs["jobs"]) == 2, "guest approval duplicated work")
         check(all(j["line"] == line for j in jobs["jobs"]), "jobs refer to the wrong message")
+        activity = visitor.send()
+        check("2 active tasks" in activity and "http-equiv" in activity, "guest activity excluded queued work")
+        for value in ("Claude", "Codex", "blue", "queued", "/mobile/tasks", "/mobile/cancel", "Sibling private"):
+            check(value not in activity, "guest activity leaked job details")
         tasks = owner.send(ROOT + "tasks")
         check("queued" in tasks and "blue" in tasks and "red" in tasks and "http-equiv" in tasks,
               "task monitoring")
@@ -296,14 +321,17 @@ def paired(binaries, temp):
               and active["write"], "Codex write confirmation or bound login was lost")
         tasks = owner.send(ROOT + "tasks")
         check("running" in tasks and "complete" in tasks, "active jobs are missing")
+        activity = visitor.send(ROOT + "paused")
+        check("1 active task<" in activity and "http-equiv" not in activity, "paused guest activity count")
         for value in (session, active["lease"], token, str(project), "Sibling private"):
-            check(value not in tasks, "task metadata leaked")
+            check(value not in tasks and value not in activity, "task metadata leaked")
         cancel = Forms(tasks).forms[ROOT + "cancel"]
         confirm = Forms(owner.send(ROOT + "cancel", cancel)).forms[ROOT + "confirm"]
         check(core("read", thread=thread)["jobs"][0]["state"] == "running", "cancelled before confirmation")
         owner.send(ROOT + "confirm", dict(confirm, confirm=1), 303)
         core("heartbeat", ok=False, job=active["id"], lease=active["lease"])
         check("cancelled" in owner.send(ROOT + "tasks"), "cancellation was not recorded")
+        check("active task" not in visitor.send(), "guest activity persisted after cancellation")
         posted = Forms(owner.send(ROOT + "compose")).forms[ROOT + "send"]
         outgoing = owner.send(ROOT + "send", dict(posted, body="Owner task", claude=1))
         consent = Forms(outgoing).forms[ROOT + "confirm"]
@@ -322,7 +350,7 @@ def paired(binaries, temp):
         pending = dict(plan(), confirm=1, write=1)
         control("--unpair")
         owner.send(ROOT + "confirm", pending, 403)
-        check("Invitation token" in owner.send() and "Synthetic read" in visitor.send(), "selective unpair")
+        check("Invitation link" in owner.send() and "Synthetic read" in visitor.send(), "selective unpair")
         check(len(core("read", thread=thread)["jobs"]) == 3, "stale action changed a job")
     finally:
         server.terminate()
@@ -340,7 +368,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="bp-mobile-", dir="/tmp") as temporary:
         run(binaries, Path(temporary).resolve())
         paired(binaries, Path(temporary).resolve())
-    print("Mobile smoke passed for guest grants, owner pairing, exact approvals, task controls and revocation.")
+    print("Mobile smoke passed for guest links, activity counts, owner pairing, approvals, task controls and revocation.")
 
 
 if __name__ == "__main__":

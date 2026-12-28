@@ -1,0 +1,30 @@
+namespace studio
+
+test "link review extracts unique literal addresses from plain replies and Markdown" {
+    let body = "Docs [guide](https://example.org/docs_(v2))\n<http://localhost:8080/a?b=c#d>.\nhttps://example.org/docs_(v2)"
+    let urls = links_in(body)
+    assert urls.len() == 2 && urls[0] == "https://example.org/docs_(v2)" && urls[1] == "http://localhost:8080/a?b=c#d"
+    assert links_in("file:///tmp/a http:// https://@example.org https://user:pw@example.org/").is_empty()
+    assert links_in("xhttps://example.org/ https://example.org\\fake https://example.org/ä").is_empty()
+    let long = "https://one.org https://two.org https://three.org https://four.org https://five.org https://six.org"
+    assert links_in(long).len() == 5
+}
+
+test "a message link pre-fills a review screen without opening the browser or posting" {
+    let s = State { page: .Detail, thread: 9, detail: 21, draft: "review later", reload: false }
+    s.snapshot = wire.Response { thread: 9, lines: [
+        wire.Line { id: 21, kind: "assistant", author: "codex", body: "See https://example.org/read" },
+    ] }
+    s.token = "guest"
+    event(mut s, .InspectLink { id: 21, index: 0 })
+    assert s.page == .Detail && s.url == "https://"
+    s.token = ""
+    event(mut s, .InspectLink { id: 21, index: 1 })
+    event(mut s, .InspectLink { id: 20, index: 0 })
+    assert s.page == .Detail
+    event(mut s, .InspectLink { id: 21, index: 0 })
+    assert s.page == .Browser && s.url == "https://example.org/read"
+    assert s.aux.queued.is_empty() && s.pending.op.is_empty() && s.draft == "review later"
+    event(mut s, .Back)
+    assert s.page == .Chat && s.url == "https://"
+}

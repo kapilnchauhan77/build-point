@@ -160,7 +160,7 @@ priv fn staged(path: str) -> str needs { std.sys.Fs, ProcessAccess } {
     let metadata = std.path.join(path, ".git")
     let info = std.sys.Fs.lstat(metadata) catch { std.sys.IoError { .. } => return "No Git metadata at the project root." }
     if info.kind != .File && info.kind != .Dir { return "Git summary unavailable." }
-    let .Ok(raw) = try exchange(diff_command(path), "", 524_288, HEARTBEAT) { true } else {
+    let .Ok(raw) = try exchange(diff_command(path), "", 524_288, HEARTBEAT) { _ => true } else {
         return "Git summary unavailable."
     }
     staged_stats(raw) ?? "Git summary unavailable."

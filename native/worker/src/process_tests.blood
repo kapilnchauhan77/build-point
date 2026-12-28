@@ -6,17 +6,17 @@ test "child receives UTF-8 prompt over stdin and sees EOF" {
         cmd.timeout_ns = 3_000_000_000
         let text = "Hi · example\n"
         for _ in 0..15 { text = "$text$text" }
-        assert exchange(cmd, text, 1_000_000, HEARTBEAT) { true }? == text
-        assert (try exchange(cmd, text, 64, HEARTBEAT) { true }).is_err()
+        assert exchange(cmd, text, 1_000_000, HEARTBEAT) { _ => true }? == text
+        assert (try exchange(cmd, text, 64, HEARTBEAT) { _ => true }).is_err()
     }
 }
 
-test "a rejected heartbeat kills an idle child" {
+test "a rejected read-only check stops an idle child before any heartbeat" {
     provide { std.sys.Host } {
         let cmd = std.sys.command("/bin/sleep")
         cmd.args = ["4"]
         cmd.timeout_ns = 3_000_000_000
-        let attempt = try exchange(cmd, "", 4, 20_000_000) { false }
+        let attempt = try exchange(cmd, "", 4, LEASE_POLL) { heartbeat => heartbeat }
         assert attempt is .Err(.LostLease)
     }
 }
@@ -26,7 +26,7 @@ test "a child deadline terminates an unresponsive process" {
         let cmd = std.sys.command("/bin/sleep")
         cmd.args = ["4"]
         cmd.timeout_ns = 25_000_000
-        let attempt = try exchange(cmd, "", 4, HEARTBEAT) { true }
+        let attempt = try exchange(cmd, "", 4, LEASE_POLL) { _ => true }
         assert attempt is .Err(.TimedOut)
     }
 }

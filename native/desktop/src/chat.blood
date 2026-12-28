@@ -122,9 +122,11 @@ priv fn message(s: State, mut v: ui.View<Msg>, line: wire.Line, cols: u64, limit
             }
             gap(mut v, "gap")
             if can_post(s) { action(mut v, "quote", "Quote", .Fixed(58.0), .Quote(line.id), .Subtle, 24.0) }
-            let read = if lines.len() > limit { "Read full message" } else { "Copy" }
-            let action_kind = if lines.len() > limit { Msg.Detail(line.id) } else { Msg.CopyText(line.id) }
-            action(mut v, "read", read, .Fixed(if lines.len() > limit { 137.0 } else { 57.0 }), move action_kind, .Subtle, 24.0)
+            let links = !guest(s) && (line.body.contains("https://") || line.body.contains("http://"))
+            let read = if lines.len() > limit { "Read full message" } else if links { "View links" } else { "Copy" }
+            let action_kind = if lines.len() > limit || links { Msg.Detail(line.id) } else { Msg.CopyText(line.id) }
+            let width = if lines.len() > limit { 137.0 } else if links { 84.0 } else { 57.0 }
+            action(mut v, "read", read, .Fixed(width), move action_kind, .Subtle, 24.0)
         }
         v.col("body", ui.Box { gap: 4.0 }) { mut v =>
             for i in 0..std.num.min(lines.len(), limit) {
@@ -171,8 +173,11 @@ priv fn transcript(s: State, mut v: ui.View<Msg>) {
 priv fn conversation(s: State, mut v: ui.View<Msg>) {
     transcript(s, mut v)
     if s.thread == 0 { return }
-    let active = active_count(s.snapshot.jobs)
-    if active > 0 {
+    let active = if guest(s) { s.snapshot.active_tasks } else { active_count(s.snapshot.jobs) }
+    if guest(s) && active > 0 {
+        let text = if active == 1 { "1 active task on the host" } else { "$active active tasks on the host" }
+        label(mut v, "shared-activity", text, 12.5, PRIMARY)
+    } else if active > 0 {
         label(mut v, "running", "$active active · Work continues after you close this window.", 12.5, PRIMARY)
     }
     composer(s, mut v)

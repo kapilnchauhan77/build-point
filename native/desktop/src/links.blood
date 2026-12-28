@@ -1,0 +1,75 @@
+namespace studio
+
+// Discover ordinary web addresses in a message, including Markdown links.
+// Nothing here opens a page, resolves a host or communicates with a provider.
+priv fn link_boundary(b: u8) -> bool {
+    b <= 32 || b == 34 || b == 39 || b == 96 || b == '<' || b == '>' || b == '[' || b == ']'
+}
+
+priv fn links_in(body: str) -> Vec<str> {
+    let found: Vec<str> = []
+    if !body.contains("http") { return found }
+    let bytes = std.bytes.of_str(body)
+    let pos = 0u64
+    while pos < body.len() && found.len() < 5 {
+        let .Ok(at) = try std.text.find_from(body, "http", pos) else { break }
+        pos = at + 4
+        if at > 0 && !link_boundary(body.byte(at - 1)) && body.byte(at - 1) != '(' { continue }
+        let depth = 0u64
+        let allowed = true
+        while pos < body.len() {
+            let b = body.byte(pos)
+            if link_boundary(b) { break }
+            if b == ')' {
+                if depth == 0 { break }
+                depth -= 1
+            }
+            if b == '(' { depth += 1 }
+            if b >= 127 || b == 92 { allowed = false }
+            pos += 1
+        }
+        if !allowed || pos - at > 4096 || depth != 0 { continue }
+        let end = pos
+        while end > at {
+            let b = body.byte(end - 1)
+            if b != '.' && b != ',' && b != ';' && b != '!' { break }
+            end -= 1
+        }
+        let .Ok(addr) = try bytes.to_str_range(at, end) else { continue }
+        if !addr.starts_with("https://") && !addr.starts_with("http://") { continue }
+        let .Ok(url) = try std.url.parse_view(addr) else { continue }
+        if url.host.is_empty() || !url.userinfo.is_empty() || url.host.len() > 253 || url.port == .Some(0) { continue }
+        if addr.starts_with("https://@") || addr.starts_with("http://@") || found.contains(addr) { continue }
+        found.push(move addr)
+    }
+    found
+}
+
+priv fn inspect_link(mut s: State, id: u64, index: u64) {
+    if guest(s) || locked(s) || s.page != .Detail || s.detail != id || s.thread == 0 ||
+        s.snapshot.thread != s.thread { return }
+    for line in s.snapshot.lines {
+        if line.id != id { continue }
+        let urls = links_in(line.body)
+        if index >= urls.len() { return }
+        // The same editable address screen and WebKit confirmation as a
+        // manually entered URL. Do not start the browser on selection.
+        show(mut s, .Browser)
+        s.url = urls[index].clone()
+        s.notice = "Check the address before opening. Use with thread lets you bring a passage back."
+        return
+    }
+}
+
+priv fn link_options(line: wire.Line, mut v: ui.View<Msg>) {
+    let links = links_in(line.body)
+    if links.is_empty() { return }
+    rule(mut v, "link-rule")
+    kicker(mut v, "link-label", "REVIEW IN BROWSER")
+    for i in 0..links.len() {
+        v.row("link-$i", row()) { mut v =>
+            action(mut v, "inspect", "Review link", .Fixed(105.0), .InspectLink { id: line.id, index: i }, .Active)
+            label(mut v, "target", short(links[i], 48), 13.0, MUTED)
+        }
+    }
+}

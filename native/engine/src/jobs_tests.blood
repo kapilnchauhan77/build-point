@@ -1,5 +1,80 @@
 namespace point
 
+test "Point read-only worker checks stay bound to the exact live lease without renewing it" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-lease-read")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, true)
+        enqueue(home, id, "codex", "start")
+        let first = get_job(home)
+        assert first.id != 0 && first.write
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        let version = scalar(db, "PRAGMA data_version", [])?
+        let deadline = scalar(db, "SELECT deadline FROM jobs", [])?
+        // An independent writer's reservation allows readers but excludes
+        // any attempt to take another write transaction for a probe.
+        apply(db, "BEGIN IMMEDIATE", [])?
+        let valid = lease_current(home, first)
+        apply(db, "ROLLBACK", [])?
+        assert valid && lease_current(home, first)
+        let wrong = first.clone()
+        wrong.project += 1
+        assert !lease_current(home, wrong)
+        wrong = first.clone()
+        wrong.thread += 1
+        assert !lease_current(home, wrong)
+        wrong = first.clone()
+        wrong.id += 1
+        assert !lease_current(home, wrong)
+        wrong = first.clone()
+        wrong.lease = secret()?
+        assert !lease_current(home, wrong)
+        assert scalar(db, "PRAGMA data_version", [])? == version
+        assert scalar(db, "SELECT deadline FROM jobs", [])? == deadline
+        apply(db, "UPDATE jobs SET deadline=1", [])?
+        assert !lease_current(home, first)
+        assert scalar(db, "SELECT state FROM jobs", [])? == "running"
+        assert request(wire.Request { op: "retry", job: first.id }, home, false).ok
+        let next = get_job(home)
+        assert next.id == first.id && next.lease != first.lease
+        assert !lease_current(home, first) && lease_current(home, next)
+        assert request(wire.Request { op: "cancel", job: next.id }, home, false).ok
+        assert !lease_current(home, next)
+        assert !completed(home, next, "01234567-89ab-4def-8123-456789abcdef")
+    }
+}
+
+test "Point a worker probe cannot initialize, migrate or expose the private lease" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-probe-profile")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        enqueue(home, id, "claude", "go")
+        let job = get_job(home)
+        let missing = tmp.join("absent")?
+        assert !lease_current(missing, job) && !std.sys.Fs.exists(missing)?
+        let link = request(wire.Request { op: "grant", thread: id, role: "viewer", name: "Guest" }, home, false)
+        let guest = wire.Request { op: "lease_current", job: job.id, token: link.token.clone(), lease: job.lease.clone() }
+        assert link.ok && !request(guest, home, true).ok && !request(guest, home, false).ok
+        let path = profile(home, false)?
+        let reader = connect(path, true)?
+        defer disconnect(reader)
+        assert (try apply(reader, "UPDATE jobs SET deadline=1", [])).is_err()
+        let db = connect(path)?
+        defer disconnect(db)
+        apply(db, "PRAGMA user_version=3", [])?
+        assert !lease_current(home, job)
+        assert scalar(db, "PRAGMA user_version", [])? == "3"
+    }
+}
+
 test "Point session leases expire and require explicit retry" {
     provide { std.sys.Host, Native } {
         let tmp = std.r#test.TempDir.with_prefix("bp-lease")?

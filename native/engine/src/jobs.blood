@@ -101,6 +101,38 @@ priv fn save_session(db: u64, job: wire.Job, session: str)
     }
 }
 
+// Use the existing-profile checks and nonmigrating schema path. Reopen on
+// each probe to detect a missing or replaced profile. No write reservation.
+priv fn lease_snapshot(home: str, job: wire.Job) -> bool
+    needs { Native, std.sys.Fs, std.sys.Clock } fails { Issue } {
+    let path = profile(home, true)?
+    let db = connect(path, true)?
+    defer disconnect(db)
+    if !migrate(db, true)? { return false }
+    apply(db, "BEGIN", [])?
+    errdefer rollback(db)
+    let now = now_ms()
+    if now == 0 { fail .Storage }
+    let rows = query(db, """
+        SELECT 1 FROM jobs j WHERE j.id=? AND j.thread=? AND j.project=?
+          AND j.state='running' AND j.lease=? AND j.deadline>?
+          AND NOT EXISTS (SELECT 1 FROM archived_threads WHERE thread=j.thread)
+        """, ["${job.id}", "${job.thread}", "${job.project}", digest(job.lease)?, "$now"])?
+    apply(db, "COMMIT", [])?
+    rows.len() == 1
+}
+
+// Worker-only in-process check. No wire operation, renewal or job mutation.
+pub fn lease_current(home: str, job: wire.Job) -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    if job.id == 0 || job.thread == 0 || job.project == 0 || !token_format(job.lease) { return false }
+    for attempt in 0..2 {
+        if attempt > 0 { std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 }) }
+        // Retry a transient read failure, never a confirmed stale lease.
+        if (try lease_snapshot(home, job)) is .Ok(current) { return current }
+    }
+    false
+}
+
 priv fn finish_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native, std.sys.Fs } fails { Issue } {
     if q.job == 0 || q.lease.len() != 64 { fail .Lease }
     let rows = query(db, """
@@ -158,7 +190,7 @@ priv fn cancel_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { 
     if q.thread != 0 && q.thread != id { fail .Missing }
     require_open(db, id)?
     // Clearing the lease fences completion immediately. A running provider
-    // stops on its next heartbeat while retaining its OS lock until exit.
+    // stops on its next lease check while retaining its OS lock until exit.
     apply(db, """
         UPDATE jobs SET state='cancelled',updated=?1,lease='',deadline=0
         WHERE id=?2 AND (state='queued' OR (state='running' AND deadline>?1))

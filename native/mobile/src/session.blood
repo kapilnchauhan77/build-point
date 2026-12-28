@@ -80,6 +80,29 @@ priv fn read_guest(home: str, token: str, before: u64 = 0) -> wire.Response need
     point.request(wire.Request { op: "read", token: token.clone(), before }, home, true)
 }
 
+// Match the desktop's SSH alias syntax. The alias is never resolved, retained
+// in a session or used to choose a destination. This profile checks the token.
+priv fn invitation_host(name: str) -> bool {
+    if name.is_empty() || name.len() > 63 || !std.text.is_ascii_alnum(name.byte(0)) { return false }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+// The form decoder already removed surrounding whitespace. Parse exactly
+// once so a second scheme, escaped separators or an owner code cannot pass.
+priv fn guest_token(value: str) -> str {
+    if opaque(value) { return value.clone() }
+    // 13-byte prefix, up to 63 bytes of alias, slash, 64-byte token.
+    if value.len() > 141 { return "" }
+    let .Ok(raw) = try std.text.strip_prefix(value, "buildpoint://") else { return "" }
+    let .Ok(fields) = try raw.split_once("/") else { return "" }
+    if !invitation_host(fields.before) || !opaque(fields.after) { return "" }
+    fields.after.clone()
+}
+
 priv fn sign_in(mut state: State, i: u64, form: Form, now: u64) -> Page
     needs { point.Access } fails { Problem } {
     if !state.sessions[i].token.is_empty() || state.sessions[i].owner.thread != 0 { fail .Forbidden }
@@ -93,9 +116,10 @@ priv fn sign_in(mut state: State, i: u64, form: Form, now: u64) -> Page
         state.pairing = Pairing {}
         return Page { status: 303, cookie: state.sessions[i].id.clone() }
     }
+    let token = guest_token(form.token)
     let valid = false
-    if opaque(form.token) {
-        let auth = read_guest(state.home, form.token)
+    if !token.is_empty() {
+        let auth = read_guest(state.home, token)
         if !auth.ok && !auth.denied { fail .Unavailable }
         valid = auth.ok
     }
@@ -106,7 +130,7 @@ priv fn sign_in(mut state: State, i: u64, form: Form, now: u64) -> Page
     }
     // Rotate both secrets across the authentication boundary.
     state.sessions[i] = Session {
-        id: random_id()?, csrf: random_id()?, issued: now, token: form.token.clone(),
+        id: random_id()?, csrf: random_id()?, issued: now, token,
     }
     Page { status: 303, cookie: state.sessions[i].id.clone() }
 }

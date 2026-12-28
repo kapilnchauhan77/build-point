@@ -44,7 +44,9 @@ priv fn external(home: str, job: wire.Job) -> Answer
     needs { QueueAccess } fails { Problem } {
     let cmd = provider_command(home, job)?
     checked_project(job.path, home)?
-    let raw = exchange(cmd, job.body, 8_388_608, HEARTBEAT) { alive(home, job) }?
+    let raw = exchange(cmd, job.body, 8_388_608, LEASE_POLL) { heartbeat =>
+        if heartbeat { alive(home, job) } else { point.lease_current(home, job) }
+    }?
     let result = if job.agent == "codex" {
         codex_reply(raw, job.session) catch { _ => fail .Malformed }
     } else {
@@ -89,11 +91,12 @@ priv fn locked_turn(home: str, job: wire.Job) -> Answer
 }
 
 // Cancellation releases the database lease immediately. The old process may
-// hold its OS lock until its next heartbeat. Retry only a pre-launch conflict.
+// hold its OS lock until its next check. Retry only a pre-launch conflict.
 priv fn perform(home: str, job: wire.Job) -> Answer
     needs { QueueAccess } fails { Problem } {
     let start = std.sys.Clock.now()
     let renewed = start
+    let checked = start
     loop {
         let result = locked_turn(home, job) catch {
             Problem.Conflict => {
@@ -102,6 +105,10 @@ priv fn perform(home: str, job: wire.Job) -> Answer
                 if now - renewed >= HEARTBEAT {
                     if !alive(home, job) { fail .LostLease }
                     renewed = now
+                    checked = now
+                } else if now - checked >= LEASE_POLL {
+                    if !point.lease_current(home, job) { fail .LostLease }
+                    checked = now
                 }
                 std.sys.Clock.sleep(std.time.Duration { ns: 150_000_000 })
                 continue

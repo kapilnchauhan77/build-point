@@ -23,7 +23,8 @@ priv fn grant_for(home: str, repo: str, role: str) -> wire.Response needs { poin
 priv fn sign_in_for(mut state: State, grant: wire.Response, now: u64) -> str
     needs { point.Access } fails { Problem, std.Malformed } {
     let initial = respond(mut state, Head { route: .Feed }, Form {}, now)?
-    assert opaque(initial.cookie) && initial.body.contains("Invitation token")
+    assert opaque(initial.cookie) && initial.body.contains("Invitation link")
+    assert initial.body.contains("Share → Copy link") && initial.body.contains("SSH tunnel")
     let head = Head { route: .Join, cookie: initial.cookie.clone() }
     let form = Form { csrf: state.sessions[0].csrf.clone(), token: grant.token.clone() }
     let signed = respond(mut state, head, form, now)?
@@ -48,10 +49,13 @@ test "Mobile viewer escapes host and guest data, cannot post and loses access on
         let repo = tmp.join("repo")?
         std.sys.Fs.create_dir(repo)?
         let grant = grant_for(state.home, std.sys.Fs.resolve(repo)?, "viewer")
-        let cookie = sign_in_for(mut state, grant, 1000)?
+        let link = wire.Response { token: "buildpoint://this-host.invalid/${grant.token}" }
+        let cookie = sign_in_for(mut state, link, 1000)?
+        assert state.sessions[0].token == grant.token && state.sessions[0].owner.thread == 0
         let head = Head { route: .Feed, cookie: cookie.clone() }
         let page = respond(mut state, head, Form {}, 1000)?
         assert page.body.contains("View only") && page.body.contains("Sign out")
+        assert !page.body.contains("active task") && !page.body.contains("this-host.invalid")
         assert page.body.contains("Shared thread") && !page.body.contains("hidden&lt;")
         assert page.body.contains("&lt;img src=x&gt; &amp; &#39; &quot; [project]")
         assert page.body.contains("Pat &lt;svg/onload=alert()&gt;")
@@ -67,7 +71,7 @@ test "Mobile viewer escapes host and guest data, cannot post and loses access on
         assert revoked.ok
         head.route = .Feed
         let later = respond(mut state, head, Form {}, 1001)?
-        assert later.body.contains("Invitation token") && !later.body.contains("hidden&lt;")
+        assert later.body.contains("Invitation link") && !later.body.contains("hidden&lt;")
         assert later.cookie != head.cookie && state.sessions[0].token.is_empty()
     }
 }
@@ -103,6 +107,8 @@ test "Mobile contributor requires fresh CSRF, deduplicates dispatch, and signs o
         head.route = .Paused
         let paused = respond(mut state, head, Form {}, 1004)?
         assert paused.body.contains("Resume live") && !paused.body.contains("http-equiv")
+        assert paused.body.contains("2 active tasks") && !paused.body.contains("/mobile/tasks")
+        assert !paused.body.contains("queued") && !paused.body.contains("/mobile/cancel")
         head.route = .Leave
         let logout = Form { csrf: state.sessions[0].csrf.clone() }
         let signed_out = respond(mut state, head, logout, 1004)?

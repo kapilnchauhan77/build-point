@@ -1,5 +1,15 @@
 namespace studio
 
+test "guest, fleet and connection checks enforce the same SSH restrictions" {
+    for mode in [RemoteAction.Guest, RemoteAction.Fleet, RemoteAction.Check] {
+        let args = ssh_args("team-host", mode)
+        assert args.contains("-oBatchMode=yes") && args.contains("-oClearAllForwardings=yes")
+        assert args.contains("-oStrictHostKeyChecking=yes") && args.contains("-oForwardAgent=no")
+        assert args[args.len() - 3] == "--" && args[args.len() - 2] == "team-host"
+        assert !args[args.len() - 1].contains("team-host")
+    }
+}
+
 priv fn event(mut s: State, move e: Msg) {
     let cmds = ui.Cmds.new<Msg>()
     update(mut s, move e, mut cmds)

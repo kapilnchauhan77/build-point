@@ -2,6 +2,7 @@ namespace worker
 
 priv bundle ProcessAccess = { std.sys.Process, std.sys.Clock }
 priv const HEARTBEAT: u64 = 12_000_000_000
+priv const LEASE_POLL: u64 = 500_000_000
 
 @derive(Copy)
 priv enum Problem {
@@ -19,12 +20,14 @@ priv enum Problem {
 }
 
 // Read concurrently with writing stdin. Even a child that never reads its
-// prompt, or closes stdout early, must not postpone lease renewal indefinitely.
+// prompt, or closes stdout early, must not postpone cancellation or renewal.
+// A read-only poll never resets the independent heartbeat timer.
 priv fn pump(mut child: std.sys.IoChild, input: [u8], limit: u64, budget: u64,
-             interval: u64, renew: || -> bool) -> str
+             interval: u64, check: |bool| -> bool) -> str
     needs { ProcessAccess } fails { Problem, std.sys.IoError } {
     let start = std.sys.Clock.now()
     let renewed = start
+    let checked = start
     let output = std.bytes.Bytes.new()
     let sent: u64 = 0
     let closed = false
@@ -32,12 +35,15 @@ priv fn pump(mut child: std.sys.IoChild, input: [u8], limit: u64, budget: u64,
     loop {
         let now = std.sys.Clock.now()
         if now - start >= budget { fail .TimedOut }
-        if now - renewed >= interval {
-            if !renew() { fail .LostLease }
-            renewed = now
+        let heartbeat = now - renewed >= HEARTBEAT
+        if heartbeat || now - checked >= interval {
+            if !check(heartbeat) { fail .LostLease }
+            if heartbeat { renewed = now }
+            checked = now
             continue
         }
-        let wait = std.num.min(budget - (now - start), interval - (now - renewed))
+        let next = std.num.min(HEARTBEAT - (now - renewed), interval - (now - checked))
+        let wait = std.num.min(budget - (now - start), next)
         if eof {
             if child.wait_within(wait)?.is_some() { break }
             continue
@@ -70,12 +76,12 @@ priv fn pump(mut child: std.sys.IoChild, input: [u8], limit: u64, budget: u64,
 // Never forward stderr, a provider event stream or the child's exit text.
 // Aborting the group also stops subprocesses started by the provider.
 priv fn exchange(cmd: std.sys.Command, input: str, limit: u64, interval: u64,
-                 renew: || -> bool) -> str needs { ProcessAccess } fails { Problem } {
+                 check: |bool| -> bool) -> str needs { ProcessAccess } fails { Problem } {
     let options = std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
     }
     let child = std.sys.spawn_io(cmd, options) catch { _ => fail .Unavailable }
-    let output = pump(mut child, input, limit, cmd.timeout_ns, interval, renew) catch {
+    let output = pump(mut child, input, limit, cmd.timeout_ns, interval, check) catch {
         std.sys.IoError { kind, .. } => {
             std.sys.IoChild.abort(move child)
             if kind == .TimedOut { fail .TimedOut }

@@ -25,7 +25,7 @@ priv enum Msg {
     Event { name: str }, Peer { name: str }, UseAlias { value: str },
     AddContext, ToggleProvider, ToggleBots, Mobile, LoadEarlier, FetchLatest,
     Approve { id: u64, write: bool }, ReturnLocal, Archive, Restore { id: u64 },
-    Quote { id: u64 }, CopyDraft,
+    Quote { id: u64 }, CopyDraft, InspectLink { id: u64, index: u64 },
 }
 
 priv struct State {
@@ -72,6 +72,7 @@ priv struct State {
     reload: bool = true
     wake: bool = false
     next_poll: u64 = 0
+    burst_until: u64 = 0
     active_until: u64 = 0
     page_offset: u64 = 0
     detail: u64 = 0
@@ -173,6 +174,7 @@ priv fn show(mut s: State, page: Page) {
     if guest(s) && page != .Chat && page != .Detail && page != .Preview { return }
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
+        if s.page == .Browser { s.url = "https://" }
         clear_invite(mut s)
         s.link = ""
         s.title = ""
@@ -243,6 +245,8 @@ priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
         s.client = ""
         s.page_offset = 0
         s.previous = false
+        s.burst_until = 0
+        s.active_until = 0
         s.aux = Auxiliary {}
         restore_draft(mut s)
         clear_invite(mut s)
@@ -415,6 +419,7 @@ priv fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             if line.id == id { s.copy_now = line.body.clone(); break }
         },
         .Quote { id } => quote_message(mut s, id),
+        .InspectLink { id, index } => inspect_link(mut s, id, index),
         .CopyDraft => if s.page == .Preview && can_post(s) { s.copy_now = s.draft.clone() },
         .Agent { name } => if can_run(s, name) {
             if missing_cli(s, name) && !s.targets.contains(name) {

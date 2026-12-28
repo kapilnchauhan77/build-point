@@ -29,6 +29,8 @@ priv fn theme() -> str {
     small{font-size:.695rem;text-transform:uppercase;letter-spacing:.14em;font-weight:750}
     .login{padding:clamp(44px,15vh,136px) 0 40px;max-width:24rem;margin:0 auto}
     .login form,.compose{margin-top:24px}
+    .login .hint{margin-top:12px}
+    .activity{margin-top:10px;color:var(--accent);font-weight:650}
     .notice,.empty{border-radius:12px;background:var(--paper);padding:14px 16px;margin-top:16px}
     .notice{color:#ffcd97;border-left:3px solid currentColor}
     .empty{text-align:center;padding:36px 18px}

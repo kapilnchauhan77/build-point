@@ -18,9 +18,10 @@ priv fn token_format(token: str) -> bool {
 
 priv fn authenticate(db: u64, q: wire.Request, now: u64) -> Principal needs { Native } fails { Issue } {
     if !token_format(q.token) { fail .Denied }
+    // Principal zero is reserved for the owner, including in restored profiles.
     let rows = query(db, """
         SELECT id,thread,role,name,agents FROM grants
-        WHERE digest=? AND revoked=0 AND expires>?
+        WHERE digest=? AND id>0 AND thread>0 AND revoked=0 AND typeof(expires)='integer' AND expires>?
         """, [digest(q.token)?, "$now"])?
     if rows.len() != 1 { fail .Denied }
     let row = rows[0]

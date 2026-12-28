@@ -89,6 +89,7 @@ priv fn apply_snapshot(mut s: State, move r: wire.Response) -> bool {
         if !present { forget_code(mut s) }
     }
     let changed = s.snapshot.revision != r.revision || s.snapshot.thread != r.thread ||
+        s.snapshot.active_tasks != r.active_tasks ||
         s.snapshot.role != r.role || grants_changed(s.snapshot.grants, r.grants) ||
         jobs_changed(s.snapshot.jobs, r.jobs)
     if !changed { return false }
@@ -96,19 +97,22 @@ priv fn apply_snapshot(mut s: State, move r: wire.Response) -> bool {
     if s.previous {
         // Preserve a historical page but keep permission and task checks live.
         s.snapshot.revision = r.revision
+        s.snapshot.active_tasks = r.active_tasks
         s.snapshot.jobs = move r.jobs
         s.snapshot.grants = move r.grants
         return true
     }
     if r.thread == s.snapshot.thread && s.snapshot.revision > 0 {
         if s.page_offset != 0 { s.page_offset += r.lines.len() }
-        let messages = Vec.new<wire.Line>()
-        let size = s.snapshot.lines.len() + r.lines.len()
-        let skip = if size > 128 { size - 128 } else { 0 }
-        for i in skip..s.snapshot.lines.len() { messages.push(s.snapshot.lines[i].clone()) }
-        for row in r.lines { messages.push(row.clone()) }
+        // A small status change should not copy every retained message.
+        let messages = std.mem.take(mut s.snapshot.lines)
+        messages.append_move(std.mem.take(mut r.lines))
+        if messages.len() > 128 {
+            let first = messages[messages.len() - 128].id
+            messages.retain(|row| row.id >= first)
+            r.before = first
+        } else { r.before = s.snapshot.before }
         r.lines = move messages
-        r.before = if skip > 0 && !r.lines.is_empty() { r.lines[0].id } else { s.snapshot.before }
     }
     if s.page_offset >= r.lines.len() { s.page_offset = 0 }
     s.snapshot = move r
@@ -196,13 +200,20 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
                 return true
             }
             if q.after > 0 && s.snapshot.revision == 0 { s.next_poll = 0; return true }
-            if !r.lines.is_empty() || !connected || active_count(r.jobs) > 0 {
+            // Refresh quickly during an exchange. A long-running provider
+            // must not keep an otherwise idle window in this fast path.
+            let work = active_count(r.jobs) + r.active_tasks
+            if !r.lines.is_empty() || !connected || s.snapshot.active_tasks != r.active_tasks ||
+                jobs_changed(s.snapshot.jobs, r.jobs) {
+                s.burst_until = now + 1_500_000_000
                 s.active_until = now + 10_000_000_000
             }
             let shared = guest(s) || !r.grants.is_empty()
-            if now < s.active_until && shared { s.next_poll = now + 42_000_000 }
+            if now < s.burst_until && shared { s.next_poll = now + 16_000_000 }
+            else if now < s.active_until && shared { s.next_poll = now + 42_000_000 }
             else if now < s.active_until { s.next_poll = now + 95_000_000 }
             else if shared { s.next_poll = now + 175_000_000 }
+            else if work > 0 { s.next_poll = now + 250_000_000 }
             if !connected { s.notice = "" }
             return apply_snapshot(mut s, move r) || !connected
         },

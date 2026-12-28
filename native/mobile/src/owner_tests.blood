@@ -42,6 +42,10 @@ test "Mobile owner expires a one-use code, pending reviews and the entire sessio
         assert denied.status == 403 && !denied.body.contains(first.token) && state.pairing.code.is_empty()
         let next = issue(mut state, q, now + PAIR_MS)
         let signed = now + 2 * PAIR_MS - 1
+        let wrapped = Form { csrf: state.sessions[0].csrf.clone(), token: "buildpoint://peer/${next.token}" }
+        let rejected = respond(mut state, head, wrapped, signed)?
+        assert rejected.status == 403 && !rejected.body.contains(next.token)
+        assert state.sessions[0].owner.thread == 0 && state.pairing.code == next.token
         let auth = Form { csrf: state.sessions[0].csrf.clone(), token: next.token.clone() }
         let owner = respond(mut state, head, auth, signed)?
         assert owner.status == 303 && state.pairing.code.is_empty()
@@ -63,7 +67,7 @@ test "Mobile owner expires a one-use code, pending reviews and the entire sessio
         let still = respond(mut state, feed, Form {}, signed + LIFETIME_MS - 1)?
         assert still.body.contains("Paired owner")
         let expired = respond(mut state, feed, Form {}, signed + LIFETIME_MS)?
-        assert expired.body.contains("Invitation token") && !expired.body.contains("Paired owner")
+        assert expired.body.contains("Invitation link") && !expired.body.contains("Paired owner")
         assert state.sessions[0].owner.thread == 0
         let _ = issue(mut state, q, signed + LIFETIME_MS)
         clean(mut state, signed + LIFETIME_MS - 1)

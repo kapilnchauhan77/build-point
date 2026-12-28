@@ -103,6 +103,11 @@ priv extern service Gtk {
     fn can_next(view: u64) -> i32 = "webkit_web_view_can_go_forward"
     fn reload(view: u64) = "webkit_web_view_reload"
     fn loading(view: u64) -> i32 = "webkit_web_view_is_loading"
+    fn finder(view: u64) -> u64 = "webkit_web_view_get_find_controller"
+    fn find(controller: u64, text: std.ffi.CStr, options: u32, limit: u32) = "webkit_find_controller_search"
+    fn find_next(controller: u64) = "webkit_find_controller_search_next"
+    fn find_previous(controller: u64) = "webkit_find_controller_search_previous"
+    fn find_finish(controller: u64) = "webkit_find_controller_search_finish"
     fn action(decision: u64) -> u64 = "webkit_navigation_policy_decision_get_navigation_action"
     fn action_request(action: u64) -> u64 = "webkit_navigation_action_get_request"
     fn response_request(decision: u64) -> u64 = "webkit_response_policy_decision_get_request"
@@ -118,6 +123,12 @@ priv extern service Gtk {
     fn clicked() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("bp_browser_key")
     fn key_press() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64) -> i32>
+    @c_symbol("bp_browser_find_edited")
+    fn find_edited() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("bp_browser_find_match")
+    fn find_match() -> std.ffi.CFn<fn(u64, u32, u64) -> ()>
+    @c_symbol("bp_browser_find_miss")
+    fn find_miss() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("bp_browser_close")
     fn closed() -> std.ffi.CFn<fn(u64, u64) -> i32>
     @c_symbol("bp_browser_policy")

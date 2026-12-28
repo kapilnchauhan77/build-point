@@ -1,5 +1,7 @@
 namespace studio
 
+priv const APP_VERSION: str = "Build Point Native 0.5.0-preview.4"
+
 priv fn windows(s: State, mut shell: ui.app.Shell<ui.app.Main, Msg>) {
     shell.window_with(ui.app.MAIN, "Build Point Native", ui.app.WindowSpec {
         kind: .Standard {
@@ -247,13 +249,19 @@ pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.Host } {
         let flag = std.sys.Env.arg(0) ?? ""
         if flag == "--version" || flag == "--help" {
-            let info = if flag == "--help" { "Run build-point-native without arguments to open the desktop.\n" } else { "" }
-            let bytes = std.bytes.of_str("Build Point Native 0.5.0-preview.3\n$info")
+            let info = if flag == "--help" {
+                "Run build-point-native to open the desktop.\nUse build-point-native --check-peer ALIAS to test a trusted SSH connection.\n"
+            } else { "" }
+            let bytes = std.bytes.of_str("$APP_VERSION\n$info")
             std.sys.Stdio.write_out_no_sigpipe(bytes.view_of()) catch { std.sys.IoError { .. } => return 1 }
             return 0
         }
         let initial: Option<State> = try initialize()
         let .Some(s) = initial else { return 2 }
+        if flag == "--check-peer" {
+            if std.sys.Env.arg(2).is_some() { return 2 }
+            return check_peer(s, std.sys.Env.arg(1) ?? "")
+        }
         run(move s)
     }
 }

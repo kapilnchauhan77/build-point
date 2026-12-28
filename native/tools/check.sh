@@ -26,6 +26,13 @@ export BUILD_POINT_HOME="$scratch/profile"
 python3 -IB mobile/tests/smoke.py "$out"
 DESTDIR="$scratch/install" bash "$tools/install.sh"
 "$scratch/install$HOME/.local/bin/build-point-native" --version
+desktop="$scratch/install$HOME/.local/bin/build-point-native"
+"$desktop" --help | grep -q -- '--check-peer'
+# An invalid alias must be rejected before starting SSH or accessing the DB.
+peer_check=0
+BUILD_POINT_HOME="$scratch/peer" "$desktop" --check-peer '-not-an-alias' 2>"$scratch/peer.err" || peer_check=$?
+[[ $peer_check == 2 && ! -e "$scratch/peer/point.sqlite3" ]]
+grep -q 'peers file' "$scratch/peer.err"
 if [[ $platform == linux-* ]]; then
   desktop-file-validate "$scratch/install$HOME/.local/share/applications/io.github.kapilnchauhan77.buildpoint.native.desktop"
 else

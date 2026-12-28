@@ -90,3 +90,37 @@ test "Mobile exact HTTP request and form" {
     let wire_data = packed(Page { cookie: form.csrf.clone() }).to_str()?
     assert wire_data.contains("HttpOnly; SameSite=Strict")
 }
+
+test "Mobile accepts desktop invitations and raw guest tokens without treating a link as a destination" {
+    let token = std.text.repeat("ab09", 16)
+    let longest = std.text.repeat("x", 63)
+    assert guest_token(token) == token
+    assert guest_token("buildpoint://9/$token") == token
+    assert guest_token("buildpoint://$longest/$token") == token
+    let body = "csrf=$token&token=%09+buildpoint%3A%2F%2FMy_PC-1.local%2F$token+%0D%0A"
+    let form = parse_form(Head { route: .Join, size: body.len() }, body)?
+    assert form.token == "buildpoint://My_PC-1.local/$token"
+    assert guest_token(form.token) == token
+    let raw = "csrf=$token&token=+%09$token%0A"
+    assert guest_token(parse_form(Head { route: .Join, size: raw.len() }, raw)?.token) == token
+    let encoded = "csrf=$token&token=buildpoint%3A%2F%2Fhost%252F$token"
+    let invalid = parse_form(Head { route: .Join, size: encoded.len() }, encoded)?
+    assert guest_token(invalid.token).is_empty()
+}
+
+test "Mobile rejects ambiguous guest links, mixed credentials and malformed aliases" {
+    let token = std.text.repeat("d", 64)
+    let link = "buildpoint://desk/$token"
+    let long_name = std.text.repeat("x", 64)
+    for name in ["", "-option", "_private", ".local", "user@host", "host:22", "name/part",
+                 "a b", "a\tb", "a\nb", "host%2Ename", "café", "[::1]", long_name] {
+        assert guest_token("buildpoint://$name/$token").is_empty()
+    }
+    for bad in ["https://desk/$token", "BuildPoint://desk/$token", "buildpoint:/desk/$token",
+                "buildpoint://desk/", "buildpoint://desk/abc", "buildpoint://desk//$token",
+                "buildpoint://desk/owner-$token", "owner-$token", "buildpoint://desk/$link",
+                "buildpoint://desk/ $token", "$link/", "$link?next=x", "$link#part",
+                "$link/$token", "$link!", "buildpoint://desk/${std.text.repeat("A", 64)}"] {
+        assert guest_token(bad).is_empty()
+    }
+}

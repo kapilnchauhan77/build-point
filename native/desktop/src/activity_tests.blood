@@ -1,0 +1,47 @@
+namespace studio
+
+test "guests see activity without messages changing or a busy loop during long jobs" {
+    let s = State { live: true, token: "visitor", thread: 9, reload: false }
+    let q = wire.Request { op: "read", token: "visitor", thread: 9, after: 7 }
+    let reply = wire.Response { ok: true, thread: 9, revision: 7, role: "viewer" }
+    s.snapshot = reply.clone()
+    s.snapshot.lines.push(wire.Line { id: 7, body: "keep" })
+    reply.active_tasks = 2
+    assert receive(mut s, q, reply.clone(), 1)
+    assert s.snapshot.active_tasks == 2 && s.snapshot.lines.len() == 1 && s.snapshot.lines[0].body == "keep"
+    assert s.next_poll == 16_000_001
+    assert !receive(mut s, q, reply.clone(), 2_000_000_000)
+    assert s.next_poll == 2_042_000_000
+    assert !receive(mut s, q, reply.clone(), 15_000_000_000)
+    assert s.next_poll == 15_175_000_000 && s.snapshot.active_tasks == 2
+    s.previous = true
+    reply.active_tasks = 0
+    assert receive(mut s, q, reply.clone(), 16_000_000_000)
+    assert s.previous && s.snapshot.active_tasks == 0 && s.snapshot.lines[0].body == "keep"
+    assert !receive(mut s, q, reply.clone(), 16_100_000_000)
+    assert s.snapshot.jobs.is_empty()
+}
+
+test "incremental transcript moves retained rows and advances the history cursor" {
+    let s = State { live: true, thread: 1, project: 1, reload: false, page_offset: 2 }
+    s.snapshot = wire.Response { ok: true, thread: 1, revision: 256, before: 2 }
+    for i in 1..129 {
+        s.snapshot.lines.push(wire.Line { id: i * 2, body: "line $i" })
+    }
+    let q = wire.Request { op: "read", thread: 1, after: 256 }
+    let reply = wire.Response { ok: true, thread: 1, revision: 269, lines: [
+        wire.Line { id: 263, body: "a" }, wire.Line { id: 269, body: "b" },
+    ] }
+    assert receive(mut s, q, move reply, 5)
+    assert s.snapshot.lines.len() == 128 && s.snapshot.lines[0].body == "line 3" && s.snapshot.before == 6
+    assert s.snapshot.lines[127].body == "b" && s.page_offset == 4
+    let update = wire.Response { ok: true, thread: 1, revision: 269, jobs: [
+        wire.Job { id: 1, state: "running" },
+    ] }
+    assert receive(mut s, q, update.clone(), 10)
+    assert !receive(mut s, q, update.clone(), 15_000_000_000)
+    assert s.snapshot.before == 6 && s.snapshot.lines.len() == 128 && s.snapshot.lines[127].id == 269
+    assert s.next_poll == 15_250_000_000
+    switch_to(mut s, 1, 4)
+    assert s.active_until == 0 && s.burst_until == 0
+}

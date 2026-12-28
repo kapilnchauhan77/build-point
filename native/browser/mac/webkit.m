@@ -20,7 +20,7 @@ static NSString *fieldText(NSTextField *field) {
     return field.currentEditor.string ?: field.stringValue;
 }
 
-@interface BPBrowser : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate>
+@interface BPBrowser : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, NSTextFieldDelegate>
 @property(nonatomic) BPAllowed allowed;
 @property(nonatomic) BPSend capture;
 @property(nonatomic) BPResearch research;
@@ -28,6 +28,12 @@ static NSString *fieldText(NSTextField *field) {
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) WKWebView *web;
 @property(nonatomic, strong) NSTextField *address, *notice, *selection;
+@property(nonatomic, strong) NSTextField *findInput, *findStatus;
+@property(nonatomic, strong) NSButton *findButton, *findPrevious, *findDone;
+@property(nonatomic, strong) NSView *findRow;
+@property(nonatomic, strong) NSLayoutConstraint *findHeight;
+@property(nonatomic) NSUInteger findRevision;
+@property(nonatomic) BOOL searched;
 @property(nonatomic, strong) NSButton *back, *forward, *reload, *sendURL, *sendText;
 @property(nonatomic, strong) NSButton *pasteSelection, *keep, *clear, *finish;
 @property(nonatomic, strong) NSPopUpButton *remove;
@@ -70,9 +76,104 @@ static NSString *fieldText(NSTextField *field) {
     [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
     [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
     [page addItemWithTitle:@"Open Location" action:@selector(location:) keyEquivalent:@"l"].target = self;
+    [page addItemWithTitle:@"Find on Page" action:@selector(showFind:) keyEquivalent:@"f"].target = self;
     [page addItemWithTitle:@"Reload" action:@selector(refresh:) keyEquivalent:@"r"].target = self;
     [page addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
     NSApp.mainMenu = root;
+}
+
+- (NSView *)makeFindRow {
+    self.findInput = [self entry:@"Find on this page"];
+    self.findInput.delegate = self;
+    self.findInput.target = self;
+    self.findInput.action = @selector(findOnPage:);
+    self.findStatus = [NSTextField labelWithString:@""];
+    self.findStatus.textColor = NSColor.secondaryLabelColor;
+    self.findPrevious = [self button:@"Previous" action:@selector(findOnPage:)];
+    self.findDone = [self button:@"Done" action:@selector(dismissFind:)];
+    self.findDone.keyEquivalent = @"\033";
+    self.findDone.keyEquivalentModifierMask = 0;
+    self.findDone.enabled = NO;
+    NSStackView *bar = [NSStackView stackViewWithViews:@[self.findInput, self.findStatus,
+        self.findPrevious, [self button:@"Next" action:@selector(findOnPage:)], self.findDone]];
+    self.findRow = [NSView new];
+    self.findRow.hidden = YES;
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.findRow addSubview:bar];
+    self.findHeight = [self.findRow.heightAnchor constraintEqualToConstant:0];
+    [NSLayoutConstraint activateConstraints:@[self.findHeight,
+        [bar.leadingAnchor constraintEqualToAnchor:self.findRow.leadingAnchor],
+        [bar.trailingAnchor constraintEqualToAnchor:self.findRow.trailingAnchor],
+        [bar.centerYAnchor constraintEqualToAnchor:self.findRow.centerYAnchor constant:3]]];
+    return self.findRow;
+}
+
+- (void)showFind:(id)sender {
+    if (!self.findButton.enabled || self.web.loading) return;
+    self.findHeight.constant = 34;
+    self.findRow.hidden = NO;
+    self.findDone.enabled = YES;
+    [self.findInput selectText:sender];
+}
+
+- (void)resetMatch {
+    ++self.findRevision;
+    self.findStatus.stringValue = @"";
+    if (!self.searched) return;
+    self.searched = NO;
+    if (@available(macOS 11.0, *))
+        [self.web findString:@"" withConfiguration:nil completionHandler:^(WKFindResult *result) {
+            (void)result;
+        }];
+}
+
+- (void)dismissFind:(id)sender {
+    if (self.findRow.hidden) return;
+    [self resetMatch];
+    self.findInput.currentEditor.string = @"";
+    self.findInput.stringValue = @"";
+    self.findRow.hidden = YES;
+    self.findHeight.constant = 0;
+    self.findDone.enabled = NO;
+    if (sender) [self.window makeFirstResponder:self.web];
+}
+
+- (void)controlTextDidChange:(NSNotification *)note {
+    if (note.object == self.findInput) [self resetMatch];
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)editor doCommandBySelector:(SEL)command {
+    if (control != self.findInput) return NO;
+    if (command == @selector(insertNewline:)) { [self findOnPage:control]; return YES; }
+    if (command == @selector(cancelOperation:)) { [self dismissFind:control]; return YES; }
+    return NO;
+}
+
+- (void)findOnPage:(id)sender {
+    if (self.findRow.hidden || !self.findButton.enabled || self.web.loading) return;
+    NSString *query = fieldText(self.findInput);
+    if (![query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) {
+        self.findStatus.stringValue = @"Enter text";
+        return;
+    }
+    if ([query lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 512) {
+        self.findStatus.stringValue = @"512 bytes max";
+        return;
+    }
+    if (@available(macOS 11.0, *)) {
+        WKFindConfiguration *options = [WKFindConfiguration new];
+        options.caseSensitive = NO;
+        options.wraps = YES;
+        options.backwards = sender == self.findPrevious;
+        self.searched = YES;
+        NSUInteger revision = ++self.findRevision;
+        __weak BPBrowser *owner = self;
+        [self.web findString:query withConfiguration:options completionHandler:^(WKFindResult *result) {
+            BPBrowser *window = owner;
+            if (!window || window.findRevision != revision || window.findRow.hidden) return;
+            window.findStatus.stringValue = result.matchFound ? @"Found" : @"No match";
+        }];
+    }
 }
 
 - (void)present:(NSString *)url {
@@ -90,10 +191,12 @@ static NSString *fieldText(NSTextField *field) {
     self.window.restorable = NO;
     self.window.delegate = self;
     self.window.contentMinSize = NSMakeSize(640, 420);
-    self.window.title = self.agent ? @"Build Point Browser · Agent request" : @"Build Point Browser · Private";
+    self.window.title = self.agent ? @"Build Point Browser · Thread browser" : @"Build Point Browser · Private";
     self.back = [self button:@"Back" action:@selector(previous:)];
     self.forward = [self button:@"Forward" action:@selector(next:)];
     self.reload = [self button:@"Reload" action:@selector(refresh:)];
+    self.findButton = [self button:@"Find" action:@selector(showFind:)];
+    self.findButton.toolTip = @"Find on this page (⌘F)";
     self.address = [self entry:@"Enter an http:// or https:// address"];
     self.address.stringValue = url;
     self.address.target = self;
@@ -103,9 +206,9 @@ static NSString *fieldText(NSTextField *field) {
     self.notice.lineBreakMode = NSLineBreakByTruncatingTail;
     self.notice.textColor = NSColor.secondaryLabelColor;
     [self.notice setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView *header = [NSStackView stackViewWithViews:@[self.back, self.forward, self.reload, self.address,
+    NSStackView *header = [NSStackView stackViewWithViews:@[self.back, self.forward, self.reload, self.address, self.findButton,
         [self button:@"Open" action:@selector(open:)]]];
-    NSMutableArray<NSView *> *rows = [@[header, self.web] mutableCopy];
+    NSMutableArray<NSView *> *rows = [@[header, [self makeFindRow], self.web] mutableCopy];
     if (self.agent) {
         self.pasteSelection = [self button:@"Paste selection" action:@selector(pasteSelection:)];
         self.pasteSelection.toolTip = @"Copy text on the page, then paste it into the field below for review.";
@@ -147,7 +250,7 @@ static NSString *fieldText(NSTextField *field) {
         [NSLayoutConstraint activateConstraints:@[
             [row.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:inset],
             [row.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-inset],
-            [row.topAnchor constraintEqualToAnchor:last constant:8]
+            [row.topAnchor constraintEqualToAnchor:last constant:(row == self.findRow ? 0 : 8)]
         ]];
         last = row.bottomAnchor;
     }
@@ -165,6 +268,9 @@ static NSString *fieldText(NSTextField *field) {
 }
 
 - (void)update:(BOOL)ready {
+    if (!ready) [self dismissFind:nil];
+    if (@available(macOS 11.0, *)) self.findButton.enabled = ready;
+    else self.findButton.enabled = NO;
     self.back.enabled = self.web.canGoBack;
     self.forward.enabled = self.web.canGoForward;
     self.reload.enabled = self.opened;
@@ -188,6 +294,7 @@ static NSString *fieldText(NSTextField *field) {
 
 - (void)observeValueForKeyPath:(NSString *)key ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     if ([key isEqualToString:@"URL"]) {
+        [self dismissFind:nil];
         [self clearSelectionField];
         NSString *url = self.web.URL.absoluteString;
         if (self.allowed(utf8(url))) self.address.stringValue = url;

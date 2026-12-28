@@ -25,6 +25,8 @@ priv fn show_title(win: u64, view: u64) needs { Gtk } {
 }
 
 priv fn ready(win: u64, allowed: bool) needs { Gtk } {
+    if !allowed { dismiss_find(win, false) }
+    Gtk.enable(Gtk.get(win, c"find"), if allowed { 1 } else { 0 })
     let send = Gtk.get(win, c"send")
     if send != 0 {
         let enabled: i32 = if allowed { 1 } else { 0 }
@@ -117,6 +119,10 @@ pub fn click(source: u64, win: u64) needs { Gtk, std.os.Libc } {
         if source == Gtk.get(win, c"back") { Gtk.previous(view) }
         else if source == Gtk.get(win, c"next") { Gtk.next(view) }
         else if source == Gtk.get(win, c"reload") { Gtk.reload(view) }
+        else if source == Gtk.get(win, c"find") { open_find(win) }
+        else if source == Gtk.get(win, c"query") || source == Gtk.get(win, c"find_next") { find_on_page(win, false) }
+        else if source == Gtk.get(win, c"find_prev") { find_on_page(win, true) }
+        else if source == Gtk.get(win, c"find_done") { dismiss_find(win, true) }
         else if source == Gtk.get(win, c"paste") { paste_selection(win) }
         else if source == Gtk.get(win, c"keep") { edit_research(win, 0) }
         else if source == Gtk.get(win, c"clear") { edit_research(win, -1) }
@@ -124,7 +130,7 @@ pub fn click(source: u64, win: u64) needs { Gtk, std.os.Libc } {
         else if Gtk.get(source, c"remove") != 0 { edit_research(win, Gtk.get(source, c"remove").to_i32()) }
         else if source == Gtk.get(win, c"send") { share(win, false) }
         else if source == Gtk.get(win, c"send_text") { share(win, true) }
-        else { navigate(win) }
+        else if source == Gtk.get(win, c"address") || source == Gtk.get(win, c"go") { navigate(win) }
     }
 }
 
@@ -132,7 +138,9 @@ pub fn click(source: u64, win: u64) needs { Gtk, std.os.Libc } {
 pub fn key_press(_keys: u64, key: u32, _code: u32, mods: u32, win: u64) -> i32 needs { Gtk } {
     if std.os.target() is .Linux {
         let view = Gtk.get(win, c"view")
-        if (mods & 4) != 0 && key == 108 {
+        if (mods & 4) != 0 && (key == 102 || key == 70) { open_find(win) }
+        else if key == 0xff1b && Gtk.get(win, c"finding") != 0 { dismiss_find(win, true) }
+        else if (mods & 4) != 0 && key == 108 {
             let field = Gtk.get(win, c"address")
             let _ = Gtk.focus(field)
             Gtk.select_all(field, 0, -1)
@@ -193,6 +201,7 @@ pub fn load_changed(view: u64, event: i32, win: u64) needs { Gtk } {
 pub fn uri_changed(view: u64, _spec: u64, win: u64) needs { Gtk } {
     if std.os.target() is .Linux {
         // A same-document navigation can change the URL without starting a load.
+        dismiss_find(win, false)
         let field = Gtk.get(win, c"selection")
         if field != 0 { Gtk.set(field, c"") }
         show_address(win, view)

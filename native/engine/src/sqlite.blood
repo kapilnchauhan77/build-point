@@ -69,20 +69,22 @@ priv fn disconnect(db: u64) needs { Native } {
     let _ = Native.close(db)
 }
 
-priv fn connect(path: str) -> u64 needs { Native } fails { Issue } {
+priv fn connect(path: str, read_only: bool = false) -> u64 needs { Native } fails { Issue } {
     let db = Slot {}
-    // READWRITE, CREATE, PRIVATECACHE, NOFOLLOW. The profile creates the database
-    // with owner-only permissions before SQLite gets a chance to open it.
+    // PRIVATECACHE and NOFOLLOW, with either READONLY or READWRITE + CREATE.
+    // Only a normal owner request may initialize the private profile.
+    let flags: i32 = if read_only { 0x01040001 } else { 0x01040006 }
     provide { std.mem.Arena } {
         let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail .Invalid }
-        let code = Native.open(name, mut db, 0x01040006, 0)
+        let code = Native.open(name, mut db, flags, 0)
         if code != 0 {
             if db.raw != 0 { disconnect(db.raw) }
             fail .Storage
         }
     }
     errdefer disconnect(db.raw)
-    checked(Native.timeout(db.raw, 5000))?
+    // Bound both attempts at polling a lease well below the heartbeat interval.
+    checked(Native.timeout(db.raw, if read_only { 125 } else { 5000 }))?
     db.raw
 }
 

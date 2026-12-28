@@ -44,6 +44,8 @@ studio
 
 Restart Build Point on both machines and create a fresh invitation. Without a peers file, invites are local. SSH uses the guest service in `~/.local/bin/build-point-core` on the host. A shared thread contains its message history and future replies. The project directory stays on the host. The app does not synchronize two Git working trees.
 
+Run `~/.local/bin/build-point-native --check-peer ALIAS` with a trusted alias to test SSH and check that the two versions match. This opens the guest service with no invitation or request. It reads no thread content. A phone tunnel has a separate [forwarding requirement](native/mobile/README.md).
+
 **Trust boundary.** Treat links as secrets. A thread grant controls what the guest interface can do. Anyone with an ordinary SSH shell on the owner's account already has wider operating system access. Use this setup with trusted computers. For narrower access, see the [phone setup](native/mobile/README.md) and use a restricted SSH forward. Keep the loopback server private.
 
 ## What is included
@@ -52,12 +54,12 @@ Restart Build Point on both machines and create a fresh invitation. Without a pe
 | --- | --- |
 | [Agents and tasks](native/worker/README.md) | Detached workers, persistent queues, cancellation, retry and provider session resumption. Interrupted jobs require explicit review. |
 | [Accounts](native/profiles/README.md) | Separate Claude and Codex sign-ins per agent. The app saves references to existing provider folders. |
-| Threads | Viewers can read. Contributors can post and run permitted offline scans. The owner reviews a guest's exact message before dispatching it to an external provider. |
+| Threads | Viewers can read and see the number of active tasks. Contributors can also post and run permitted offline scans. The owner reviews a guest's exact message before dispatching it to an external provider. |
 | Fleet | Inspect local tasks and check a configured SSH peer on demand. |
 | [Mobile](native/mobile/README.md) | Pair an owner phone with a one-use code to approve work, watch tasks and cancel jobs. Give guests separate invitations. |
 | [Event bots](native/autopilot/README.md) | Watch Git and task changes, post context, optionally queue offline scans. |
 | [Skills and plugins](native/extensions/README.md) | Preview skill text and manually run trusted local executables. |
-| [Browser](native/browser/README.md) | Open an isolated WebKit window. Paste selected text, keep up to five sources, then review the draft and choose agents before sending. |
+| [Browser](native/browser/README.md) | Review links from an agent or teammate, find text on a page, and collect up to five sources in an isolated WebKit window. Review the draft and choose agents before sending. |
 | Project shortcuts | Open the selected local project in a terminal or file manager from **Tools**. [Archive or restore threads](native/engine/README.md) without deleting work. |
 | Computer and voice | Owner-initiated screen, typing and voice actions depend on platform tools and permissions. See the [installation guide](native/INSTALL.md). |
 

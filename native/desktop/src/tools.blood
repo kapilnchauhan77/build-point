@@ -265,7 +265,7 @@ priv fn configure(s: State, op: str) -> Task {
             if alias_ok(s.aux.peer) && s.trusted.contains(s.aux.peer) {
                 task.name = "peer"
                 task.budget = 45
-                task.args = ssh_args(s.aux.peer, false)
+                task.args = ssh_args(s.aux.peer, .Fleet)
                 task.input = std.json.encode(wire.Request { op: "fleet" })
             }
         },

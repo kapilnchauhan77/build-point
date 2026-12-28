@@ -1,0 +1,94 @@
+namespace browser
+
+// Search only the loaded document. The query has its own native entry, with
+// no address, clipboard, web script or research-list integration.
+priv fn find_bar(win: u64, column: u64, view: u64) needs { Gtk } {
+    let bar = row(column)
+    Gtk.put(win, c"find_bar", bar)
+    Gtk.visible(bar, 0)
+    let query = field(win, bar, c"query", c"Find on this page")
+    Gtk.limit(query, 513)
+    let result = Gtk.label(c"")
+    Gtk.put(win, c"find_result", result)
+    Gtk.add(bar, result)
+    let _ = button(win, bar, c"find_prev", c"Previous")
+    let _ = button(win, bar, c"find_next", c"Next")
+    let _ = button(win, bar, c"find_done", c"Done")
+    let controller = Gtk.finder(view)
+    let _ = Gtk.connect(query, c"activate", Gtk.clicked().raw(), win, 0)
+    let _ = Gtk.connect(query, c"changed", Gtk.find_edited().raw(), win, 0)
+    let _ = Gtk.connect(controller, c"found-text", Gtk.find_match().raw(), win, 0)
+    let _ = Gtk.connect(controller, c"failed-to-find-text", Gtk.find_miss().raw(), win, 0)
+}
+
+priv fn open_find(win: u64) needs { Gtk } {
+    if Gtk.get(win, c"ready") == 0 || Gtk.loading(Gtk.get(win, c"view")) != 0 { return }
+    Gtk.put(win, c"finding", 1)
+    Gtk.visible(Gtk.get(win, c"find_bar"), 1)
+    let query = Gtk.get(win, c"query")
+    let _ = Gtk.focus(query)
+    Gtk.select_all(query, 0, -1)
+}
+
+priv fn reset_match(win: u64) needs { Gtk } {
+    if Gtk.get(win, c"searched") != 0 {
+        Gtk.put(win, c"searched", 0)
+        Gtk.find_finish(Gtk.finder(Gtk.get(win, c"view")))
+    }
+    Gtk.label_text(Gtk.get(win, c"find_result"), c"")
+}
+
+priv fn dismiss_find(win: u64, focus_page: bool) needs { Gtk } {
+    if Gtk.get(win, c"finding") == 0 { return }
+    Gtk.put(win, c"finding", 0)
+    reset_match(win)
+    Gtk.set(Gtk.get(win, c"query"), c"")
+    Gtk.visible(Gtk.get(win, c"find_bar"), 0)
+    if focus_page { let _ = Gtk.focus(Gtk.get(win, c"view")) }
+}
+
+priv fn find_on_page(win: u64, backwards: bool) needs { Gtk } {
+    let view = Gtk.get(win, c"view")
+    if Gtk.get(win, c"finding") == 0 || Gtk.get(win, c"ready") == 0 || Gtk.loading(view) != 0 { return }
+    let query = Gtk.get(win, c"query")
+    let _ = Gtk.focus_entry(query)
+    let controller = Gtk.finder(view)
+    if Gtk.get(win, c"searched") != 0 {
+        if backwards { Gtk.find_previous(controller) } else { Gtk.find_next(controller) }
+        return
+    }
+    let source = Gtk.value(query)
+    let result = Gtk.get(win, c"find_result")
+    if Gtk.bounded_len(source, 513) > 512 {
+        Gtk.label_text(result, c"512 bytes max")
+        return
+    }
+    let term = read_text(source, 512)
+    if term.trim().is_empty() { Gtk.label_text(result, c"Enter text"); return }
+    provide { std.mem.Arena } {
+        let .Ok(text) = try std.ffi.CStr.from_str(term) else { return }
+        // WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE | WRAP_AROUND, optionally BACKWARDS.
+        let options: u32 = if backwards { 1 | 16 | 8 } else { 1 | 16 }
+        Gtk.put(win, c"searched", 1)
+        Gtk.find(controller, text, options, 1000)
+    }
+}
+
+@c_fn("bp_browser_find_edited")
+pub fn find_edited(_entry: u64, win: u64) needs { Gtk } {
+    if std.os.target() is .Linux { reset_match(win) }
+}
+
+@c_fn("bp_browser_find_match")
+pub fn find_match(_controller: u64, _count: u32, win: u64) needs { Gtk } {
+    if std.os.target() is .Linux {
+        if Gtk.get(win, c"searched") != 0 { Gtk.label_text(Gtk.get(win, c"find_result"), c"Found") }
+    }
+}
+
+@c_fn("bp_browser_find_miss")
+pub fn find_miss(_controller: u64, win: u64) needs { Gtk } {
+    if std.os.target() is .Linux {
+        if Gtk.get(win, c"searched") != 0 { Gtk.label_text(Gtk.get(win, c"find_result"), c"No match") }
+    }
+}

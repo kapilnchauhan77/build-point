@@ -56,23 +56,37 @@ priv fn snapshot(db: u64, who: Principal, after: u64, now: u64, before: u64 = 0)
     if before > 0 && after > 0 { fail .Invalid }
     let id = who.thread
     let guest = who.id != 0
-    let info = one(db, """
-        SELECT t.project,t.title,t.updated,p.path FROM threads t
-        JOIN projects p ON p.id=t.project WHERE t.id=?
-        """, ["$id"])?
     let response = wire.Response {
-        ok: true, thread: id, name: public_text(who.name, info[3], guest), role: who.role.clone(),
-        agents: who.agents.clone(), revision: after,
-        title: if guest { "Shared thread" } else { info[1].clone() },
+        ok: true, thread: id, role: who.role.clone(), agents: who.agents.clone(), revision: after,
     }
-    if !guest {
+    let path = if guest {
+        // Count under the same read transaction as grant verification and
+        // message paging. Never fetch private job rows for the guest response.
+        let info = one(db, """
+            SELECT p.path, (
+                SELECT count(*) FROM jobs j
+                WHERE j.project=t.project AND j.thread=t.id AND j.state IN ('queued','running')
+                  AND (j.state='queued' OR (typeof(j.deadline)='integer' AND j.deadline>?2 AND length(j.lease)=64))
+            ) FROM threads t JOIN projects p ON p.id=t.project WHERE t.id=?1
+            """, ["$id", "$now"])?
+        response.title = "Shared thread"
+        response.active_tasks = number(info[1])?
+        info[0].clone()
+    } else {
+        let info = one(db, """
+            SELECT t.project,t.title,t.updated,p.path FROM threads t
+            JOIN projects p ON p.id=t.project WHERE t.id=?
+            """, ["$id"])?
+        response.title = info[1].clone()
         response.project = number(info[0])?
         response.grants = active_grants(db, id, now)?
         response.jobs = statuses(db, id, now)?
         response.threads.push(wire.Thread {
             id, project: response.project, title: response.title.clone(), updated: number(info[2])?,
         })
+        info[3].clone()
     }
+    response.name = public_text(who.name, path, guest)
     // Fetch in the requested direction, always excluding the cursor itself.
     // One lookahead row distinguishes an exact final page from a truncated one.
     let statement = if before > 0 {
@@ -92,13 +106,13 @@ priv fn snapshot(db: u64, who: Principal, after: u64, now: u64, before: u64 = 0)
         if status == 101 { break }
         if status != 100 { checked(status)?; fail .Storage }
         if response.lines.len() == 128 { more = true; break }
-        let body = public_text(column(stmt, 3)?, info[3], guest)
+        let body = public_text(column(stmt, 3)?, path, guest)
         if bytes + body.len() > 327_680 && !response.lines.is_empty() { more = true; break }
         bytes += body.len()
         let line_id = number(column(stmt, 0)?)?
         response.revision = std.num.max(response.revision, line_id)
         response.lines.push(wire.Line {
-            id: line_id, author: public_text(column(stmt, 1)?, info[3], guest),
+            id: line_id, author: public_text(column(stmt, 1)?, path, guest),
             kind: column(stmt, 2)?, body, at: number(column(stmt, 4)?)?,
         })
     }

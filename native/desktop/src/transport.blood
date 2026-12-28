@@ -43,15 +43,50 @@ priv fn start(exe: str, args: Vec<str>) -> bool needs { std.sys.Process } {
     }
 }
 
-priv fn ssh_args(host: str, guest_mode: bool) -> Vec<str> {
-    let command = if guest_mode { "exec ~/.local/bin/build-point-core --serve-guest" }
-        else { "exec ~/.local/bin/build-point-core --fleet" }
+@derive(Copy)
+priv enum RemoteAction { Guest, Fleet, Check }
+
+priv fn ssh_args(host: str, action: RemoteAction) -> Vec<str> {
+    let command = match action {
+        .Guest => "exec ~/.local/bin/build-point-core --serve-guest",
+        .Fleet => "exec ~/.local/bin/build-point-core --fleet",
+        .Check => "~/.local/bin/build-point-core --serve-guest </dev/null && exec ~/.local/bin/build-point-native --version",
+    }
     [
         "-T", "-a", "-x", "-oBatchMode=yes", "-oClearAllForwardings=yes",
         "-oForwardAgent=no", "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no",
         "-oConnectTimeout=24", "-oServerAliveInterval=12", "-oServerAliveCountMax=3",
         "--", host.clone(), command,
     ]
+}
+
+// Use the same program, permissions, SSH policy and alias checks as Join.
+// EOF on the guest channel checks startup without touching a thread or grant.
+priv fn check_peer(s: State, host: str) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    if !alias_ok(host) || !s.trusted.contains(host) || host == "here" || host == s.me {
+        std.sys.Stdio.eprintln("Choose an SSH alias from your Build Point peers file.")
+        return 2
+    }
+    let cmd = std.sys.command("/usr/bin/ssh")
+    cmd.args = ssh_args(host, .Check)
+    cmd.timeout_ns = 30_000_000_000
+    cmd.stderr = .Null
+    let .Ok(out) = try std.sys.run_bytes(cmd, 512) else {
+        std.sys.Stdio.eprintln("SSH could not start or timed out.")
+        return 1
+    }
+    if out.truncated || out.timed_out || out.status != .Code(0) {
+        std.sys.Stdio.eprintln("Peer unavailable. Check SSH access, host keys, local network access and the remote installation.")
+        return 1
+    }
+    let greeting = out.stdout.to_str() ?? ""
+    if greeting.trim() != APP_VERSION {
+        std.sys.Stdio.eprintln("SSH connected. Check that both installations match and the remote shell prints no extra text.")
+        return 1
+    }
+    let bytes = std.bytes.of_str("SSH connected. The guest service starts and both versions match.\n")
+    let .Ok(_) = try std.sys.Stdio.write_out_no_sigpipe(bytes.view_of()) else { return 1 }
+    0
 }
 
 priv fn channel(s: State) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
@@ -65,7 +100,7 @@ priv fn channel(s: State) -> std.sys.IoChild needs { std.sys.Process } fails { s
             fail std.sys.IoError { kind: .Denied, path: "" }
         }
         cmd = std.sys.command("/usr/bin/ssh")
-        cmd.args = ssh_args(s.remote, true)
+        cmd.args = ssh_args(s.remote, .Guest)
     }
     std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,

@@ -13,7 +13,7 @@ The server and permission checks run in Blood on the computer that owns the proj
    ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:6779:127.0.0.1:6779 YOUR_HOST
    ```
 
-3. Keep the tunnel open and visit [Build Point](http://127.0.0.1:6779/mobile/) in the phone browser. Paste either an owner code or a guest token. Keep both out of addresses, command arguments and screenshots.
+3. Keep the tunnel open and visit [Build Point](http://127.0.0.1:6779/mobile/) in the phone browser. Check that the tunnel leads to the computer that shared the thread. Paste the full guest link, a guest token or your one-time owner code into the form. Keep these credentials out of browser addresses, command arguments and screenshots.
 4. Use **Sign out** when finished and close the SSH tunnel. Stop mobile access on the desktop, or press Ctrl+C if you started the server from a terminal.
 
 The mobile service listens only on IPv4 loopback. Both addresses and both port numbers must match the example. HTTP is local to each endpoint and SSH protects the traffic between the two devices. Use only trusted devices and local services. Keep the port private and avoid public proxies, LAN listeners, gateway forwarding and router port mappings.
@@ -43,9 +43,13 @@ The commands return a JSON line with `ok`, `error` and `token`. Only a successfu
 
 ## Share an invitation
 
-Create a named Viewer or Contributor invitation in the thread's **Share** view. Send its **64-character token** privately to the guest. Revoke the invitation in Build Point when access should end. Never give a guest your phone's owner code.
+Create a named Viewer or Contributor invitation in the thread’s **Share** view. Choose **Copy link** and send it privately to the guest. The guest can paste the full link directly into the phone form. Revoke it in Build Point when access should end. Never share your phone’s owner code.
 
-The newest messages appear first. The live view refreshes every 12 seconds. **Pause** holds the page still. **Show older messages** opens the preceding page. **Resume live** returns to the latest messages.
+The form accepts `buildpoint://HOST/TOKEN` or the raw 64-character lowercase hexadecimal guest token. The host alias must start with an ASCII letter or digit and can contain letters, digits, periods, underscores and hyphens, up to 63 characters. A full link is at most 141 characters. The form allows 256 characters to accommodate surrounding whitespace. Extra path segments, user names, ports, query strings, fragments and owner codes inside links are rejected.
+
+**Only the host reached through the open SSH tunnel checks the token.** The phone validates the alias format and discards it. It neither resolves the alias nor switches connections. SSH aliases can differ by device. Check the SSH destination and host key before entering a credential. If you connected to another host, close that tunnel and connect to the correct one first.
+
+The newest messages appear first. The live view refreshes every 12 seconds. While work is queued or running, a guest sees an active task count for this thread only. The count disappears when the work ends. Task details and controls stay with the owner. **Pause** holds the page still. **Show older messages** opens the preceding page. **Resume live** returns to the latest messages.
 
 A viewer can read only. A contributor can choose **Write a message** to open a separate composer that does not refresh while typing. Each message can contain up to 16 KiB in UTF-8. When the host allows it, the contributor can select Review, Navigator or both for a read-only local check. Leaving both unchecked sends just the message.
 
@@ -78,4 +82,4 @@ To check an installed trio of binaries, stop any existing mobile process on port
 python3 -I -B mobile/tests/smoke.py /absolute/path/to/bin
 ```
 
-The test starts and stops disposable loopback servers. It checks real guest grants, local agent replies, one-time owner pairing, exact approvals, account selection, queued and running cancellation, cross-thread rejection, replay, sign-out and revocation. For owner dispatch it uses a private copy of the core and mobile binaries and simulates a worker through the core lease API. No external provider is launched. Python is only used by this test.
+The test starts and stops disposable loopback servers. It checks full and malformed desktop links, raw guest tokens, local agent replies, guest activity counts, one-time owner pairing, exact approvals, account selection, queued and running cancellation, cross-thread rejection, replay, sign-out and revocation. For owner dispatch it uses a private copy of the core and mobile binaries and simulates a worker through the core lease API. No external provider is launched. Python is only used by this test.

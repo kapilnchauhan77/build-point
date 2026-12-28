@@ -18,7 +18,7 @@ priv fn request(core: std.sys.Command, query: wire.Request) -> wire.Response
     needs { ProcessAccess } fails { Problem } {
     let input = std.json.encode(query)
     input.push("\n")
-    let output = exchange(core, input, 1_048_576, HEARTBEAT) { true } catch { _ => fail .Core }
+    let output = exchange(core, input, 1_048_576, HEARTBEAT) { _ => true } catch { _ => fail .Core }
     let response = std.json.decode<wire.Response>(output) catch { _ => fail .Core }
     if !response.ok { fail .Core }
     response
@@ -125,7 +125,11 @@ priv fn smoke(core: std.sys.Command, root: str, slow: bool)
         let live = settled(core, id, true)?
         std.sys.Clock.sleep(std.time.Duration { ns: 350_000_000 })
         let _ = request(core, wire.Request { op: "cancel", thread: id, job: live.jobs[0].id })?
+        let cancelled = std.sys.Clock.now()
         check_turn(core, id, wire.Request { client: "i", body: "again", agent: "claude", account: "two" }, "Fixture claude, resumed session, read-only.")?
+        // Includes startup and publication for the successor on busy hosts.
+        // Waiting for the old 12-second renewal would miss this deadline.
+        if std.sys.Clock.now() - cancelled > 4_000_000_000 { fail .TimedOut }
         let after = settled(core, id, false)?
         if after.jobs.len() < 2 || after.jobs[1].state != "cancelled" ||
            after.lines.len() != live.lines.len() + 2 { fail .Failed }

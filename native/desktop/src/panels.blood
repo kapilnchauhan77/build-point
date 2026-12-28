@@ -211,6 +211,7 @@ priv fn detail(s: State, mut v: ui.View<Msg>) {
         v.col("all", ui.Box { gap: 5.0 }) { mut v =>
             for i in 0..lines.len() { label(mut v, "row$i", lines[i], 14.0, TEXT) }
         }
+        if !guest(s) && lines.len() < 1800 { link_options(line, mut v) }
         if lines.len() == 1800 { help(mut v, "limit", "Preview limit reached. Copy for the full message.") }
         else if !guest(s) && line.kind == "guest" {
             rule(mut v, "divide")

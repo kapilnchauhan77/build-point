@@ -1,5 +1,108 @@
 namespace point
 
+test "Point guest activity changes on approval and cancellation without revealing jobs or other threads" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-guest-work")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, true)
+        let other = request(wire.Request { op: "thread", project: 1, title: "Private thread" }, home, false)
+        let link = request(wire.Request { op: "grant", thread: id, role: "contributor", name: "Pat" }, home, false)
+        let viewer = request(wire.Request { op: "grant", thread: other.thread, role: "viewer", name: "Lee" }, home, false)
+        assert other.ok && link.ok && viewer.ok
+        let body = "Check this change"
+        let sent = request(wire.Request {
+            op: "post", token: link.token.clone(), client: "question", body: body.clone(),
+        }, home, true)
+        assert sent.ok && sent.active_tasks == 0
+        let poll = wire.Request { op: "read", token: link.token.clone(), after: sent.revision }
+        let expected = wire.Response {
+            ok: true, thread: id, title: "Shared thread", role: "contributor", name: "Pat", revision: sent.revision,
+        }
+        assert std.json.encode(request(poll, home, true)) == std.json.encode(expected)
+        let approval = wire.Request {
+            op: "approve", thread: id, line: sent.revision, body: body.clone(), write: true,
+            agents: ["codex","claude"], codex_account: "privateA", claude_account: "privateB",
+        }
+        assert request(approval, home, false).ok && request(approval, home, false).ok
+        expected.active_tasks = 2
+        assert std.json.encode(request(poll, home, true)) == std.json.encode(expected)
+        let first = get_job(home)
+        assert first.write && first.account == "privateA" && !first.lease.is_empty()
+        // The entire quiet reply is identical whether both jobs are queued
+        // or one has begun. It contains no job IDs, worker details or names.
+        assert std.json.encode(request(poll, home, true)) == std.json.encode(expected)
+        let sibling = wire.Request { op: "read", token: viewer.token.clone() }
+        let quiet = request(sibling, home, true)
+        assert quiet.ok && quiet.active_tasks == 0 && quiet.lines.is_empty()
+        enqueue(home, other.thread, "review", "other")
+        assert request(sibling, home, true).active_tasks == 1
+        assert request(wire.Request { op: "cancel", job: first.id }, home, false).ok
+        expected.active_tasks = 1
+        assert std.json.encode(request(poll, home, true)) == std.json.encode(expected)
+        let second = get_job(home)
+        let session = "01234567-89ab-4def-8123-456789abcdef"
+        assert second.account == "privateB" && completed(home, second, session)
+        assert get_job(home).thread == other.thread
+        let done = request(poll, home, true)
+        assert done.ok && done.active_tasks == 0 && done.lines.len() == 1 && done.lines[0].body == "done"
+        assert done.jobs.is_empty() && done.job.id == 0 && done.grants.is_empty() && done.projects.is_empty()
+        let text = std.json.encode(done)
+        for secret in [repo, session, first.lease.clone(), second.lease.clone(), link.token.clone(), viewer.token.clone(),
+                       "Private thread", "privateA", "privateB", "Lee"] {
+            assert !text.contains(secret)
+        }
+        let owner = request(wire.Request { op: "read", thread: id }, home, false)
+        assert owner.ok && owner.active_tasks == 0 && owner.jobs.len() == 2
+    }
+}
+
+test "Point guest activity excludes expired leases and rechecks authorization on every poll" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-guest-live")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        let issue = wire.Request { op: "grant", thread: id, role: "viewer", name: "Visitor" }
+        let link = request(issue, home, false)
+        let poll = wire.Request { op: "read", token: link.token.clone() }
+        enqueue(home, id, "review", "old")
+        let task = get_job(home)
+        assert task.id != 0
+        let first = request(poll, home, true)
+        assert first.ok && first.active_tasks == 1
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        apply(db, "UPDATE jobs SET deadline=1", [])?
+        poll.after = first.revision
+        let stale = request(poll, home, true)
+        assert stale.ok && stale.active_tasks == 0 && stale.lines.is_empty()
+        assert scalar(db, "SELECT state FROM jobs", [])? == "running"
+        enqueue(home, id, "review", "new")
+        let fresh = request(poll, home, true)
+        assert fresh.ok && fresh.active_tasks == 1
+        poll.after = fresh.revision
+        assert request(wire.Request { op: "revoke", grant: link.grants[0].id }, home, false).ok
+        let revoked = request(poll, home, true)
+        assert revoked.denied && revoked.active_tasks == 0 && revoked.thread == 0 && revoked.lines.is_empty()
+        poll.token = request(issue, home, false).token
+        assert request(poll, home, true).active_tasks == 1
+        apply(db, "UPDATE grants SET expires=1", [])?
+        let expired = request(poll, home, true)
+        assert expired.denied && expired.active_tasks == 0 && expired.thread == 0
+        // A damaged grant must never fall through to the owner projection.
+        let broken = request(issue, home, false)
+        poll.token = broken.token.clone()
+        apply(db, "UPDATE grants SET id=0 WHERE id=?", ["${broken.grants[0].id}"])?
+        let refused = request(poll, home, true)
+        assert refused.denied && refused.active_tasks == 0 && refused.jobs.is_empty() && refused.grants.is_empty()
+    }
+}
+
 test "Point thread reads cap the first tail and walk forward without skipping bursts" {
     provide { std.sys.Host, Native } {
         let tmp = std.r#test.TempDir.with_prefix("bp-burst")?

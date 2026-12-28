@@ -6,7 +6,7 @@ Archive a thread to remove it from the active workspace and Fleet without deleti
 
 1. In **Share**, revoke every active invitation. Expired invitations are sealed during archiving so a clock adjustment cannot revive them.
 2. Disable the thread's event bot. An enabled rule or a pending event blocks archiving. Rules on other threads can stay active.
-3. Finish or cancel all queued and running tasks. A cancelled worker may take until its next heartbeat to stop. If a worker was interrupted, its lease can take up to one minute to expire. Archiving also checks that workers have released this thread's session locks. If one is still stopping, wait and try again. Failed, cancelled and interrupted tasks remain in the history. Restoring does not restart them.
+3. Finish or cancel all queued and running tasks. A running external command checks for cancellation every half second. If a worker was interrupted, its lease can take up to one minute to expire. Archiving also checks that workers have released this thread's session locks. If one is still stopping, wait and try again. Failed, cancelled and interrupted tasks remain in the history. Restoring does not restart them.
 4. If a paired phone should lose owner access permanently, use **End owner access** on the desktop. Archiving blocks access to the thread while it is archived. A still-valid owner session can access the thread again after restoration.
 
 ## Local owner interface

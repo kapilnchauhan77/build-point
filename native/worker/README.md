@@ -82,9 +82,13 @@ a read-only project.
 ## Recovery
 
 A worker renews its lease every 12 seconds while an external command runs.
-Cancellation invalidates the lease immediately. A running CLI stops at
-the next renewal. A replacement may wait briefly for the previous process
-to release its lock. If a job fails or expires, inspect the workspace
+Cancellation invalidates the lease immediately. The worker also checks
+the exact lease every half second using a read-only database connection.
+These checks do not extend the job or update its timestamps. When the
+lease is lost, the worker stops the command's process group before
+releasing the session lock. A replacement may wait briefly for that lock.
+Cancellation cannot undo changes the command already made.
+If a job fails or expires, inspect the workspace
 before explicitly retrying. The worker does not replay a provider call
 after losing its lease or its acknowledgment.
 

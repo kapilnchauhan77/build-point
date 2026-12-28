@@ -101,6 +101,8 @@ pub struct Response {
     pub threads: Vec<Thread> = Vec.new<Thread>()
     pub lines: Vec<Line> = Vec.new<Line>()
     pub grants: Vec<Grant> = Vec.new<Grant>()
+    // Guest reads expose only this thread's queued and live leased task count.
+    pub active_tasks: u64 = 0
     pub jobs: Vec<Job> = Vec.new<Job>()
     pub job: Job = Job {}
 }
@@ -109,7 +111,9 @@ test "request and snapshot JSON keep agent, account and Unicode" {
     let a = Request { op: "post", body: "Hello • 世界", account: "test" }
     let b = std.json.decode<Request>(std.json.encode(a))?
     assert b.body == a.body && b.op == "post" && b.account == "test"
-    let r = Response { ok: true, job: Job { id: 4, agent: "codex" } }
+    let r = Response { ok: true, active_tasks: 2, job: Job { id: 4, agent: "codex" } }
     let rr = std.json.decode<Response>(std.json.encode(r))?
-    assert rr.ok && rr.job.id == 4 && rr.job.agent == "codex"
+    assert rr.ok && rr.active_tasks == 2 && rr.job.id == 4 && rr.job.agent == "codex"
+    let legacy = std.json.decode<Response>("{\"ok\":true}")?
+    assert legacy.ok && legacy.active_tasks == 0
 }
