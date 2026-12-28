@@ -157,6 +157,45 @@ test "expanded real field routes primary-Return and regular Return independently
     }
 }
 
+test "compact send key switches without changing the draft or sending the first line" {
+    provide { ui.WindowHost } {
+        let s = State { thread: 5, project: 8, instance: "sample", reload: false }
+        let w = ui.Scene.open<Msg>(64, 600.0, 240.0)
+        let shell = ui.Window.headless(.Dark)
+        let field = ui.key("document").child("message")
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, composer_test_draw)
+        w.input_with(mut s, .Focus { id: field }, composer_test_draw, composer_test_on)
+        w.input_with(mut s, .Commit { text: "line one", composed: false }, composer_test_draw, composer_test_on)
+        event(mut s, .ToggleEnter)
+        assert s.enter_newline && s.save_enter && s.draft == "line one"
+        w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, composer_test_draw, composer_test_on)
+        w.input_with(mut s, .Commit { text: "line two", composed: false }, composer_test_draw, composer_test_on)
+        assert s.pending.op.is_empty() && s.draft == "line one\nline two"
+        w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } }, composer_test_draw, composer_test_on)
+        assert s.pending.op == "post" && s.pending.body == "line one\nline two"
+    }
+}
+
+test "guest send binding is local to this window and inaccessible to viewers" {
+    let s = State { thread: 7, project: 8, token: "guest", live: true }
+    event(mut s, .ToggleEnter)
+    assert !s.enter_newline && !s.save_enter
+    s.snapshot.role = "contributor"
+    event(mut s, .ToggleEnter)
+    assert s.enter_newline && !s.save_enter
+    s.expanded_draft = true
+    event(mut s, .ToggleEnter)
+    assert s.enter_newline && !s.save_enter
+    s.expanded_draft = false
+    s.editor.marked = "pending"
+    event(mut s, .ToggleEnter)
+    assert s.enter_newline && !s.save_enter
+    s.editor.marked = ""
+    event(mut s, .ToggleEnter)
+    assert !s.enter_newline && !s.save_enter
+}
+
 test "composer native field routes IME candidates without submitting them or losing focus" {
     provide { ui.WindowHost } {
         let s = State { thread: 5, project: 8, instance: "sample", reload: false }

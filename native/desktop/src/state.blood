@@ -17,7 +17,7 @@ priv enum Msg {
     ReadSource { id: u64, start: u64, end: u64 }, QuoteCode { serial: u64 }, CopySource { serial: u64 },
     FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
     Highlight { mark: Passage }, ClearMark, EndMark, QuoteMark, CopyMark,
-    ExpandDraft, InsertFence, FindDraft { thread: u64, action: DraftFindAction },
+    ExpandDraft, ToggleEnter, InsertFence, FindDraft { thread: u64, action: DraftFindAction },
     Sidebar, Drawer, Palette, ClosePalette, Query { text: str }, Cursor { down: bool }, Choose { index: u64 },
     Expand { id: u64 }, NewThread { project: u64 }, Cycle { next: bool },
     Show { page: Page },
@@ -67,6 +67,8 @@ priv struct State {
     copy_until: u64 = 0
     nav: Navigation = Navigation {}
     expanded_draft: bool = false
+    enter_newline: bool = false
+    save_enter: bool = false
     drafts: Vec<Draft> = []
     page: Page = .Chat
     project: u64 = 0
@@ -602,6 +604,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.editor.find = DraftFind {}
             s.expanded_draft = !s.expanded_draft
             s.editor.scroll = false
+            cmds.focus(compose_id(s.thread))
+        },
+        .ToggleEnter => if s.page == .Chat && can_post(s) && !s.expanded_draft &&
+            !context_open(s) && !draft_finding(s) && s.editor.marked.is_empty() {
+            s.enter_newline = !s.enter_newline
+            s.save_enter = !guest(s) && s.remote.is_empty()
             cmds.focus(compose_id(s.thread))
         },
         .InsertFence => if s.page == .Chat && can_post(s) && !draft_finding(s) {

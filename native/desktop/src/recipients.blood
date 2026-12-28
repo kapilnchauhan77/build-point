@@ -110,6 +110,27 @@ priv fn login_strip(s: State, mut v: ui.View<Msg>, aliases: f32) {
     }
 }
 
+priv fn enter_choice(s: State, mut v: ui.View<Msg>, room: f32) {
+    let keys = if s.expanded_draft || s.enter_newline { shortcut("Enter") } else { "Enter" }
+    if s.expanded_draft {
+        label(mut v, "key", if room >= 232.0 { "$keys to send    Esc to return" } else { "$keys to send" }, 12.0, SUBTLE)
+        return
+    }
+    if room >= 321.0 {
+        label(mut v, "newline", if s.enter_newline { "Enter for a new line" } else { "Shift+Enter for a new line" }, 12.0, SUBTLE)
+    }
+    let name = if s.enter_newline { "Use Enter to send" } else { "Use Enter for a new line" }
+    if room < 88.0 { icon_button(mut v, "enter", "keyboard", name, .ToggleEnter, .Quiet, 25.0); return }
+    let style = button_style(mut v, .Quiet)
+    let ink = if hovered(mut v, "enter") { TEXT } else { MUTED }
+    v.row("enter", ui.Box { style, gap: 5.0, h: .Fixed(25.0), pad: ui.Insets.xy(5.0, 0.0), align: .Center }) { mut v =>
+        if room >= 135.0 { icon(mut v, "icon", "keyboard", 14.0, ink) }
+        label(mut v, "binding", if room >= 114.0 { "$keys to send" } else { keys }, 12.0, ink, ui.FACE_MEDIUM)
+        if room >= 135.0 { icon(mut v, "change", "sliders-horizontal", 12.0, SUBTLE) }
+    }
+    click(mut v, name, .ToggleEnter)
+}
+
 priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
     let paid = !guest(s) && (s.targets.contains("claude") || s.targets.contains("codex"))
     let aliases = std.num.min(137.0, std.num.max(55.0, (width - 486.0) * 0.5))
@@ -141,10 +162,9 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
                 v.spacer("space", .Fixed(6.0), .Fixed(1.0))
             }
         }
-        if width < 408.0 || (paid && (shared || writable) && width < 923.0) {
-            let hint = if context_open(s) { "Esc to close" } else if draft_finding(s) { "Esc to edit" }
-                else if s.expanded_draft { shortcut("Enter") } else { "Enter" }
-            if compact || width >= 700.0 || !shared || !writable { label(mut v, "key", hint, 12.0, SUBTLE) }
+        let limited = width < 408.0 || (paid && (shared || writable) && width < 923.0)
+        if limited && (context_open(s) || draft_finding(s)) {
+            if compact || width >= 700.0 || !shared || !writable { label(mut v, "key", "Esc", 12.0, SUBTLE) }
         } else if context_open(s) {
             let hint = if s.context.kind == .Tools { "← → to select    Enter to open    Esc to close" }
                 else { "Enter to insert    Esc to keep typing" }
@@ -155,8 +175,10 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
             label(mut v, "limit", "${s.draft.len()} / ${wire.PROMPT_LIMIT} bytes", 12.0,
                 if s.draft.len() > wire.PROMPT_LIMIT { DANGER } else { WARNING })
         } else {
-            let keys = if s.expanded_draft { "${shortcut("Enter")} to send    Esc to return" } else { "Enter to send    Shift+Enter for a new line" }
-            label(mut v, "hint", keys, 12.0, SUBTLE)
+            let accounts = if paid && !compact { 219.0 + aliases * 2.0 } else { 0.0 }
+            let audience = if shared { 165.0 } else if paid && !compact { 0.0 } else { 130.0 }
+            let reserved = accounts + audience + (if writable { 118.0 } else { 0.0 }) + 15.0
+            enter_choice(s, mut v, width - reserved)
         }
     }
 }

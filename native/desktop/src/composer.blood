@@ -306,7 +306,9 @@ priv fn compose_key(s: State, layout: ComposeLayout, key: ui.KeyIn, mods: ui.Mod
     }
     if key is .Enter {
         if repeat || mods.ctrl || mods.opt { return .Take }
-        if mods.shift || (s.expanded_draft && !mods.cmd) { return compose_reply(s, .Insert("\n")) }
+        if mods.shift || ((s.expanded_draft || s.enter_newline) && !mods.cmd) {
+            return compose_reply(s, .Insert("\n"))
+        }
         return .Send(.Send)
     }
     if !std.os.macos() && !mods.ctrl && !mods.opt {
