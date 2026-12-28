@@ -209,6 +209,8 @@ with tempfile.TemporaryDirectory() as tmp:
                       ("add", 0, 2), ("add", 0, 3), ("context", 3, 4)]
     assert safe_lines(patch(mode="staged"))[2:4] == ["before", "stage one"]
     assert safe_lines(patch(mode="unstaged"))[2:4] == ["stage one", "final"]
+    assert not patch(mode="unstaged").get("hunks")
+    denied("diff", path="src/demo.txt", mode="unstaged", hunk=1, comparison="a" * 64)
     assert safe_lines(patch("renamed", "staged")) == []
     assert safe_lines(patch("renamed", "unstaged")) == ["@@ -1,1 +1,2 @@", "moved", "another line"]
     assert safe_lines(patch("reverted")) == []
@@ -648,6 +650,37 @@ with tempfile.TemporaryDirectory() as tmp:
     assert paths(status) == ["src/demo.txt"] and not status["files"][0]["staged"]
     assert (manifest(repo.common), manifest(profile)) == before
     print("Only the selected working file changed. Git metadata and the private registry stayed intact.")
+
+    # A review suggestion leaves both the index and the filesystem untouched.
+    target_path = "src/demo.txt"
+    current = root / target_path
+    delta = patch()
+    assert delta["hunks"] == [1] and len(delta["comparison"]) == 64
+    preview = dict(hunk=1, comparison=delta["comparison"])
+    suggestion = patch(**preview)
+    assert suggestion["ok"] and suggestion["text"] == "next\n" and suggestion["writable"]
+    assert suggestion["restore"] == dict(start=0, end=5, replacement="line\n")
+    assert current.read_bytes() == b"next\n" and not suggestion["lines"]
+    denied("diff", path=target_path, **preview, limit=1)
+    denied("diff", path=target_path, **preview, mode="staged")
+    denied("diff", path=target_path, hunk=2, comparison=delta["comparison"])
+    denied("diff", path=target_path, hunk=1, comparison="0" * 64)
+    denied("open", path=target_path, **preview)
+    assert (manifest(repo.common), manifest(profile)) == before
+    current.write_bytes(b"later\n")
+    denied("diff", path=target_path, **preview)
+    assert not save(suggestion["version"], "line\n", target_path)["ok"]
+    assert current.read_bytes() == b"later\n"
+    repo.index({target_path: b"staged\n"})
+    repo.write_loose()
+    assert not patch().get("hunks") and not patch(mode="staged").get("hunks")
+    pending = patch(mode="unstaged")
+    suggestion = patch(mode="unstaged", hunk=1, comparison=pending["comparison"])
+    assert suggestion["ok"] and suggestion["restore"]["replacement"] == "staged\n"
+    repo.index(initial)
+    denied("diff", path=target_path, mode="unstaged", hunk=1, comparison=pending["comparison"])
+    assert current.read_bytes() == b"later\n"
+    print("Undo previews, stale index and file rejection, staged protections and save conflicts passed.")
 
     root = home / "save-race"
     root.mkdir()

@@ -29,6 +29,7 @@ priv enum FileAction {
     Move { down: bool }
     Activate, Refresh, Focus
     Compare { mode: str, start: u64 }
+    UndoHunk { serial: u64, hunk: u64 }
     ViewFile
 }
 
@@ -110,6 +111,7 @@ priv fn open_file_row(mut s: State, slot: u64, stamp: u64) {
 
 priv fn file_action(mut s: State, move action: FileAction, mut cmds: ui.Cmds<Msg>) {
     if !file_scope(s) { return }
+    if action is .UndoHunk { serial, hunk } { prepare_undo(mut s, serial, hunk); return }
     if action is .Focus {
         if s.page == .Files { cmds.focus(file_search_id()) }
         else { cmds.focus(code_id(reader_parent(s))) }
@@ -206,6 +208,7 @@ priv fn browse_reply(mut s: State, task: Task, raw: str) {
     let q = s.files.queued.clone()
     stop_browse(mut s)
     if !data.ok { s.resume_after = .None; s.notice = data.error.clone(); return }
+    if q.op == "diff" && q.hunk > 0 { apply_undo_preview(mut s, q, move data); return }
     if q.op == "save" { saved_file(mut s, q, data); return }
     if s.page == .Files && (q.op == "tree" || q.op == "status" || q.op == "search") {
         s.files.data = move data

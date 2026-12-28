@@ -18,6 +18,17 @@ pub struct ProjectRequest {
     pub case_sensitive: bool = false // text search only
     pub path_filter: str = ""    // case-insensitive literal substring of a relative path
     pub snapshot: str = ""       // optional stale-result check on open
+    @std.Json(omit_empty) pub comparison: str = "" // exact displayed comparison on an undo preview
+    pub hunk: u64 = 0 // absolute 1-based hunk header in the displayed diff
+}
+
+// This is an editor suggestion, never a filesystem operation. Offsets refer
+// to the complete, current working file returned alongside the replacement.
+@derive(std.Json)
+pub struct ProjectRestore {
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub replacement: str = ""
 }
 
 // Match offsets refer to the exact original UTF-8 bytes, including CRLF.
@@ -60,6 +71,9 @@ pub struct ProjectLine {
 
 @derive(std.Json)
 pub struct ProjectResponse {
+    @std.Json(omit_empty) pub comparison: str = ""
+    @std.Json(omit_empty) pub hunks: Vec<u64> = []
+    @std.Json(omit_empty) pub restore: Option<ProjectRestore> = .None
     pub ok: bool = false
     pub error: str = ""
     pub git: bool = false        // status/diff have a supported Git snapshot

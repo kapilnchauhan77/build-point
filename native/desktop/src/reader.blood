@@ -9,6 +9,8 @@ priv struct Reader {
     project: u64 = 0
     path: str = ""
     diff: bool = false
+    comparison: str = ""
+    hunks: Vec<u64> = []
     mode: str = ""
     start: u64 = 0
     next: u64 = 0

@@ -64,11 +64,12 @@ priv fn emit_line(mut out: wire.ProjectResponse, page: Page, kind: str, a: u64, 
     }
 }
 
-priv fn unified(mut out: wire.ProjectResponse, page: Page, edit: Comparison) {
+priv fn unified(mut out: wire.ProjectResponse, page: Page, edit: Comparison, selected: u64 = 0) {
     let left = offsets(edit.old)
     let right = offsets(edit.new)
     let hunks = diff.group_hunks(edit.edits.view_of(), 3)
     for h in hunks {
+        let header = out.total + 1
         let title = "@@ -${h.a_start},${h.a_count} +${h.b_start},${h.b_count} @@"
         line_row(mut out, page, "hunk", 0, 0, title)
         for e in h.edits {
@@ -86,6 +87,10 @@ priv fn unified(mut out: wire.ProjectResponse, page: Page, edit: Comparison) {
                     }
                 }
             }
+        }
+        if header >= page.start && out.total - page.start < page.limit && !out.partial {
+            out.hunks.push(header)
+            if header == selected { out.restore = hunk_edit(edit, h, left, right) }
         }
     }
 }

@@ -28,6 +28,10 @@ priv fn failure(issue: Issue) -> wire.ProjectResponse {
 }
 
 priv fn run(q: wire.ProjectRequest) -> wire.ProjectResponse needs { Access } fails { Issue } {
+    if q.hunk != 0 || !q.comparison.is_empty() {
+        if q.op != "diff" || q.mode == "staged" || q.hunk == 0 ||
+            q.comparison.len() != 64 || !std.enc.is_lower_hex(q.comparison) { fail .Invalid }
+    }
     if q.project == 0 || q.query.len() > 256 || unsafe_text(q.query, false) { fail .Invalid }
     if q.op != "search" && (q.case_sensitive || !q.path_filter.is_empty()) { fail .Invalid }
     if !q.snapshot.is_empty() && (q.op != "open" || q.snapshot.len() != 64) { fail .Invalid }
@@ -50,7 +54,23 @@ priv fn run(q: wire.ProjectRequest) -> wire.ProjectResponse needs { Access } fai
         "search" => search(root, project, q)?,
         "tree" => listing(root, project.device, q)?,
         "status" => git_view(root, project, q)?,
-        "diff" => git_view(root, project, q)?,
+        "diff" => {
+            let response = git_view(root, project, q)?
+            if !project.writable {
+                response.hunks = []
+                response.comparison = ""
+                if q.hunk != 0 { fail .ReadOnly }
+            }
+            if q.hunk != 0 {
+                if response.restore.is_none() || response.comparison != q.comparison { fail .Changed }
+                let file = open_file(root, project, q)?
+                if file.text != response.text { fail .Changed }
+                if !file.writable || file.version.is_empty() { fail .ReadOnly }
+                response.writable = true
+                response.version = file.version.clone()
+            }
+            response
+        },
         "read" => {
             let data = selected_file(root, q.path, project.device)?
             preview(inspect_bytes(data.bytes.view_of(), q.path)?, page_for(q))

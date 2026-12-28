@@ -1,0 +1,41 @@
+namespace viewer
+
+// Both sides, not only the working file, must still match the review. Git's
+// index can change even when no file in the worktree has been modified.
+priv fn comparison_id(q: wire.ProjectRequest, edit: Comparison) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(edit.old.len() + edit.new.len() + q.path.len() + 140)
+    bytes.push_str("Build Point diff v1\n${q.project}\n${q.path}\n${q.mode}\n${edit.old.len()}\n${edit.new.len()}\n")
+    bytes.push_str(edit.old)
+    bytes.push_str(edit.new)
+    std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+}
+
+priv fn byte_at(row: u64, starts: Vec<u64>, limit: u64) -> u64 {
+    if row < starts.len() { starts[row] } else { limit }
+}
+
+// Keep surrounding context and untouched hunks byte-for-byte. Work from
+// raw spans, since the display has already normalized CRLF and clipped lines.
+priv fn hunk_edit(edit: Comparison, group: diff.Hunk, left: Vec<u64>, right: Vec<u64>)
+    -> Option<wire.ProjectRestore> {
+    let a = left.len()
+    let b = right.len()
+    let a_end = 0u64
+    let b_end = 0u64
+    let changed = false
+    for part in group.edits {
+        if part.op == .Equal { continue }
+        changed = true
+        a = std.num.min(a, part.a_start)
+        b = std.num.min(b, part.b_start)
+        a_end = std.num.max(a_end, part.a_start + part.a_len)
+        b_end = std.num.max(b_end, part.b_start + part.b_len)
+    }
+    if !changed || a_end > left.len() || b_end > right.len() || a > a_end || b > b_end { return .None }
+    let start = byte_at(b, right, edit.new.len())
+    let end = byte_at(b_end, right, edit.new.len())
+    let lo = byte_at(a, left, edit.old.len())
+    let hi = byte_at(a_end, left, edit.old.len())
+    if edit.new.len() - (end - start) + (hi - lo) > PREVIEW_BYTES { return .None }
+    .Some(wire.ProjectRestore { start, end, replacement: edit.old[lo..hi].clone() })
+}

@@ -57,7 +57,22 @@ priv fn patch(root: std.os.DirFd, mut store: Store, head: Head, snap: Snapshot, 
             file.removed = edit.stats.deleted
             out.added = file.added
             out.removed = file.removed
-            unified(mut out, page_for(q), edit)
+            unified(mut out, page_for(q), edit, q.hunk)
+            if file.status == "modified" && !out.partial && !out.hunks.is_empty() &&
+                (q.mode == "unstaged" || (q.mode == "combined" && !file.staged)) {
+                out.comparison = comparison_id(q, edit)
+                if q.hunk != 0 {
+                    if q.comparison != out.comparison || !out.hunks.contains(q.hunk) || out.restore.is_none() {
+                        fail .Changed
+                    }
+                    out.text = edit.new.clone()
+                    out.lines = []
+                }
+            } else {
+                out.hunks = []
+                out.restore = .None
+                if q.hunk != 0 { fail .Changed }
+            }
             if out.total == 0 {
                 out.note = if !previous.is_empty() { "Renamed file. No text changes in this comparison." }
                     else { "No text changes in this comparison." }

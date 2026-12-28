@@ -1,0 +1,66 @@
+namespace studio
+
+priv fn undo_sample() -> State {
+    let s = sample_project(true)
+    stop_browse(mut s)
+    let q = wire.ProjectRequest { op: "diff", project: 8, path: "notes.txt", start: 8, mode: "unstaged" }
+    let data = wire.ProjectResponse { ok: true, comparison: "a".repeat(64), hunks: [8, 11], lines: [
+        wire.ProjectLine { kind: "hunk", text: "@@ -1 +1 @@" },
+        wire.ProjectLine { kind: "remove", old: 1, text: "was" },
+        wire.ProjectLine { kind: "add", new: 1, text: "now" },
+        wire.ProjectLine { kind: "hunk", text: "@@ -20 +20 @@" },
+        wire.ProjectLine { kind: "add", new: 20, text: "kept" },
+    ] }
+    read_project(mut s, q, move data)
+    s
+}
+
+test "preview requires one visible complete hunk, a writable owner project and the original reader" {
+    let s = undo_sample()
+    assert active_hunk(s) == 8
+    event(mut s, .Browse(.UndoHunk { serial: s.serial - 1, hunk: 8 }))
+    event(mut s, .Browse(.UndoHunk { serial: s.serial, hunk: 11 }))
+    assert s.files.queued.op.is_empty()
+    s.reader.buffer.range = ui.FieldSelection { caret: s.reader.buffer.doc.len() - 1 }
+    assert active_hunk(s) == 0
+    s.reader.buffer.range.anchor = s.reader.buffer.range.caret
+    assert active_hunk(s) == 11
+    s.reader.mode = "staged"
+    assert active_hunk(s) == 0
+    s.reader.mode = "unstaged"
+    s.catalog.projects[0].write = false
+    assert active_hunk(s) == 0
+    s.catalog.projects[0].write = true
+    s.token = "guest"
+    assert active_hunk(s) == 0
+}
+
+test "reviewing a hunk creates one undoable edit and waits for explicit Save" {
+    let s = undo_sample()
+    event(mut s, .Browse(.UndoHunk { serial: s.serial, hunk: 8 }))
+    assert s.files.queued.op == "diff" && s.files.queued.hunk == 8
+    let data = wire.ProjectResponse { ok: true, text: "now\nkept\n", comparison: "a".repeat(64), hunks: [8],
+        restore: .Some(wire.ProjectRestore { start: 0, end: 4, replacement: "was\n" }),
+        version: "b".repeat(64), writable: true }
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(data))
+    assert s.notice.is_empty() && file_dirty(s) && s.files.queued.op.is_empty()
+    assert s.reader.buffer.doc.text() == "was\nkept\n" && s.reader.buffer.notice == undo_hint()
+    code_replay(mut s.reader.buffer, false)
+    assert s.reader.buffer.doc.text() == "now\nkept\n" && !file_dirty(s) && s.reader.buffer.notice.is_empty()
+    code_replay(mut s.reader.buffer, true)
+    save_file(mut s, s.serial)
+    assert s.files.queued.op == "save" && s.files.queued.version == data.version
+    assert s.files.queued.text == .Some("was\nkept\n")
+}
+
+test "moving to another hunk during preview leaves the diff untouched" {
+    let s = undo_sample()
+    event(mut s, .Browse(.UndoHunk { serial: s.serial, hunk: 8 }))
+    let caret = s.reader.buffer.doc.len() - 1
+    s.reader.buffer.range = ui.FieldSelection { caret, anchor: caret }
+    let data = wire.ProjectResponse { ok: true, text: "now\nkept\n", comparison: "a".repeat(64), hunks: [8],
+        restore: .Some(wire.ProjectRestore { start: 0, end: 4, replacement: "was\n" }),
+        version: "b".repeat(64), writable: true }
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(data))
+    assert s.reader.diff && active_hunk(s) == 11 && !file_dirty(s) && !s.notice.is_empty()
+}

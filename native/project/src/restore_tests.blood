@@ -1,0 +1,52 @@
+namespace viewer
+
+priv fn restore_fixture(old: str, current: str, selected: u64, start: u64 = 1, limit: u64 = 500) -> wire.ProjectResponse {
+    let edits = diff.diff_lines(old, current)
+    let stats = diff.stats(edits.view_of())
+    let c = Comparison { old: old.clone(), new: current.clone(), edits: move edits, stats }
+    let out = wire.ProjectResponse {}
+    let q = wire.ProjectRequest { op: "diff", project: 2, path: "test.md", start, limit }
+    out.comparison = comparison_id(q, c)
+    unified(mut out, page_for(q), c, selected)
+    out
+}
+
+priv fn proposed(old: str, current: str, selected: u64) -> str {
+    let out = restore_fixture(old, current, selected)
+    let .Some(change) = out.restore else { assert false; return "" }
+    let a = current[0..change.start]
+    let b = current[change.end..current.len()]
+    "$a${change.replacement}$b"
+}
+
+test "undo preview keeps unrelated hunks, Unicode, CRLF and missing final newline" {
+    let middle = "same\r\n".repeat(14)
+    let old = "α\r\n${middle}终\r\n"
+    let current = "β\r\n${middle}end"
+    let d = restore_fixture(old, current, 0)
+    assert d.hunks.len() == 2 && d.restore.is_none()
+    assert proposed(old, current, d.hunks[0]) == "α\r\n${middle}end"
+    assert proposed(old, current, d.hunks[1]) == "β\r\n${middle}终\r\n"
+    assert d.comparison != restore_fixture("δ\r\n${middle}终\r\n", current, 0).comparison
+    assert d.comparison != restore_fixture(old, "${current}x", 0).comparison
+}
+
+test "undo preview handles pure additions and removals at either edge of a file" {
+    assert proposed("ok\n", "before\nok\n", 1) == "ok\n"
+    assert proposed("ok\n", "ok\nafter", 1) == "ok\n"
+    assert proposed("before\nok\n", "ok\n", 1) == "before\nok\n"
+    assert proposed("ok\nafter", "ok\n", 1) == "ok\nafter"
+    assert proposed("", "something\n", 1) == ""
+    assert proposed("something", "", 1) == "something"
+    assert proposed("a\nb\nc\nd\ne\n", "a\nB\nc\nD\ne\n", 1) == "a\nb\nc\nd\ne\n"
+}
+
+test "partial, clipped, out-of-range and absent changes cannot provide a replacement" {
+    let old = "a\nb\nc\n"
+    let now = "a\nB\nc\n"
+    assert restore_fixture(old, now, 1, 1, 2).restore.is_none()
+    assert restore_fixture(old, now, 1, 2, 20).restore.is_none()
+    assert restore_fixture(old, now, 2).restore.is_none()
+    assert restore_fixture(old, old, 1).restore.is_none()
+    assert restore_fixture(old, "X".repeat(3000), 1).restore.is_none()
+}

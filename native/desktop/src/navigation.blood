@@ -170,6 +170,10 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     }
     if review_page(s) { review_shortcuts(s, mut v) }
     else if s.page == .Reader {
+        let undo = active_hunk(s)
+        if undo != 0 {
+            v.key(.Char('u'), ui.Mods { cmd: true, shift: true }, .Browse(.UndoHunk { serial: s.serial, hunk: undo }))
+        }
         v.key(.Char('w'), ui.Mods { cmd: true, shift: true }, .WrapSource(s.serial))
         if !guest(s) && !s.reader.buffer.range.empty() {
             v.key(.Char('n'), ui.Mods { cmd: true, shift: true }, .ForkSource(s.serial))

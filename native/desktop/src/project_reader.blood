@@ -102,6 +102,7 @@ priv fn read_project(mut s: State, q: wire.ProjectRequest, move data: wire.Proje
     buffer.read_only = true
     let deleted = !data.files.is_empty() && data.files[0].status == "deleted"
     s.reader = Reader { buffer: move buffer, thread: s.thread, project: s.project, title, source, diff,
+        comparison: data.comparison.clone(), hunks: data.hunks.clone(),
         mode: q.mode.clone(), path: q.path.clone(), back: .Files, start: q.start, next: data.next, deleted,
         language: if diff { "diff" } else { extension(q.path) }, added: data.added, removed: data.removed,
         version: data.version.clone(), writable: !diff && data.writable && !data.version.is_empty() }
@@ -118,10 +119,11 @@ priv fn project_toolbar(s: State, mut v: ui.View<Msg>, width: f32) {
     let r = s.reader
     v.row("file-actions", ui.Box { h: .Fixed(34.0), align: .Center, gap: 5.0 }) { mut v =>
         if r.diff {
+            let undo = active_hunk(s)
             comparison(mut v, r, "combined", "All", 45.0)
             comparison(mut v, r, "staged", "Staged", 70.0)
             comparison(mut v, r, "unstaged", "Unstaged", 88.0)
-            if width > 700.0 || (r.start <= 1 && r.next == 0) {
+            if width > 789.0 || (r.start <= 1 && r.next == 0 && (undo == 0 || width > 640.0)) {
                 label(mut v, "added", "+${r.added}", 12.5, PRIMARY, ui.FACE_MONO)
                 label(mut v, "removed", "−${r.removed}", 12.5, DANGER, ui.FACE_MONO)
             }
@@ -134,6 +136,10 @@ priv fn project_toolbar(s: State, mut v: ui.View<Msg>, width: f32) {
             if r.next != 0 {
                 command_button(mut v, "next", "chevron-right", "More lines",
                     .Browse(.Compare { mode: r.mode.clone(), start: r.next }), .Plain, .Hug, 31.0)
+            }
+            if undo > 0 {
+                command_button(mut v, "undo", "undo-2", "Preview undo",
+                    .Browse(.UndoHunk { serial: s.serial, hunk: undo }), .Quiet, .Hug, 31.0)
             }
             if !r.deleted {
                 command_button(mut v, "file", "file-code", "Open file", .Browse(.ViewFile), .Plain, .Hug, 31.0, true)

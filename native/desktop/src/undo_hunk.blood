@@ -1,0 +1,72 @@
+namespace studio
+
+priv fn undo_hint() -> str { "Undo preview   ·   Save to apply   ·   ${shortcut("Z")} to cancel" }
+
+// The active group is defined by the physical diff rows, including the old
+// and new line numbers. A selection reaching into another hunk is ambiguous.
+priv fn hunk_header(r: Reader, index: u64) -> u64 {
+    if index >= r.buffer.patch.len() { return 0 }
+    let i = index
+    loop {
+        if r.buffer.patch[i].kind == .Hunk { return std.num.max(r.start, 1u64) + i }
+        if i == 0 { return 0 }
+        i -= 1
+    }
+}
+
+priv fn active_hunk(s: State) -> u64 {
+    let r = s.reader
+    if s.page != .Reader || !r.diff || !r.buffer.read_only || !reader_allowed(s, s.serial) ||
+        r.comparison.len() != 64 || r.mode == "staged" || r.hunks.is_empty() || r.deleted ||
+        !s.files.queued.op.is_empty() { return 0 }
+    let allowed = for p in s.catalog.projects { if p.id == s.project { break p.write } } else { false }
+    if !allowed { return 0 }
+    let sel = r.buffer.range
+    let row = code_index(r.buffer.rows, sel.start())
+    let id = hunk_header(r, row)
+    if id == 0 || !r.hunks.contains(id) { return 0 }
+    if !sel.empty() && hunk_header(r, code_index(r.buffer.rows, sel.end() - 1)) != id { return 0 }
+    id
+}
+
+priv fn prepare_undo(mut s: State, serial: u64, hunk: u64) {
+    if serial != s.serial || locked(s) || hunk == 0 || active_hunk(s) != hunk { return }
+    let q = wire.ProjectRequest { op: "diff", project: s.project, path: s.reader.path.clone(),
+        mode: s.reader.mode.clone(), start: std.num.max(s.reader.start, 1u64), limit: 500,
+        comparison: s.reader.comparison.clone(), hunk }
+    request_file(mut s, move q)
+}
+
+priv fn apply_undo_preview(mut s: State, q: wire.ProjectRequest, move data: wire.ProjectResponse) {
+    if q.hunk == 0 || active_hunk(s) != q.hunk || s.reader.path != q.path || s.reader.mode != q.mode ||
+        q.comparison != s.reader.comparison || q.project != s.project || data.comparison != q.comparison ||
+        !data.hunks.contains(q.hunk) || !data.ok || !data.writable || data.version.len() != 64 {
+        s.notice = "The comparison changed. Select the hunk again."
+        return
+    }
+    let .Some(change) = data.restore else { s.notice = "No undo preview for this change."; return }
+    if change.start > change.end || change.end > data.text.len() ||
+        ui.doc.boundary(data.text, change.start, .Before) != change.start ||
+        ui.doc.boundary(data.text, change.end, .After) != change.end ||
+        data.text.len() - (change.end - change.start) + change.replacement.len() > 524_288 {
+        s.notice = "Open this file to review the change manually."
+        return
+    }
+    let contents = data.text.clone()
+    let b = code_open(move data.text, q.path, s.serial + 1)
+    if !b.supported || !code_check(change.replacement) { s.notice = "This change cannot be edited."; return }
+    b.range = ui.FieldSelection { anchor: change.start, caret: change.end }
+    let mark = change.start + change.replacement.len()
+    let span = b.range
+    code_replace(mut b, span, change.replacement.clone())
+    if b.doc.text() == contents { s.notice = "The hunk could not be prepared."; return }
+    b.range = ui.FieldSelection { anchor: change.start, caret: mark }
+    let row = code_index(b.rows, change.start)
+    b.first = if row > 6 { row - 6 } else { 0 }
+    b.notice = undo_hint()
+    s.serial += 1
+    s.reader = Reader { buffer: move b, saved: move contents, project: q.project, thread: s.thread,
+        title: q.path.clone(), source: q.path.clone(), path: q.path.clone(), language: extension(q.path),
+        back: .Files, writable: true, version: data.version.clone() }
+    s.notice = ""
+}
