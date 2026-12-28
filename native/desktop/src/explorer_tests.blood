@@ -115,10 +115,11 @@ test "editing requires both registry permissions and a valid version from this e
     s.reader.version = "b".repeat(64)
     assert !valid_save(s, q)
     s.reader.version = q.version.clone()
+    s.resume_after = .Some(.Back)
     browse_reply(mut s, task, std.json.encode(wire.ProjectResponse { ok: true, writable: true,
         version: "c".repeat(64), note: "Saved. Private cleanup could not be synced." }))
     assert !file_dirty(s) && s.reader.version == "c".repeat(64) && s.reader.just_saved
-    assert s.notice.contains("cleanup")
+    assert s.notice.contains("cleanup") && s.resume_after.is_none()
     event(mut s, .Back)
     assert s.page == .Files && s.files.queued.op == "tree"
 }

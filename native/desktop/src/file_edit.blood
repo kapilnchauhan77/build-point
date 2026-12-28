@@ -71,6 +71,9 @@ priv fn saved_file(mut s: State, q: wire.ProjectRequest, data: wire.ProjectRespo
     s.reader.just_saved = true
     s.files.refresh = true
     s.notice = data.note.clone()
+    // A completed exchange can report an issue cleaning up the private
+    // staging folder. Keep this confirmation readable and release the dialog.
+    if !s.notice.is_empty() { s.resume_after = .None }
 }
 
 priv fn keep_editing(mut s: State, mut cmds: ui.Cmds<Msg>) {
