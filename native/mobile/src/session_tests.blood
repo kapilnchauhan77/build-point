@@ -25,6 +25,8 @@ priv fn sign_in_for(mut state: State, grant: wire.Response, now: u64) -> str
     let initial = respond(mut state, Head { route: .Feed }, Form {}, now)?
     assert opaque(initial.cookie) && initial.body.contains("Invitation link")
     assert initial.body.contains("Share → Copy link") && initial.body.contains("SSH tunnel")
+    assert initial.body.contains("Mobile control → Copy owner code") && initial.body.contains("one-time code")
+    assert initial.body.contains("type=\"password\"") && initial.body.contains("autocomplete=\"off\"")
     let head = Head { route: .Join, cookie: initial.cookie.clone() }
     let form = Form { csrf: state.sessions[0].csrf.clone(), token: grant.token.clone() }
     let signed = respond(mut state, head, form, now)?

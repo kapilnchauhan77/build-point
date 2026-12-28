@@ -81,6 +81,8 @@ priv fn current_folder(s: State) -> str {
     ""
 }
 
+priv const MOBILE_URL: str = "http://127.0.0.1:6779/mobile/"
+
 priv fn phone_ready(s: State) -> bool {
     s.page == .Mobile && s.server && s.server_live && !guest(s)
 }
@@ -152,7 +154,7 @@ priv fn tool(mut s: State, op: str) {
     if op == "terminal" || op == "reveal" {
         if s.page != .Tools || current_folder(s).is_empty() { s.notice = "Choose a project first."; return }
     }
-    if op == "pair" || op == "unpair" {
+    if op == "pair" || op == "unpair" || op == "mobile-window" {
         if !phone_ready(s) { s.notice = "Start mobile access first."; return }
         if op == "pair" {
             if s.thread == 0 { s.notice = "Open a thread first."; return }
@@ -236,6 +238,16 @@ priv fn configure(s: State, op: str) -> Task {
                 (s.files.queued.op != "save" || valid_save(s, s.files.queued)) {
                 task.name = "project"
                 task.input = std.json.encode(s.files.queued)
+            }
+        },
+        "mobile-window" => {
+            if phone_ready(s) {
+                // Reuse the detached private browser so pairing remains a
+                // separate desktop action. Never pass editable input or codes.
+                task.op = "open"
+                task.name = "browser"
+                task.args = ["--stdin"]
+                task.input = MOBILE_URL
             }
         },
         "pair" | "unpair" => {
@@ -391,7 +403,7 @@ priv fn consume(mut s: State, task: Task, raw: str) needs { std.sys.Process, std
     s.notice = ""
     match task.op {
         "pair" => owner_code(mut s, reply.token),
-        "unpair" => s.notice = "Owner phone access ended. Guest invitations are unchanged.",
+        "unpair" => s.notice = "Owner code and session revoked. Guest invitations are unchanged.",
         "folder" => s.path = move reply.path,
         "reveal" => s.notice = "Opened the project folder.",
         "terminal" => s.notice = "Opened a terminal in this project.",

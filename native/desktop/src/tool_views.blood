@@ -60,45 +60,61 @@ priv fn account_setup(s: State, mut v: ui.View<Msg>) {
 
 priv fn mobile_view(s: State, mut v: ui.View<Msg>) {
     let style = card(mut v)
-    v.col("mobile", ui.Box { style, gap: 14.0, pad: ui.Insets.all(18.0) }) { mut v =>
-        title(mut v, "title", if s.server_live { "Mobile access is on" } else { "Mobile access is off" }, 19.0)
-        help(mut v, "about", "The local server listens only on this computer. Closing this app stops it.")
-        v.row("run", row()) { mut v =>
-            if s.server_live {
-                action(mut v, "stop", "Stop server", .Fixed(139.0), .Mobile, .Danger)
+    let live = phone_ready(s)
+    v.col("mobile", ui.Box { style, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.row("run", row(10.0)) { mut v =>
+            icon(mut v, "phone", "smartphone", 18.0, if live { PRIMARY } else { MUTED })
+            title(mut v, "title", if live { "Mobile access is on" } else { "Mobile access is off" }, 18.0)
+            gap(mut v, "gap")
+            if live {
+                action(mut v, "stop", "Stop server", .Fixed(116.0), .Mobile, .Danger)
             } else {
-                action(mut v, "start", "Start server", .Fixed(143.0), .Mobile, .Primary)
+                action(mut v, "start", "Start server", .Fixed(116.0), .Mobile, .Primary)
             }
+        }
+        help(mut v, "about", "This server is local. Stopping it or quitting Build Point ends all mobile sessions.")
+        if live {
+            v.row("trial", row(14.0)) { mut v =>
+                action(mut v, "open", "Open private window", .Fixed(176.0), .Tool("mobile-window"), .Active)
+                label(mut v, "address", MOBILE_URL, 14.0, BLUE, ui.FACE_MONO)
+            }
+            help(mut v, "preview", "Choose Phone for a narrow view. Return here to copy your owner code.")
+        } else {
+            help(mut v, "preview", "Start the server to try the mobile site in a private window on this computer.")
         }
     }
-    kicker(mut v, "instructions", "CONNECT THROUGH SSH")
-    help(mut v, "one", "Forward port 6779 on your phone to 127.0.0.1:6779 on this computer.")
-    label(mut v, "address", "http://127.0.0.1:6779/mobile/", 14.0, BLUE, ui.FACE_MONO)
-    if s.server_live {
-        kicker(mut v, "owner", "MY PHONE")
-        if s.thread != 0 {
-            let who = short(thread_name(s, s.thread), 40)
-            label(mut v, "owner-thread", who, 16.0, TEXT, ui.FACE_MEDIUM)
-            let a = short(active_alias(s, "claude"), 18)
-            let b = short(active_alias(s, "codex"), 18)
-            help(mut v, "owner-accounts", "Claude  ·  $a      Codex  ·  $b")
-            help(mut v, "power", "Approve provider tasks and cancel work in this thread for 15 minutes.")
-            help(mut v, "warning", "Keep this code private. A new code ends previous owner access.")
-        } else {
-            help(mut v, "need", "Open a thread before pairing your phone.")
-        }
-        v.row("pair", row()) { mut v =>
+    if live {
+        v.col("owner", ui.Box { style, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            kicker(mut v, "scope", "OWNER ACCESS   ·   15 MINUTES")
             if s.thread != 0 {
-                action(mut v, "issue", "Copy owner code", .Fixed(175.0), .Tool("pair"), .Primary)
+                let who = short(thread_name(s, s.thread), 40)
+                label(mut v, "owner-thread", who, 16.0, TEXT, ui.FACE_MEDIUM)
+                let a = short(active_alias(s, "claude"), 18)
+                let b = short(active_alias(s, "codex"), 18)
+                help(mut v, "owner-accounts", "Claude  ·  $a      Codex  ·  $b")
+                help(mut v, "power", "Start, approve or cancel tasks in this thread. Keep your owner code private.")
+                help(mut v, "use", "Paste it into the mobile sign-in form within two minutes. It works once.")
+            } else {
+                help(mut v, "need", "Open a thread before copying an owner code.")
             }
-            action(mut v, "unpair", "End owner access", .Fixed(177.0), .Tool("unpair"), .Danger)
+            v.row("pair", row()) { mut v =>
+                if s.thread != 0 {
+                    action(mut v, "issue", "Copy owner code", .Fixed(162.0), .Tool("pair"), .Primary)
+                }
+                action(mut v, "unpair", "End owner access", .Fixed(167.0), .Tool("unpair"), .Danger)
+            }
+            help(mut v, "revoke", "Ending access or copying a new code revokes the previous code and session.")
         }
+    }
+    v.col("phone", ui.Box { gap: 8.0 }) { mut v =>
+        kicker(mut v, "instructions", "ON YOUR PHONE")
+        help(mut v, "one", "Use SSH to forward 127.0.0.1:6779 on your phone to the same address here.")
+        if !live { label(mut v, "address", MOBILE_URL, 14.0, BLUE, ui.FACE_MONO) }
     }
     if s.thread != 0 {
-        kicker(mut v, "guests", "GUEST ACCESS")
-        help(mut v, "invite", "Use a separate invitation for each guest. Revoke it in Share.")
-        v.row("share", row()) { mut v =>
-            action(mut v, "go", "Share this thread", .Fixed(158.0), .Show(.Share), .Active)
+        v.row("share", row(12.0)) { mut v =>
+            action(mut v, "go", "Share this thread", .Fixed(153.0), .Show(.Share), .Active)
+            help(mut v, "invite", "Invite or revoke guests separately in Share.")
         }
     }
 }

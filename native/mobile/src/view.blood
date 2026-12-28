@@ -41,8 +41,8 @@ priv fn login(csrf: str, notice: str) -> str {
         <section class="login">
         <small>Private access</small>
         <h1>Open a thread</h1>
-        <p>Paste the full link from <strong>Share → Copy link</strong>.
-        Only the host connected by your SSH tunnel checks the invitation.</p>
+        <p>Paste your one-time code from <strong>Mobile control → Copy owner code</strong>
+        or a guest invitation from <strong>Share → Copy link</strong>.</p>
         ${flash(notice)}
         <form method="post" action="/mobile/join" autocomplete="off">
         <input type="hidden" name="csrf" value="$csrf">
@@ -50,7 +50,7 @@ priv fn login(csrf: str, notice: str) -> str {
         <input type="password" name="token" id="token" autocomplete="off" autocapitalize="none"
             autocorrect="off" spellcheck="false" maxlength="256" minlength="64" required>
         <button class="button" type="submit">Open thread <span aria-hidden="true">→</span></button></form>
-        <p class="hint">Access lasts up to 15 minutes. Owner codes work once.</p>
+        <p class="hint">Check the local address or SSH tunnel before pasting. Access lasts up to 15 minutes.</p>
         </section>
         """)
 }

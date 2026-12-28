@@ -21,7 +21,7 @@ priv fn effects(mut s: State, host: u64) -> bool needs { ui.WindowHost, Machine 
         s.copied = host != 0 && ui.WindowHost.clipboard_write(host, bytes.view_of()) == 1
         s.copy_now = ""
         s.notice = if !s.copied { "Clipboard unavailable." }
-            else if s.page == .Mobile { "Owner code copied. Paste it on your phone within two minutes." }
+            else if s.page == .Mobile { "Owner code copied. Paste it into the mobile sign-in form within two minutes." }
             else { "Copied." }
         if s.copied { s.copy_until = std.sys.Clock.now() + 1_700_000_000 }
         redraw = true
@@ -242,6 +242,7 @@ priv fn mobile(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
         if flow != .More || !s.server || guest(s) { break }
     }
     server.abort()
+    if !s.server && s.page == .Mobile { s.notice = "" }
     s.server_live = false
     s.server = false
     r.invalidate_all()

@@ -184,6 +184,42 @@ test "phone pairing is only available to the local owner with an open thread and
     assert configure(s, "pair").name.is_empty()
 }
 
+test "mobile window uses only the live local service in a detached private browser" {
+    let s = State { page: .Mobile, thread: 17, server: true, draft: "Keep this", url: "https://example.org/",
+        sources: ["https://example.org/a", "https://example.org/b"], find: "Private search", link: "Private invite" }
+    event(mut s, .Tool("mobile-window"))
+    assert s.aux.queued.is_empty() && configure(s, "mobile-window").name.is_empty()
+    s.server_live = true
+    s.token = "guest"
+    event(mut s, .Tool("mobile-window"))
+    assert s.aux.queued.is_empty() && configure(s, "mobile-window").name.is_empty()
+    s.token = ""
+    event(mut s, .Tool("mobile-window"))
+    let request = configure(s, s.aux.queued)
+    assert request.name == "browser" && request.op == "open"
+    assert request.args.len() == 1 && request.args[0] == "--stdin"
+    assert request.input == "http://127.0.0.1:6779/mobile/"
+    assert s.copy_now.is_empty() && s.pending.op.is_empty() && s.draft == "Keep this"
+    assert s.link == "Private invite" && s.url == "https://example.org/" && s.find == "Private search"
+    assert configure(s, "agent").name.is_empty() && configure(s, "open").name.is_empty()
+    s.server = false
+    assert configure(s, "mobile-window").name.is_empty()
+    s.server = true
+    show(mut s, .Browser)
+    assert configure(s, "mobile-window").name.is_empty()
+}
+
+test "opening a local mobile window never grants access or needs an owner code" {
+    let s = State { page: .Mobile, server: true, server_live: true }
+    event(mut s, .Tool("mobile-window"))
+    assert configure(s, s.aux.queued).name == "browser" && s.copy_now.is_empty()
+    assert configure(s, "pair").name.is_empty() && configure(s, "unpair").name == "mobile"
+    s.aux.queued = ""
+    s.aux.running = true
+    event(mut s, .Tool("mobile-window"))
+    assert s.aux.queued.is_empty()
+}
+
 test "a one-use phone code stays out of the draft and guest invitation" {
     let s = State { thread: 1, draft: "unrelated text", server: true, server_live: true, page: .Mobile }
     let code = "owner-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

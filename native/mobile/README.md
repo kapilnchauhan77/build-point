@@ -4,6 +4,16 @@ The optional `build-point-mobile` process serves one thread per browser session.
 
 The server and permission checks run in Blood on the computer that owns the project. The phone uses HTML forms and CSS without JavaScript.
 
+## Try the mobile site on this computer
+
+1. Open a thread, choose **Tools → Mobile control**, then **Start server**.
+2. Choose **Open private window**. Build Point opens [the local mobile site](http://127.0.0.1:6779/mobile/) in a separate, temporary browser. Choose **Phone** for a narrow page. This trial uses the actual thread and permissions. Anything you post or approve takes effect.
+3. Return to **Mobile control**, check the thread and accounts, then choose **Copy owner code**. This ends any previous owner session and cancels any unused code. Keep the code private.
+4. Check the local address in the private window. Paste the code into the password field within two minutes and choose **Open thread**. The code works once. You can see your paired thread without sending a message or starting a task.
+5. Choose **End owner access** on the desktop to revoke the owner code, session and pending confirmations. Reload the private window to see the sign-in screen. You can also choose **Sign out** in the paired window. Close the private window when finished.
+
+**Stop server** ends all mobile sessions. Existing guest invitations remain valid when you restart the server. Revoke individual invitations in **Share**. Closing a browser window alone does not revoke access or stop tasks.
+
 ## Connect the phone
 
 1. On the host, open the thread in Build Point. In **Mobile control**, start mobile access. Alternatively, run `build-point-mobile` in the foreground as the same local account with the same app profile. Keep the service running while the phone is connected.
