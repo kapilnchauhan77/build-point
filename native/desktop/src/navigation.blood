@@ -29,6 +29,7 @@ priv fn focus_entry(s: State, mut cmds: ui.Cmds<Msg>) {
         cmds.focus(if s.code.is_empty() { invite_card(s).child("person") } else { invite_primary(s) })
         return
     }
+    if s.page == .Accounts { login_focus(s, mut cmds); return }
     if s.page == .Messages { cmds.focus(search_messages_id()); return }
     if s.page == .Files { cmds.focus(file_search_id()); return }
     let name = match s.page {

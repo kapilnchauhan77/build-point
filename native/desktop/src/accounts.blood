@@ -1,0 +1,195 @@
+namespace studio
+
+// Browsing another provider never changes the thread's routing. A committed
+// selection still goes through the owner's existing select_login operation.
+@derive(Copy, Eq)
+priv enum LoginPage { List, Link, Retire }
+
+priv struct LoginMenu {
+    page: LoginPage = .List
+    position: u64 = 0
+    added: str = ""
+    busy: bool = false
+}
+
+priv enum LoginAction {
+    Open { agent: str }, Provider { agent: str }, Focus { at: u64 },
+    Link, Folder, Ready, Browse, Attach, Retire { name: str }, Confirm, Cancel, Returned
+}
+
+priv fn login_panel(s: State) -> ui.Id {
+    chat_id().child("panel-${heading(s)}").child("logins")
+}
+
+priv fn login_tab(s: State) -> ui.Id { login_panel(s).child("providers").child(provider(s)) }
+priv fn login_add(s: State) -> ui.Id { login_panel(s).child("bar").child("link") }
+priv fn login_form(s: State) -> ui.Id { login_panel(s).child("setup") }
+
+priv fn login_row(s: State, at: u64) -> ui.Id {
+    login_panel(s).child("rows").child("row-$at").child("choose")
+}
+
+priv fn login_names(s: State) -> Vec<str> {
+    let prefix = "${provider(s)}/"
+    let names: Vec<str> = []
+    for value in s.accounts {
+        if value.starts_with(prefix) && value.len() > prefix.len() {
+            names.push(value[prefix.len()..value.len()].clone())
+        }
+    }
+    names
+}
+
+priv fn login_position(s: State, name: str) -> u64 {
+    if name.is_empty() { return 0 }
+    let rows = login_names(s)
+    for i in 0..rows.len() { if rows[i] == name { return i } }
+    0
+}
+
+priv fn thread_alias(s: State) -> str {
+    if s.aux.claude { s.claude.clone() } else { s.codex.clone() }
+}
+
+priv fn login_clear(mut s: State) {
+    s.logins = LoginMenu {}
+    s.account = ""
+    s.path = ""
+    s.notice = ""
+}
+
+priv fn login_focus(s: State, mut cmds: ui.Cmds<Msg>) {
+    match s.logins.page {
+        .List => cmds.focus(login_add(s)),
+        .Link => cmds.focus(login_form(s).child("alias")),
+        .Retire => cmds.focus(login_form(s).child("actions").child("cancel")),
+    }
+}
+
+priv fn login_cancel(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.logins.busy { return }
+    let restore = s.logins.page == .Retire
+    let at = s.logins.position
+    login_clear(mut s)
+    s.logins.position = at
+    if restore && s.thread != 0 { cmds.focus(login_row(s, at)) }
+    else { login_focus(s, mut cmds) }
+}
+
+priv fn login_alias_valid(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
+    let name = s.account.trim()
+    if name.len() > 48 || !alias_ok(name) || name.contains(".") {
+        s.notice = "Use 1–48 letters, digits, dashes or underscores. Start with a letter or digit."
+    } else if s.accounts.contains("${provider(s)}/$name") {
+        s.notice = "This login is already linked. Choose another alias or select it in Accounts."
+    } else { return true }
+    cmds.focus(login_form(s).child("alias"))
+    false
+}
+
+priv fn login_ready(s: State, mut cmds: ui.Cmds<Msg>) -> bool {
+    let path = s.path.trim()
+    if path.len() > 1 && path.len() <= 4096 && path.starts_with("/") && !path.ends_with("/") &&
+        !path.contains("\0") && !path.contains("\r") && !path.contains("\n") { return true }
+    cmds.focus(login_form(s).child("location").child("directory"))
+    false
+}
+
+priv fn login_tool(mut s: State, op: str) {
+    if s.aux.running || !s.aux.queued.is_empty() {
+        s.notice = "Wait for the current action to finish, then try again."
+        return
+    }
+    tool(mut s, op)
+    s.logins.busy = s.aux.queued == op
+}
+
+priv fn login_action(mut s: State, move action: LoginAction, mut cmds: ui.Cmds<Msg>) {
+    if guest(s) || s.ended || !s.remote.is_empty() { return }
+    if action is .Open { agent } {
+        if locked(s) || s.page != .Chat || (agent != "claude" && agent != "codex") { return }
+        s.aux.claude = agent == "claude"
+        show(mut s, .Accounts)
+        cmds.focus(login_tab(s))
+        return
+    }
+    if s.page != .Accounts { return }
+    if action is .Returned {
+        s.logins.busy = false
+        if s.nav.search { return }
+        if s.logins.page == .List && !s.logins.added.is_empty() && s.thread != 0 {
+            cmds.focus(login_row(s, s.logins.position))
+        } else if s.logins.page == .Link {
+            cmds.focus(login_form(s).child("location").child("directory"))
+        } else { login_focus(s, mut cmds) }
+        return
+    }
+    if s.logins.busy || s.nav.search { return }
+    let list = s.logins.page == .List
+    let setup = s.logins.page == .Link
+    let review = action is .Ready
+    match move action {
+        .Open { .. } | .Returned => {},
+        .Provider { agent } => if (list || setup) && (agent == "claude" || agent == "codex") {
+            if setup && provider(s) != agent { s.path = "" }
+            s.aux.claude = agent == "claude"
+            s.logins.position = login_position(s, thread_alias(s))
+            s.logins.added = ""
+            s.notice = ""
+            if list { cmds.focus(login_tab(s)) }
+            else { login_focus(s, mut cmds) }
+        },
+        .Focus { at } => if list && at < login_names(s).len() {
+            s.logins.position = at
+            if s.thread != 0 { cmds.focus(login_row(s, at)) }
+            else { cmds.focus(login_add(s)) }
+        },
+        .Link => if list {
+            let at = s.logins.position
+            login_clear(mut s)
+            s.logins = LoginMenu { page: .Link, position: at }
+            login_focus(s, mut cmds)
+        },
+        .Folder => if setup && login_alias_valid(mut s, mut cmds) {
+            s.notice = ""
+            cmds.focus(login_form(s).child("location").child("directory"))
+        },
+        .Ready | .Attach => if setup && login_alias_valid(mut s, mut cmds) {
+            if !login_ready(s, mut cmds) {
+                s.notice = "Enter the full path to an existing private folder or choose Browse."
+            } else if review {
+                s.notice = ""
+                cmds.focus(login_form(s).child("actions").child("attach"))
+            } else { login_tool(mut s, "attach") }
+        },
+        .Browse => if setup { login_tool(mut s, "folder") },
+        .Retire { name } => if list && s.accounts.contains("${provider(s)}/$name") {
+            login_clear(mut s)
+            s.logins = LoginMenu { page: .Retire, position: login_position(s, name) }
+            s.account = move name
+            login_focus(s, mut cmds)
+        },
+        .Confirm => if s.logins.page == .Retire && s.accounts.contains("${provider(s)}/${s.account}") {
+            login_tool(mut s, "unlink")
+        },
+        .Cancel => if !list { login_cancel(mut s, mut cmds) },
+    }
+}
+
+priv fn login_result(mut s: State, op: str) {
+    if s.page != .Accounts { return }
+    if op == "accounts" {
+        if s.logins.page == .List { s.logins.position = login_position(s, thread_alias(s)) }
+        return
+    }
+    let name = s.account.trim()
+    login_clear(mut s)
+    if op == "attach" {
+        s.logins.position = login_position(s, name)
+        s.logins.added = move name
+    } else {
+        // Retain the alias in drafts. Silently switching to another login
+        // would change the intended recipient of an unsent message.
+        s.notice = "Alias retired. Choose another login for any thread using it."
+    }
+}

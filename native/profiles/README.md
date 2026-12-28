@@ -10,6 +10,14 @@ Wait for any work using an account to finish before removing it. Removal deletes
 
 ## Local interface
 
+Open **Accounts** with Ctrl+, or Command+, on Mac. Left and Right choose
+Claude or Codex. Use arrow keys or Page Up and Page Down to browse aliases.
+Press Enter on a login to select it for this thread. **Link login** opens
+a form for a short name and a provider folder. Linking a new alias leaves
+the current selection unchanged. **Retire** asks for confirmation and
+initially focuses **Cancel**. To switch providers while composing, click
+the current login below the draft.
+
 In the desktop **Accounts** panel, select a login for an open thread or choose **Use default**. The host saves each provider choice independently. The next window that opens this thread restores those choices. Already open drafts, paired phones, running jobs and retries keep their own selections. Pair a phone again to change its accounts. The desktop blocks new work on a retired selection until you choose an available login. The worker also checks the selected reference before launch.
 
 The local owner can send `{"op":"select_login","thread":7,"project":2,"agent":"claude","account":"team"}` to `build-point-core`. Use a blank account for the default login. A full owner thread read exposes the selected aliases in `claude_account` and `codex_account`, omitting defaults. These preferences apply to the desktop selector. Direct agent requests must still name their intended account explicitly. Guest reads never contain these fields.

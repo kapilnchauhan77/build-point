@@ -1,0 +1,132 @@
+namespace studio
+
+priv fn sample_logins() -> State {
+    let s = State { project: 1, thread: 7, live: true, reload: false, instance: "fixture",
+        draft: "First draft\nwith a second line", targets: ["claude", "codex"], claude: "a", codex: "b" }
+    for id in ["claude", "codex"] {
+        for name in ["a", "b", "c", "d", "e", "f", "g"] { s.accounts.push("$id/$name") }
+    }
+    event(mut s, .Show(.Accounts))
+    s.aux.queued = ""
+    s
+}
+
+test "Account menu switching providers never selects a login or sends a draft" {
+    let s = sample_logins()
+    let text = s.draft.clone()
+    event(mut s, .Login(.Provider("codex")))
+    assert provider(s) == "codex" && s.logins.position == 1
+    event(mut s, .Login(.Focus(6)))
+    assert s.logins.position == 6 && s.pending.op.is_empty()
+    assert s.codex == "b" && s.claude == "a" && s.draft == text
+    event(mut s, .UseAlias("codex/g"))
+    let q = next_request(mut s, 1)
+    assert q.op == "select_login" && q.thread == 7 && q.project == 1 && q.agent == "codex" && q.account == "g"
+    assert s.codex == "b"
+    assert receive(mut s, q, wire.Response { ok: true, project: 1, thread: 7 }, 2)
+    assert s.codex == "g" && s.claude == "a"
+    event(mut s, .Back)
+    switch_to(mut s, 1, 12)
+    event(mut s, .Draft("Other thread"))
+    assert s.codex.is_empty() && s.claude.is_empty() && s.targets.is_empty()
+    switch_to(mut s, 1, 7)
+    assert s.draft == text && s.targets == ["claude", "codex"] && s.codex == "g" && s.claude == "a"
+    assert s.pending.op.is_empty()
+    event(mut s, .Login(.Open("codex")))
+    assert s.page == .Accounts && provider(s) == "codex" && s.logins.position == 6
+}
+
+test "Account menu validates inline before linking and leaves the new alias unselected" {
+    let s = sample_logins()
+    let draft = s.draft.clone()
+    event(mut s, .Login(.Link))
+    assert s.logins.page == .Link
+    for invalid in ["", "a", "two words", ".hidden", "dash.dot", "-dash", "!" , "a".repeat(49)] {
+        event(mut s, .Account(invalid.clone()))
+        event(mut s, .Login(.Attach))
+        assert !s.notice.is_empty() && s.aux.queued.is_empty()
+    }
+    event(mut s, .Account("studio-2"))
+    event(mut s, .Path("relative"))
+    event(mut s, .Login(.Attach))
+    assert !s.notice.is_empty() && s.aux.queued.is_empty()
+    event(mut s, .Path("/fixture/demo-a"))
+    event(mut s, .Login(.Ready))
+    assert s.aux.queued.is_empty() && s.notice.is_empty()
+    event(mut s, .Login(.Attach))
+    assert s.aux.queued == "attach" && s.logins.busy
+    event(mut s, .Login(.Provider("codex")))
+    event(mut s, .Path("/unexpected"))
+    let task = configure(s, "attach")
+    let .Ok(q) = try std.json.decode<AccountCall>(task.input) else { assert false; return }
+    assert q.confirmed && q.op == "add" && q.name == "studio-2" && q.path == "/fixture/demo-a" && q.provider == "claude"
+    s.aux.queued = ""
+    s.accounts.push("claude/studio-2")
+    login_result(mut s, "attach")
+    event(mut s, .Login(.Returned))
+    assert s.logins.page == .List && s.logins.position == 7 && s.logins.added == "studio-2"
+    assert s.path.is_empty() && s.account.is_empty() && s.claude == "a" && s.codex == "b"
+    assert s.draft == draft && s.pending.op.is_empty()
+}
+
+test "Account menu keeps retirement explicit, permits cancellation and blocks stale or guest actions" {
+    let s = sample_logins()
+    event(mut s, .Login(.Confirm))
+    assert s.aux.queued.is_empty()
+    event(mut s, .Login(.Retire("b")))
+    assert s.logins.page == .Retire && s.aux.queued.is_empty()
+    event(mut s, .Back)
+    event(mut s, .Login(.Confirm))
+    assert s.logins.page == .List && s.aux.queued.is_empty() && s.account.is_empty()
+    event(mut s, .Login(.Link))
+    event(mut s, .Account("short"))
+    event(mut s, .Path("/fixture/demo-b"))
+    event(mut s, .Back)
+    assert s.path.is_empty() && s.account.is_empty() && s.page == .Accounts
+    event(mut s, .Back)
+    s.token = "fixture"
+    event(mut s, .Login(.Open("claude")))
+    event(mut s, .Show(.Accounts))
+    event(mut s, .Login(.Link))
+    assert s.page == .Chat && s.aux.queued.is_empty() && s.pending.op.is_empty()
+}
+
+priv fn account_test_draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    v.stack("desktop", ui.Box { h: .Fill }) { mut v =>
+        v.row("window", ui.Box { h: .Fill }) { mut v =>
+            workspace(s, mut v, 667.0, false)
+        }
+    }
+}
+
+test "Account menu native Tab and arrows keep login focus inside a compact provider list" {
+    provide { ui.WindowHost } {
+        let s = sample_logins()
+        let w = ui.Scene.open<Msg>(512, 667.0, 605.0)
+        let shell = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, account_test_draw)
+        w.input_with(mut s, .Focus { id: login_add(s) }, account_test_draw, composer_test_on)
+        assert w.focused() == login_add(s)
+        w.input_with(mut s, .Key { key: .Right, mods: ui.Mods {} }, account_test_draw, composer_test_on)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, account_test_draw)
+        assert provider(s) == "codex" && w.focused() == login_tab(s)
+        w.input_with(mut s, .Key { key: .Left, mods: ui.Mods {} }, account_test_draw, composer_test_on)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, account_test_draw)
+        assert provider(s) == "claude" && w.focused() == login_tab(s)
+        w.input_with(mut s, .Focus { id: login_add(s) }, account_test_draw, composer_test_on)
+        w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods {} }, account_test_draw, composer_test_on)
+        assert w.focused() == login_tab(s)
+        w.input_with(mut s, .Key { key: .Right, mods: ui.Mods {} }, account_test_draw, composer_test_on)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, account_test_draw)
+        assert provider(s) == "codex" && w.focused() == login_tab(s)
+        w.input_with(mut s, .Key { key: .PageDown, mods: ui.Mods {} }, account_test_draw, composer_test_on)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, account_test_draw)
+        assert w.focused() == login_row(s, 5)
+        w.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, account_test_draw, composer_test_on)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, account_test_draw)
+        assert w.focused() == login_row(s, 6)
+        w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, account_test_draw, composer_test_on)
+        assert s.pending.op == "select_login" && s.pending.agent == "codex" && s.pending.account == "g"
+    }
+}

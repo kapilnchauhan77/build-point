@@ -446,13 +446,7 @@ priv fn consume(mut s: State, task: Task, raw: str) needs { std.sys.Process, std
         "accounts" | "attach" | "unlink" => {
             s.accounts = move reply.accounts
             s.refresh_logins = false
-            if task.op == "attach" { s.path = ""; s.notice = "Account reference saved." }
-            if task.op == "unlink" {
-                // Retain the alias in saved drafts so a removed account cannot
-                // silently fall back to another login.
-                s.account = ""
-                s.notice = "Alias retired. Choose a new login for any thread using it."
-            }
+            login_result(mut s, task.op)
         },
         _ => {},
     }

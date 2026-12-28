@@ -34,30 +34,6 @@ priv fn toolbox(s: State, mut v: ui.View<Msg>) {
     help(mut v, "home", "Data    ${short(s.profile, 59)}")
 }
 
-priv fn account_setup(s: State, mut v: ui.View<Msg>) {
-    let style = card(mut v)
-    v.col("settings", ui.Box { style, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
-        title(mut v, "title", "Link an existing login", 17.0)
-        help(mut v, "instructions", "Enter an alias, then choose the provider and its private config folder.")
-        let name = field(mut v)
-        v.field("alias", "Account alias", s.account, name, |move text| .Account(move text))
-        v.row("location", row()) { mut v =>
-            action(mut v, "provider", agent_label(provider(s)), .Fixed(84.0), .ToggleProvider, .Active)
-            let spec = field(mut v, .Fill, 36.0)
-            v.field("directory", "Existing provider folder", s.path, spec, |move text| .Path(move text))
-            action(mut v, "browse", "Browse…", .Fixed(88.0), .Tool("folder"), .Quiet)
-        }
-        v.row("link", row()) { mut v =>
-            action(mut v, "attach", "Link account", .Fixed(129.0), .Tool("attach"), .Primary)
-            let key = "${provider(s)}/${s.account.trim()}"
-            if s.accounts.contains(key) {
-                action(mut v, "unlink", "Retire ${short(s.account, 16)}", .Fixed(205.0), .Tool("unlink"), .Danger)
-            }
-        }
-        help(mut v, "warning", "Retiring an alias is permanent. Login files stay in their original folder.")
-    }
-}
-
 priv fn mobile_view(s: State, mut v: ui.View<Msg>) {
     let style = card(mut v)
     let live = phone_ready(s)

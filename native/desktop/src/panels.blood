@@ -150,55 +150,6 @@ priv fn active_alias(s: State, provider_id: str) -> str {
     if name.is_empty() { "Default" } else { "@$name" }
 }
 
-priv fn profiles(s: State, mut v: ui.View<Msg>) {
-    v.row("provider-list", row()) { mut v =>
-        title(mut v, "title", "Accounts for this thread", 18.0)
-        gap(mut v, "pad")
-        action(mut v, "check", "Check CLIs", .Fixed(114.0), .Tool("providers"), .Quiet, 32.0)
-    }
-    let hint = if s.thread == 0 { "Open a thread to choose its accounts. You can link accounts below." }
-        else { "Choices are saved for this thread. Each login resumes its own session." }
-    help(mut v, "hint", hint)
-    for provider_id in ["claude", "codex"] {
-        v.row("current-$provider_id", row(8.0)) { mut v =>
-            label(mut v, "provider", agent_label(provider_id), 14.0, agent_color(provider_id), ui.FACE_MEDIUM)
-            let valid = available_login(s, provider_id)
-            let name = short(active_alias(s, provider_id), 23)
-            label(mut v, "active", if valid { name.clone() } else { "$name unavailable" },
-                14.0, if valid { TEXT } else { DANGER })
-            gap(mut v, "sp")
-            if s.provider_check {
-                let missing = missing_cli(s, provider_id)
-                label(mut v, "installed", if missing { "CLI missing" } else { "CLI found" }, 12.0, if missing { DANGER } else { PRIMARY })
-            }
-            if s.thread > 0 {
-                action(mut v, "reset", "Use default", .Fixed(116.0), .UseAlias("$provider_id/"), .Plain, 32.0)
-            }
-        }
-    }
-    rule(mut v, "line")
-    kicker(mut v, "available", "LOCAL PROFILES")
-    for value in s.accounts {
-        let .Ok(parts) = try value.split_once("/") else { continue }
-        v.row(value, row()) { mut v =>
-            label(mut v, "provider", agent_label(parts.before), 13.0, agent_color(parts.before))
-            label(mut v, "name", parts.after, 14.0, TEXT)
-            gap(mut v, "gap")
-            if s.thread > 0 {
-                let chosen = (parts.before == "claude" && s.claude == parts.after) ||
-                    (parts.before == "codex" && s.codex == parts.after)
-                action(mut v, "choose", if chosen { "Selected" } else { "Select" }, .Fixed(84.0),
-                    .UseAlias(value.clone()), if chosen { .Active } else { .Plain }, 31.0)
-            }
-        }
-    }
-    if s.accounts.is_empty() {
-        help(mut v, "default", "Only default logins are available. You can link more below.")
-    }
-    help(mut v, "privacy", "Each provider uses its own login and separate sessions for each account.")
-    account_setup(s, mut v)
-}
-
 priv fn panel(s: State, mut v: ui.View<Msg>) {
     match s.page {
         .Project | .Thread | .Join | .Browser => entry(s, mut v),

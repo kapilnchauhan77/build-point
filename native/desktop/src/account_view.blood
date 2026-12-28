@@ -1,0 +1,162 @@
+namespace studio
+
+priv fn login_tabs(s: State, mut v: ui.View<Msg>, count: u64) {
+    v.row("providers", row(9.0)) { mut v =>
+        for id in ["claude", "codex"] {
+            let active = id == provider(s)
+            let name = agent_label(id)
+            let found = if !s.provider_check { "CLI unchecked" }
+                else if missing_cli(s, id) { "CLI missing" } else { "CLI found" }
+            command_button(mut v, id, if active { "check" } else { "user-round" }, "$name  ·  $found",
+                .Login(.Provider(id.clone())), if active { .Active } else { .Plain }, .Fill, 38.0)
+            v.on_key(.Left, ui.Mods {}, .Login(.Provider("claude")))
+            v.on_key(.Right, ui.Mods {}, .Login(.Provider("codex")))
+            if active && count > 0 && s.thread != 0 && s.logins.page == .List {
+                v.on_key(.Down, ui.Mods {}, .Login(.Focus(std.num.min(s.logins.position, count - 1))))
+            }
+        }
+    }
+}
+
+priv fn login_setup(s: State, mut v: ui.View<Msg>) {
+    let link = s.logins.page == .Link
+    let name = agent_label(provider(s))
+    if link { login_tabs(s, mut v, 0) }
+    let style = card(mut v)
+    v.col("setup", ui.Box { style, pad: ui.Insets.all(17.0), gap: 11.0 }) { mut v =>
+        if link {
+            title(mut v, "title", "Link a $name login", 18.0)
+            help(mut v, "about", "Choose an existing private config folder. Your current thread keeps its login.")
+            label(mut v, "alias-label", "Account alias", 13.0, TEXT, ui.FACE_MEDIUM)
+            let alias = field(mut v, .Fill, 37.0)
+            v.field("alias", "A short name for this login", s.account, alias, |move text| .Account(move text))
+            v.on_key(.Enter, ui.Mods {}, .Login(.Folder))
+            help(mut v, "syntax", "Up to 48 letters, digits, dashes or underscores. Start with a letter or digit.")
+            label(mut v, "folder-label", "$name config folder", 13.0, TEXT, ui.FACE_MEDIUM)
+            v.row("location", row(9.0)) { mut v =>
+                let spec = field(mut v, .Fill, 37.0)
+                v.field("directory", "Full path to the folder", s.path, spec, |move text| .Path(move text))
+                v.on_key(.Enter, ui.Mods {}, .Login(.Ready))
+                action(mut v, "browse", "Browse…", .Fixed(97.0), .Login(.Browse), .Plain)
+            }
+        } else {
+            title(mut v, "title", "Retire this $name login?", 18.0)
+            label(mut v, "alias", "@${s.account}", 14.0, TEXT, code_face())
+            help(mut v, "warning", "This permanently retires the alias for all threads. You cannot reuse it.")
+            help(mut v, "files", "Login files stay in their folder. Only linked aliases can be retired.")
+        }
+        v.row("actions", row(9.0)) { mut v =>
+            if link { action(mut v, "attach", "Link login", .Fixed(125.0), .Login(.Attach), .Primary, 36.0) }
+            action(mut v, "cancel", "Cancel", .Fixed(99.0), .Login(.Cancel), .Quiet, 36.0)
+            if !link { action(mut v, "retire", "Retire alias", .Fixed(138.0), .Login(.Confirm), .Danger, 36.0) }
+            if s.logins.busy { help(mut v, "busy", "Working…") }
+        }
+    }
+}
+
+priv fn login_option(s: State, mut v: ui.View<Msg>, name: str, i: u64, n: u64) {
+    let id = provider(s)
+    let selected = s.thread != 0 && !s.loading_logins && thread_alias(s) == name
+    let agent = agent_label(id)
+    let caption = if selected { "Selected" } else if s.thread == 0 { "Linked" } else { "Use login" }
+    let tone: Tone = if selected { .Active } else { .Plain }
+    v.row("row-$i", row(7.0)) { mut v =>
+        let style = button_style(mut v, tone)
+        v.row("choose", ui.Box { w: .Fill, h: .Fixed(35.0), style, gap: 8.0, align: .Center,
+            pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            icon(mut v, "mark", if selected { "check" } else { "user-round" }, 15.0, foreground(tone))
+            label(mut v, "name", "@$name", 13.0, foreground(tone), code_face())
+            gap(mut v, "gap")
+            label(mut v, "action", caption, 12.5, foreground(tone), ui.FACE_MEDIUM)
+        }
+        if s.thread != 0 {
+            click(mut v, "$caption  ·  $agent @$name", .UseAlias("$id/$name"), selected)
+            v.on_key(.Up, ui.Mods {}, .Login(.Focus(if i == 0 { n - 1 } else { i - 1 })))
+            v.on_key(.Down, ui.Mods {}, .Login(.Focus((i + 1) % n)))
+            v.on_key(.Left, ui.Mods {}, .Login(.Provider("claude")))
+            v.on_key(.Right, ui.Mods {}, .Login(.Provider("codex")))
+        }
+        action(mut v, "retire", "Retire…", .Fixed(76.0), .Login(.Retire(name.clone())), .Quiet, 32.0)
+        v.describe_click_label("Retire $agent @$name")
+    }
+}
+
+priv fn login_list(s: State, mut v: ui.View<Msg>) {
+    let id = provider(s)
+    let who = agent_label(id)
+    let names = login_names(s)
+    let n = names.len()
+    let size = if v.height() < 685.0 { 5u64 } else if v.height() < 785.0 { 7u64 } else { 9u64 }
+    let last = if n == 0 { 0u64 } else { (n - 1) / size }
+    let page = std.num.min(last, s.logins.position / size)
+    let first = page * size
+    let end = std.num.min(n, first + size)
+    // Link login has initial focus, including when the current provider has
+    // no aliases. The advertised shortcuts must work there immediately.
+    if !s.nav.search {
+        v.key(.Left, ui.Mods {}, .Login(.Provider("claude")))
+        v.key(.Right, ui.Mods {}, .Login(.Provider("codex")))
+    }
+    v.row("bar", row(8.0)) { mut v =>
+        let title_text = if s.thread == 0 { "Local logins" } else { "Logins for ${thread_name(s, s.thread)}" }
+        let heading = fitted(mut v, title_text, 366.0, 18.0, ui.FACE_SEMIBOLD)
+        title(mut v, "title", heading, 18.0)
+        gap(mut v, "sp")
+        action(mut v, "check", "Check CLIs", .Fixed(106.0), .Tool("providers"), .Quiet, 34.0)
+        command_button(mut v, "link", "plus", "Link login", .Login(.Link), .Primary, .Fixed(123.0), 35.0)
+        if n > 0 && s.thread != 0 {
+            v.on_key(.Down, ui.Mods {}, .Login(.Focus(first)))
+            v.on_key(.Up, ui.Mods {}, .Login(.Focus(end - 1)))
+        }
+    }
+    let added = !s.logins.added.is_empty() && s.logins.added != thread_alias(s)
+    let hint = if s.thread == 0 { "Open a thread to choose which logins it uses." }
+        else if added { "Login linked. Select the new login below to use it in this thread." }
+        else { "Your choice applies only to this thread. Each login keeps its own session." }
+    label(mut v, "hint", hint, 13.0, if added { PRIMARY } else { MUTED })
+    v.describe_live_polite()
+    login_tabs(s, mut v, n)
+    if s.thread != 0 {
+        v.row("current", ui.Box { h: .Fixed(34.0), align: .Center, gap: 8.0 }) { mut v =>
+            let current = active_alias(s, id)
+            let valid = available_login(s, id)
+            label(mut v, "name", who, 13.0, agent_color(id), ui.FACE_SEMIBOLD)
+            label(mut v, "active", current, 13.0, if valid { TEXT } else { DANGER }, code_face())
+            if !valid { label(mut v, "missing", "Missing", 12.0, DANGER) }
+            gap(mut v, "sp")
+            action(mut v, "reset", "Use default", .Fixed(102.0), .UseAlias("$id/"),
+                if thread_alias(s).is_empty() && !s.loading_logins { .Active } else { .Plain }, 31.0)
+            v.describe_click_label("Use default $who login")
+        }
+    }
+    separator(mut v, "line")
+    v.row("range", ui.Box { h: .Fixed(30.0), gap: 9.0, align: .Center }) { mut v =>
+        kicker(mut v, "total", "LOCAL LOGINS  ·  $n")
+        gap(mut v, "gap")
+        if page > 0 { action(mut v, "prev", "Previous", .Fixed(84.0), .Login(.Focus(first - size)), .Plain, 30.0) }
+        if last > 0 { help(mut v, "page", "${page + 1} of ${last + 1}") }
+        if page < last { action(mut v, "next", "Next", .Fixed(69.0), .Login(.Focus(end)), .Plain, 30.0) }
+    }
+    if n == 0 {
+        help(mut v, "empty", "No additional $who logins. Choose Link login to add one.")
+        return
+    }
+    if !s.nav.search {
+        if page > 0 { v.key(.PageUp, ui.Mods {}, .Login(.Focus(first - size))) }
+        if page < last { v.key(.PageDown, ui.Mods {}, .Login(.Focus(end))) }
+    }
+    v.col("rows", ui.Box { gap: 4.0 }) { mut v =>
+        for i in first..end { login_option(s, mut v, names[i], i, n) }
+    }
+    if s.thread != 0 {
+        help(mut v, "keys", "Left and Right switch providers. Up and Down move between logins. Enter selects.")
+    }
+}
+
+priv fn profiles(s: State, mut v: ui.View<Msg>) {
+    if guest(s) || s.ended || !s.remote.is_empty() { return }
+    v.col("logins", ui.Box { gap: 10.0 }) { mut v =>
+        if s.logins.page == .List { login_list(s, mut v) }
+        else { login_setup(s, mut v) }
+    }
+}

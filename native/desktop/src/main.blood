@@ -144,6 +144,7 @@ priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
             return .More
         }
         if task.op == "browse" { browse_failed(mut s, task) }
+        if s.page == .Accounts { s.logins.busy = false }
         s.notice = "The tool could not start. Check the installation."
         r.invalidate_all()
         return .More
@@ -195,6 +196,10 @@ priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
         } else if flow == .More && task.page == s.page && task.thread == s.thread {
             s.notice = "The tool stopped before it returned a result."
         }
+    }
+    if flow == .More && task.page == .Accounts && s.page == .Accounts && s.thread == task.thread &&
+        (task.op == "attach" || task.op == "unlink" || task.op == "folder") {
+        let _ = r.send(mut s, ui.app.MAIN, .Login(.Returned), dispatch)
     }
     r.invalidate_all()
     flow

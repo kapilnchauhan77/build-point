@@ -30,7 +30,7 @@ priv enum Msg {
     Compose { thread: u64, edit: ComposeEdit },
     FocusComposer, RecoverDraft { thread: u64 },
     Name { text: str },
-    Account { text: str },
+    Account { text: str }, Login { action: LoginAction },
     Address { text: str },
     Find { text: str },
     Link { text: str },
@@ -42,7 +42,7 @@ priv enum Msg {
     ScrollHistory { anchor: HistoryAnchor }, CopyPart { id: u64, start: u64, end: u64 }, Latest, Detail { id: u64 }, CopyText { id: u64 }, LaunchBrowser, CaptureBrowser,
     Tool { op: str }, EditInput { value: str }, PickSkill { name: str }, PickPlugin { name: str },
     Event { name: str }, Peer { name: str }, UseAlias { value: str },
-    AddContext, ToggleProvider, ToggleBots, Mobile, LoadEarlier,
+    AddContext, ToggleBots, Mobile, LoadEarlier,
     Review { serial: u64, action: ReviewAction }, ReturnLocal, Archive, Restore { id: u64 },
     Quote { id: u64 }, CopyDraft, InspectLink { id: u64, index: u64 }, CheckAccess,
     InspectSources { id: u64 },
@@ -98,6 +98,7 @@ priv struct State {
     submitting: Option<HeldDraft> = .None
     held: Vec<HeldDraft> = []
     account: str = ""
+    logins: LoginMenu = LoginMenu {}
     claude: str = ""
     codex: str = ""
     instance: str = ""
@@ -254,6 +255,10 @@ priv fn show(mut s: State, page: Page) {
         s.editor.find = DraftFind {}
         s.editor.marked = ""
         s.editor.dragging = false
+        if s.page == .Accounts {
+            if s.logins.busy || s.aux.queued == "accounts" { s.aux.queued = "" }
+            s.logins = LoginMenu {}
+        }
         if s.page == .Browser {
             s.url = "https://"
             s.sources = []
@@ -281,7 +286,11 @@ priv fn show(mut s: State, page: Page) {
         if page == .Events { tool(mut s, "rules") }
         if page == .Computer { tool(mut s, "devices") }
         if page == .Extensions { tool(mut s, "inventory") }
-        if page == .Accounts { tool(mut s, "accounts"); s.probe = true }
+        if page == .Accounts {
+            s.logins = LoginMenu { position: login_position(s, thread_alias(s)) }
+            tool(mut s, "accounts")
+            s.probe = true
+        }
     }
     if review_page(s) && (s.review.thread == 0 || (page == .Detail && s.review.message != s.detail)) {
         open_review(mut s)
@@ -605,7 +614,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.nav.cursor = 0
             if s.nav.search { cmds.focus(search_id()) }
         },
-        .ClosePalette => close_palette(mut s),
+        .ClosePalette => {
+            close_palette(mut s)
+            if s.page == .Accounts { login_focus(s, mut cmds) }
+        },
         .Query { text } => if s.nav.search { s.nav.query = move text; s.nav.cursor = 0 },
         .Cursor { down } => if s.nav.search { move_cursor(mut s, down) },
         .Choose { index } => if s.nav.search && !guest(s) && !locked(s) {
@@ -638,9 +650,15 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Compose { thread, edit } => context_typing(mut s, thread, move edit, mut cmds),
         .Context { action } => context_action(mut s, move action, mut cmds),
         .Title { text } => s.title = move text,
-        .Path { text } => s.path = move text,
+        .Path { text } => if s.page != .Accounts || (s.logins.page == .Link && !s.logins.busy) {
+            s.path = move text
+            if s.page == .Accounts { s.notice = "" }
+        },
         .Name { text } => if !locked(s) { forget_code(mut s); s.name = move text },
-        .Account { text } => s.account = move text,
+        .Account { text } => if s.page == .Accounts && s.logins.page == .Link && !s.logins.busy {
+            s.account = move text
+            s.notice = ""
+        },
         .Address { text } => if s.page == .Browser && !guest(s) {
             if s.aux.queued == "agent" || s.aux.queued == "open" { s.aux.queued = "" }
             s.url = move text
@@ -654,6 +672,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Link { text } => s.link = move text,
         .CloseNotice => s.notice = "",
         .Back => if !locked(s) {
+            if s.page == .Accounts && s.logins.page != .List {
+                login_cancel(mut s, mut cmds)
+                return
+            }
             let dest: Page = if s.page == .Reader { s.reader.back } else { .Chat }
             show(mut s, dest)
             if dest == .Files { cmds.focus(file_search_id()) }
@@ -764,15 +786,17 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PickSkill { name } => { s.aux.selection = move name; tool(mut s, "skill") },
         .PickPlugin { name } => { s.aux.selection = move name; s.aux.preview = ""; s.aux.plugin = true },
         .Event { name } => toggle(mut s.aux.events, name),
-        .ToggleProvider => s.aux.claude = !s.aux.claude,
+        .Login { action } => login_action(mut s, move action, mut cmds),
         .ToggleBots => s.aux.bots = !s.aux.bots,
         .AddContext => append_context(mut s),
         .UseAlias { value } => if !guest(s) && s.page == .Accounts && !locked(s) {
+            if s.logins.page != .List || s.nav.search || !s.remote.is_empty() { return }
             if s.thread == 0 || s.project == 0 { s.notice = "Open a thread to select its logins."; return }
             if s.loading_logins { s.notice = "Waiting for this thread’s saved logins."; return }
             let .Ok(parts) = try value.split_once("/") else { return }
             if !parts.after.is_empty() && !s.accounts.contains(value) { return }
             if parts.before != "claude" && parts.before != "codex" { return }
+            s.logins.added = ""
             s.pending = wire.Request {
                 op: "select_login", thread: s.thread, project: s.project,
                 agent: parts.before.clone(), account: parts.after.clone(),

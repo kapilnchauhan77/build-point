@@ -47,15 +47,21 @@ priv fn message_hint(s: State) -> str {
     "Write a note, type @ for files or select agents below…"
 }
 
-priv fn account_issue(s: State) -> str {
+priv fn missing_provider(s: State) -> str {
     if guest(s) { return "" }
     for name in s.targets {
         if name != "codex" && name != "claude" { continue }
-        if s.loading_logins { return "Loading logins…" }
-        if !available_login(s, name) { return "${agent_label(name)} login missing" }
-        if missing_cli(s, name) { return "${agent_label(name)} CLI missing" }
+        if s.loading_logins || !available_login(s, name) || missing_cli(s, name) { return name.clone() }
     }
     ""
+}
+
+priv fn account_issue(s: State) -> str {
+    let name = missing_provider(s)
+    if name.is_empty() { return "" }
+    if s.loading_logins { return "Loading logins…" }
+    if !available_login(s, name) { return "${agent_label(name)} login missing" }
+    "${agent_label(name)} CLI missing"
 }
 
 priv fn audience_label(s: State) -> str {
@@ -83,7 +89,8 @@ priv fn login_choice(s: State, mut v: ui.View<Msg>, agent: str, width: f32) {
     if !s.targets.contains(agent) || guest(s) { return }
     let who = active_alias(s, agent)
     let account = fitted(mut v, who, width, 12.5, ui.FACE_SEMIBOLD)
-    command_button(mut v, agent, "user-round", "${agent_label(agent)}   $account", .Show(.Accounts), .Quiet, .Hug, 27.0)
+    command_button(mut v, agent, "user-round", "${agent_label(agent)}   $account",
+        .Login(.Open(agent.clone())), .Quiet, .Hug, 27.0)
 }
 
 priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
@@ -95,7 +102,9 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
         if paid {
             let problem = account_issue(s)
             if !problem.is_empty() {
-                command_button(mut v, "resolve", "circle-alert", "$problem · Accounts", .Show(.Accounts), .Plain, .Hug, 27.0)
+                let name = missing_provider(s)
+                command_button(mut v, "resolve", "circle-alert", "$problem · Accounts",
+                    .Login(.Open(name)), .Plain, .Hug, 27.0)
             } else {
                 login_choice(s, mut v, "claude", aliases)
                 login_choice(s, mut v, "codex", aliases)
