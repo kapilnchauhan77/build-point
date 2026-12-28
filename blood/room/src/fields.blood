@@ -1,0 +1,148 @@
+namespace room
+
+// An unsupported value goes through the reference decoder. This includes
+// invalid optional fields that the reference can repair with .catch().
+@derive(Copy)
+priv struct Unsupported {}
+
+priv fn expect(condition: bool) fails { Unsupported } {
+    if !condition { fail Unsupported {} }
+}
+
+// Each object has a closed set of fields, each with its own bit. A duplicate,
+// including a differently escaped spelling, gets the host's JSON semantics.
+priv fn mark(mut seen: u64, bit: u64) fails { Unsupported } {
+    expect((seen & bit) == 0)?
+    seen |= bit
+}
+
+priv fn text(mut p: std.json.Pull) fails { std.json.Bad } {
+    let _ = p.read_str_raw()?
+}
+
+priv fn nonempty(mut p: std.json.Pull) fails { Unsupported, std.json.Bad } {
+    expect(p.read_str_raw()?.len() > 0)?
+}
+
+priv fn nullable_text(mut p: std.json.Pull) fails { std.json.Bad } {
+    if p.peek_kind()? == .Null {
+        p.read_null()?
+    } else {
+        text(mut p)?
+    }
+}
+
+priv fn integer(mut p: std.json.Pull) -> u64 fails { Unsupported, std.json.Bad } {
+    let value = p.read_u64()?
+    expect(value <= 9_007_199_254_740_991)?
+    value
+}
+
+priv fn strings(mut p: std.json.Pull) fails { std.json.Bad } {
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) { text(mut p)? }
+}
+
+priv fn next_key(mut p: std.json.Pull, key: str) fails { Unsupported, std.json.Bad } {
+    let .Some(raw) = p.next_field_key()? else { fail Unsupported {} }
+    expect(std.json.key_eq(raw, key))?
+}
+
+// The handoff deduplicator compares JSON.stringify(author). Zod returns
+// author fields in schema order. Delegate legacy objects in any other order
+// so the host can canonicalize them before performing that comparison.
+priv fn author(mut p: std.json.Pull, guest_only: bool) fails { Unsupported, std.json.Bad } {
+    p.enter_object()?
+    next_key(mut p, "kind")?
+    let kind = p.read_str()?
+    expect(!guest_only || kind == "guest")?
+    if kind == "bot" || kind == "guest" {
+        next_key(mut p, "id")?
+        text(mut p)?
+        next_key(mut p, "name")?
+        text(mut p)?
+        if kind == "guest" {
+            next_key(mut p, "targets")?
+            strings(mut p)?
+        }
+    } else {
+        expect(kind == "owner")?
+    }
+    expect(p.next_field_key()? is .None)?
+}
+
+priv fn images(mut p: std.json.Pull) fails { Unsupported, std.json.Bad } {
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        p.enter_object()?
+        let seen: u64 = 0
+        while p.next_field_key()? is .Some(raw) {
+            match std.json.key_str(raw)? {
+                "path" => { mark(mut seen, 1)?; nonempty(mut p)? },
+                "name" => { mark(mut seen, 2)?; nonempty(mut p)? },
+                "bytes" => { mark(mut seen, 4)?; let _ = integer(mut p)? },
+                _ => fail Unsupported {},
+            }
+        }
+        expect(seen == 7)?
+    }
+}
+
+@derive(Copy, std.Eq)
+priv enum Participant { Requester, Responder, Source }
+
+priv fn participant(mut p: std.json.Pull, role: Participant) fails { Unsupported, std.json.Bad } {
+    let seen: u64 = 0
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        match std.json.key_str(raw)? {
+            "id" => { mark(mut seen, 1)?; text(mut p)? },
+            "name" => { mark(mut seen, 2)?; text(mut p)? },
+            "told" if role == .Requester => { mark(mut seen, 4)?; expect(p.read_bool()?)? },
+            "operationId" if role == .Source => { mark(mut seen, 8)?; text(mut p)? },
+            _ => fail Unsupported {},
+        }
+    }
+    expect((seen & 3) == 3 && (role != .Source || (seen & 8) != 0))?
+}
+
+priv fn serves(mut p: std.json.Pull) fails { Unsupported, std.json.Bad } {
+    let seen: u64 = 0
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        match std.json.key_str(raw)? {
+            "id" => { mark(mut seen, 1)?; text(mut p)? },
+            "text" => { mark(mut seen, 2)?; text(mut p)? },
+            "from" => { mark(mut seen, 4)?; participant(mut p, .Source)? },
+            _ => fail Unsupported {},
+        }
+    }
+    expect((seen & 1) != 0)?
+}
+
+priv fn triggered_by(mut p: std.json.Pull) fails { Unsupported, std.json.Bad } {
+    let seen: u64 = 0
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let bit: u64 = match std.json.key_str(raw)? {
+            "source" => 1,
+            "event" => 2,
+            "actor" => 4,
+            "actorId" => 8,
+            "place" => 16,
+            _ => fail Unsupported {},
+        }
+        mark(mut seen, bit)?
+        text(mut p)?
+    }
+    expect((seen & 1) != 0)?
+}
+
+test "author must have exactly the fields of its role" {
+    let p = std.json.Pull.new("{\"kind\":\"guest\",\"id\":\"g\",\"name\":\"G\",\"targets\":[]}")
+    author(mut p, true)?
+    assert p.at_end()
+    let q = std.json.Pull.new("{\"kind\":\"owner\",\"id\":\"extra\"}")
+    let result: Option<()> = try author(mut q, false)
+    assert result is .None
+}

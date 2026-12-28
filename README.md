@@ -2,14 +2,70 @@
 
 **The focal point for creative building.**
 
-Build Point is an experiment in making shared coding sessions faster. People and agents work in the same room, and every person who joins needs to see the right conversation, including replies from interrupted work.
+[![Room decoder checks](https://github.com/kapilnchauhan77/build-point/actions/workflows/checks.yml/badge.svg)](https://github.com/kapilnchauhan77/build-point/actions/workflows/checks.yml)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-The first port moves shared-room history decoding into [Blood](https://github.com/anomalyco/blood). It targets the [shared sessions implementation](https://github.com/kapilnchauhan77/orca/tree/374d6ec20f99d31fa998c1b15df45f8460bf9ad4) in Kapil Code. The existing TypeScript decoder provides the compatibility reference.
+Build Point brings a [Blood](https://github.com/anomalyco/blood) room history decoder to the [shared sessions branch of Kapil Code](https://github.com/kapilnchauhan77/orca/tree/374d6ec20f99d31fa998c1b15df45f8460bf9ad4). A person joining a room should see the same authors, agent replies, interrupted turns and conversation order as everyone else.
 
-## Get involved
+The port targets the [message decoder](https://github.com/kapilnchauhan77/orca/blob/374d6ec20f99d31fa998c1b15df45f8460bf9ad4/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts#L44). It runs as a native command or a self-contained WebAssembly module. The desktop integration is experimental. Use synthetic conversations when testing it.
 
-[Issues](https://github.com/kapilnchauhan77/build-point/issues) and pull requests are welcome. A useful first contribution is a small synthetic message that exposes a difference between the two decoders. See [CONTRIBUTING.md](CONTRIBUTING.md).
+## Try it
+
+Use Node.js 22.13 or newer, Git, Bash, curl, tar, Clang and LLD with `wasm-ld`. The bootstrap script checks the SHA-256 of Blood 0.0.25 and installs it inside `.tools/`. It supports Linux x86-64, Linux ARM64 and Apple Silicon. Set `BLOOD_ARCHIVE` to use a downloaded archive. For Homebrew LLD, include `$(brew --prefix lld)/bin` in your PATH.
+
+```sh
+git clone https://github.com/kapilnchauhan77/build-point.git
+cd build-point
+npm run bootstrap
+npm test
+```
+
+The core tests build both targets and replay the recorded fixtures. They need no app checkout or npm dependencies. Try a row with a separate SQLite sequence number and a JSON record.
+
+```sh
+echo '[7,{"id":"m1","groupId":"r","author":{"kind":"owner"},"text":"Ready?","createdAt":0,"turns":[]}]' | blood/room/target/room
+```
+
+The result includes `"sequence":7`. An unsupported record returns `null`. In the app, that signal sends the original row through the original TypeScript decoder.
+
+## Use the decoder
+
+```js
+import { readFileSync } from "node:fs";
+import { createRoomDecoder } from "./runtime/room.mjs";
+
+const wasm = readFileSync("./dist/room.wasm");
+// Pass the app's existing decoder as the second argument.
+const decode = createRoomDecoder(wasm, decodeBotGroupMessageRow);
+const message = decode(row);
+```
+
+- Blood validates known fields, restores guest authors stored behind a compatibility bot, and keeps agent operations and their outcomes. The JavaScript adapter uses V8 to materialize fresh objects from a validated record.
+- Unknown keys, unsupported metadata, malformed values, more than 32 turns and records over 1 MiB go to the app's original decoder. Missing optional fields stay distinct from explicit nulls. The wrapper also delegates after a module failure.
+- The optional fourth argument `{ reuse: true }` retains up to 128 validation decisions for records up to 32,768 UTF-16 code units each. Reuse checks the exact text and sequence. Use `decode.clearPlans()` when switching contexts. Reuse is off by default.
+- Access checks, revocation, attachment masking, ordering, agent lifecycle and the database remain with the host app. A decoded row conveys no permissions.
+
+## Compare with the app
+
+For a clean checkout of the pinned shared-session source, run the following from the repository root. Use your existing checkout in the reference command if it matches the pinned revision.
+
+```sh
+npm ci --ignore-scripts
+git init .work/orca
+git -C .work/orca fetch --depth=1 https://github.com/kapilnchauhan77/orca.git 374d6ec20f99d31fa998c1b15df45f8460bf9ad4
+git -C .work/orca checkout --detach FETCH_HEAD
+node tools/reference.mjs .work/orca
+npm run test:parity
+BP_PARITY_STRESS=1 npm run test:parity
+npm run benchmark -- --quick
+```
+
+Tests use synthetic records and an in-memory database. The reference builder verifies the source digest before writing a local bundle. The replay measures validation, SQLite reads, guest projection, wire serialization and message parsing. It excludes network latency, model generation and screen painting.
+
+## Contribute
+
+[Issues](https://github.com/kapilnchauhan77/build-point/issues) and pull requests are welcome. A useful first contribution is a synthetic message that exposes a difference between decoders. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE). This project includes work derived from [Orca](https://github.com/stablyai/orca) by Lovecast Inc.
+[MIT](LICENSE). This project includes work derived from [Orca](https://github.com/stablyai/orca) by Lovecast Inc. The standalone Blood toolchain and development dependencies have their own licenses.

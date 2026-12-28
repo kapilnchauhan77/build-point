@@ -1,0 +1,6 @@
+Package {
+    name: "room"
+    version: "0.1.0"
+    entry: "room.main"
+    ffi: Ffi { symbols: ["bp_plan", "bp_decode"] }
+}

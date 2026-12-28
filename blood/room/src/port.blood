@@ -1,0 +1,158 @@
+namespace room
+
+const MAX_RECORD: u64 = 1_048_576
+const AUTHOR: u64 = 3
+const FROM_CHAT: u64 = 20
+const GUEST: u64 = 25
+
+// The order matches the stored schema. Sequence lives in its own SQLite column.
+// guestAuthor is a storage-only field and never appears in a decoded message.
+const FIELDS: [str; 26] = [
+    "id", "groupId", "threadId", "author", "text", "followUps", "images",
+    "createdAt", "rootRequestId", "rootSequence", "serves", "answersPerson",
+    "parentOperationIds", "requester", "answeredBy", "handoffs", "mentioned",
+    "pausedAfter", "fromItems", "fromReports", "fromChat", "mailFollowUp",
+    "memorySource", "triggeredBy", "turns", "guestAuthor",
+]
+
+@derive(Copy)
+priv struct Span {
+    start: u64 = 0
+    end: u64 = 0
+}
+
+priv fn field(mut p: std.json.Pull, key: str) -> u64 fails { Unsupported, std.json.Bad } {
+    match key {
+        "id" => { nonempty(mut p)?; 0 },
+        "groupId" => { nonempty(mut p)?; 1 },
+        "threadId" => { nonempty(mut p)?; 2 },
+        "author" => { author(mut p, false)?; AUTHOR },
+        "text" => { text(mut p)?; 4 },
+        "followUps" => {
+            let choice = p.read_str()?
+            expect(choice == "steer" || choice == "queue")?
+            5
+        },
+        "images" => { images(mut p)?; 6 },
+        "createdAt" => { let _ = integer(mut p)?; 7 },
+        "rootRequestId" => { text(mut p)?; 8 },
+        "rootSequence" => { let _ = integer(mut p)?; 9 },
+        "serves" => { serves(mut p)?; 10 },
+        "answersPerson" => { expect(p.read_bool()?)?; 11 },
+        "parentOperationIds" => { strings(mut p)?; 12 },
+        "requester" => { participant(mut p, .Requester)?; 13 },
+        "answeredBy" => { participant(mut p, .Responder)?; 14 },
+        "handoffs" => { let _ = integer(mut p)?; 15 },
+        "mentioned" => { expect(p.read_bool()?)?; 16 },
+        "pausedAfter" => { expect(integer(mut p)? > 0)?; 17 },
+        "fromItems" => { expect(p.read_bool()?)?; 18 },
+        "fromReports" => { expect(p.read_bool()?)?; 19 },
+        "fromChat" => { expect(p.read_bool()?)?; FROM_CHAT },
+        "mailFollowUp" => { expect(p.read_bool()?)?; 21 },
+        "memorySource" => { nonempty(mut p)?; 22 },
+        "triggeredBy" => { triggered_by(mut p)?; 23 },
+        "turns" => { turns(mut p)?; 24 },
+        "guestAuthor" => { author(mut p, true)?; GUEST },
+        _ => fail Unsupported {},
+    }
+}
+
+// Validate before issuing a plan. Save offsets instead of copying reply bodies.
+// A stored proxy author must still be valid when a guest identity replaces it.
+priv fn inspect(src: [u8]) -> [Span; 26] fails { Unsupported, std.json.Bad } {
+    expect(src.len() <= MAX_RECORD)?
+    let p = std.json.Pull.new(src)
+    let spans: [Span; 26] = [Span {}; 26]
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        let start = p.offset()
+        let i = field(mut p, key)?
+        expect(spans[i].end == 0)?
+        spans[i] = Span { start, end: p.offset() }
+    }
+    expect(p.at_end())?
+    for required in [0u64, 1, AUTHOR, 4, 7, 24] {
+        expect(spans[required].end > 0)?
+    }
+    if spans[GUEST].end > 0 {
+        spans[AUTHOR] = spans[GUEST]
+        spans[FROM_CHAT] = Span {}
+    }
+    spans
+}
+
+priv fn decode(src: [u8], sequence: u64) -> std.bytes.Bytes fails { Unsupported, std.json.Bad } {
+    expect(sequence <= 9_007_199_254_740_991)?
+    let spans = inspect(src)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    for i in 0..GUEST {
+        let span = spans[i]
+        if span.end == 0 { continue }
+        out.push_str("\"")
+        out.push_str(FIELDS[i])
+        out.push_str("\":")
+        out.push_bytes(src[span.start..span.end])
+        out.push_str(",")
+    }
+    out.push_str("\"sequence\":")
+    out.push_u64(sequence)
+    out.push_str("}")
+    out
+}
+
+// Hosts that already materialize JSON can use the validation plan to avoid
+// copying and parsing a second JSON buffer. 0 = delegate, 1 = keep, 2 = guest.
+@export("bp_plan")
+pub fn bp_plan(src: [u8]) -> u32 {
+    let result: Option<[Span; 26]> = try inspect(src)
+    let .Some(spans) = result else { return 0 }
+    if spans[GUEST].end > 0 { 2 } else { 1 }
+}
+
+// Write a complete decoded row. Zero means no output and no partial write.
+@export("bp_decode")
+pub fn bp_decode(src: [u8], sequence: u64, mut dst: [u8]) -> u32 {
+    let result: Option<std.bytes.Bytes> = try decode(src, sequence)
+    let .Some(out) = result else { return 0 }
+    if out.len() > dst.len() { return 0 }
+    std.slice.copy_bytes(mut dst, out).to_u32()
+}
+
+// The CLI accepts a single [sequence, record] pair, keeping SQLite's two
+// columns distinct. The record here is a JSON object, not double-encoded.
+priv fn request(input: [u8]) -> str fails { Unsupported, std.json.Bad, std.Malformed } {
+    let p = std.json.Pull.new(input)
+    p.enter_array()?
+    expect(p.next_elem_kind()? is .Some(.Number))?
+    let sequence = integer(mut p)?
+    expect(p.next_elem_kind()? is .Some(.Object))?
+    let raw = p.read_raw()?
+    let output = decode(raw, sequence)?
+    expect(p.next_elem_kind()? is .None && p.at_end())?
+    output.to_str()?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.sys.Stdio.read_all_bytes(MAX_RECORD + 128)?
+    std.sys.Stdio.write_out(request(input) ?? "null")?
+    0
+}
+
+test "decode owner and set the actual sequence" {
+    let result = request("[42,{\"groupId\":\"room\",\"id\":\"m\",\"author\":{\"kind\":\"owner\"},\"text\":\"hi\",\"createdAt\":5,\"turns\":[]}]")?
+    assert result == "{\"id\":\"m\",\"groupId\":\"room\",\"author\":{\"kind\":\"owner\"},\"text\":\"hi\",\"createdAt\":5,\"turns\":[],\"sequence\":42}"
+}
+
+test "restore guest and remove storage markers in any field order" {
+    let result = request("[9,{\"id\":\"m\",\"guestAuthor\":{\"kind\":\"guest\",\"id\":\"g\",\"name\":\"G\",\"targets\":[\"b\"]},\"fromChat\":true,\"groupId\":\"r\",\"text\":\"go\",\"createdAt\":0,\"turns\":[],\"author\":{\"kind\":\"bot\",\"id\":\"guest:g\",\"name\":\"Guest\"}}]")?
+    assert result == "{\"id\":\"m\",\"groupId\":\"r\",\"author\":{\"kind\":\"guest\",\"id\":\"g\",\"name\":\"G\",\"targets\":[\"b\"]},\"text\":\"go\",\"createdAt\":0,\"turns\":[],\"sequence\":9}"
+}
+
+test "malformed, unexpected or ambiguous rows need the reference decoder" {
+    assert bp_plan("{}") == 0
+    assert bp_plan("{\"id\":\"m\",\"groupId\":\"g\",\"author\":{\"kind\":\"owner\"},\"text\":\"hello\",\"createdAt\":5,\"turns\":[],\"newField\":true}") == 0
+    assert bp_plan("{\"id\":\"m\",\"groupId\":\"g\",\"author\":{\"kind\":\"owner\"},\"text\":\"hello\",\"createdAt\":5,\"turns\":[],\"\\u0069d\":\"other\"}") == 0
+    assert bp_plan("{\"id\":\"m\",\"groupId\":\"g\",\"author\":{\"kind\":\"owner\"},\"text\":\"hello\",\"createdAt\":5,\"turns\":[]}0") == 0
+}

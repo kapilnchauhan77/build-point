@@ -1,0 +1,49 @@
+name: Room decoder
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      RAYON_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install compiler and pinned test dependencies
+        run: |
+          if ! command -v clang || ! command -v wasm-ld; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang lld
+          fi
+          npm run bootstrap
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Native and WebAssembly tests
+        run: npm test
+      - name: Fetch pinned reference sources
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: kapilnchauhan77/orca
+          ref: 374d6ec20f99d31fa998c1b15df45f8460bf9ad4
+          path: .work/orca
+          sparse-checkout: src
+          persist-credentials: false
+      - name: Compare with the original decoder
+        env:
+          BP_PARITY_STRESS: '1'
+        run: |
+          node tools/reference.mjs .work/orca
+          npm run test:parity
+          npm run benchmark -- --quick

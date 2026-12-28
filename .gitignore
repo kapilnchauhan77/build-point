@@ -10,3 +10,6 @@
 .DS_Store
 .env
 .env.*
+**/.blood-anything/
+blood/room/recorded-from.json
+blood/room/REPORT.md
