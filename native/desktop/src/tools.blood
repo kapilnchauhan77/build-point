@@ -75,6 +75,12 @@ priv struct Auxiliary {
 
 priv fn provider(s: State) -> str { if s.aux.claude { "claude" } else { "codex" } }
 
+priv fn current_folder(s: State) -> str {
+    if guest(s) || s.project == 0 { return "" }
+    for p in s.catalog.projects { if p.id == s.project { return p.path.clone() } }
+    ""
+}
+
 priv fn phone_ready(s: State) -> bool {
     s.page == .Mobile && s.server && s.server_live && !guest(s)
 }
@@ -102,6 +108,9 @@ priv fn tool(mut s: State, op: str) {
         return
     }
     if op == "agent" && s.thread == 0 { s.notice = "Open a thread first."; return }
+    if op == "terminal" || op == "reveal" {
+        if s.page != .Tools || current_folder(s).is_empty() { s.notice = "Choose a project first."; return }
+    }
     if op == "pair" || op == "unpair" {
         if !phone_ready(s) { s.notice = "Start mobile access first."; return }
         if op == "pair" {
@@ -201,9 +210,14 @@ priv fn configure(s: State, op: str) -> Task {
         "providers" => {
             task.name = "worker"
             task.args = ["--providers"]
-            let request = ProviderCheck {}
-            for p in s.catalog.projects { if p.id == s.project { request.path = p.path.clone(); break } }
-            task.input = std.json.encode(request)
+            task.input = std.json.encode(ProviderCheck { path: current_folder(s) })
+        },
+        "terminal" | "reveal" => {
+            let folder = current_folder(s)
+            if s.page == .Tools && !folder.is_empty() {
+                task.name = "accessory"
+                task.input = std.json.encode(DeviceCall { op: op.clone(), text: folder, confirmed: true })
+            }
         },
         "accounts" | "attach" | "unlink" => {
             task.name = "profiles"
@@ -280,6 +294,8 @@ priv fn consume(mut s: State, task: Task, raw: str) needs { std.sys.Process, std
         "pair" => owner_code(mut s, reply.token),
         "unpair" => s.notice = "Owner phone access ended. Guest invitations are unchanged.",
         "folder" => s.path = move reply.path,
+        "reveal" => s.notice = "Opened the project folder.",
+        "terminal" => s.notice = "Opened a terminal in this project.",
         "devices" => s.aux.devices = move reply.available,
         "capture" => {
             s.aux.capture = move reply.path

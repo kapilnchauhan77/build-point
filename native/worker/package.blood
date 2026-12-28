@@ -2,5 +2,8 @@ Package {
     name: "worker"
     version: "0.1.0"
     entry: "worker.main"
-    deps: [Dep { name: "wire", source: .Path { path: "../wire" } }]
+    deps: [
+        Dep { name: "wire", source: .Path { path: "../wire" } }
+        Dep { name: "point", source: .Path { path: "../engine" }, allow_ffi: true }
+    ]
 }

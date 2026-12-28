@@ -1,0 +1,30 @@
+namespace accessory
+
+test "Project actions need a confirmed canonical local folder" {
+    for op in ["terminal", "reveal"] {
+        let path = "/Users/Owner/Code/An example"
+        assert (try review(Request { op: op.clone(), text: path.clone() })) is .Err(.Review)
+        assert (try review(Request { op: op.clone(), text: path.clone(), confirmed: true })).is_ok()
+        for bad in ["", "relative", "--args", "file:///tmp/project", "https://example.org",
+                    "//host/project", "/p/./q", "/p/../q", "/p//q", "/p/", "/p\nq",
+                    "/p\rq", "/p\tq", "/p\0q", "/p\u{202e}q", "/p\u{1b}q"] {
+            assert (try review(Request { op: op.clone(), text: bad.clone(), confirmed: true })) is .Err(.Project)
+        }
+    }
+    let tools = Tools { terminal: "/usr/bin/foot", files: "/usr/bin/folio" }
+    let names = capabilities(tools)
+    assert names.contains("terminal") && names.contains("reveal")
+    assert !capabilities(Tools {}).contains("terminal") && !capabilities(Tools {}).contains("reveal")
+}
+
+test "Mac and Linux launcher arguments preserve a single literal directory" {
+    let path = "/home/Jules/Projects/--option/Three words & चाय"
+    assert project_args("/usr/bin/open", true, path)? == ["-a", "Terminal", path.clone()]
+    assert project_args("/usr/bin/open", false, path)? == ["-a", "Finder", path.clone()]
+    assert project_args("/usr/bin/foot", true, path)? == ["-D", path.clone()]
+    assert project_args("/usr/bin/folio", false, path)? == [path.clone()]
+    assert project_args("/usr/bin/gnome-terminal", true, path)? == ["--working-directory=$path"]
+    assert (try project_args("", true, path)) is .Err(.Unavailable)
+    assert (try project_args("", false, path)) is .Err(.Unavailable)
+    assert (try project_args("/usr/bin/open", true, "--args")) is .Err(.Project)
+}

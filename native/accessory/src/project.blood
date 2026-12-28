@@ -1,0 +1,111 @@
+namespace accessory
+
+// Use only system launchers. Never consult PATH, $TERMINAL, project settings
+// or a desktop association supplied by the project.
+priv fn desktop_app(names: Vec<str>) -> str needs { std.sys.Fs } {
+    for name in names {
+        let path = "/usr/bin/$name"
+        if system_tool(path) { return path }
+    }
+    ""
+}
+
+priv fn project_apps(mut tools: Tools) needs { std.sys.Fs, std.sys.Env } {
+    if std.os.target() is .MacOs {
+        tools.terminal = desktop_app(["open"])
+        tools.files = tools.terminal.clone()
+    } else if std.os.target() is .Linux {
+        if !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty() {
+            tools.terminal = desktop_app(["foot"])
+        }
+        if tools.terminal.is_empty() {
+            tools.terminal = desktop_app(["kitty", "alacritty", "ghostty", "gnome-terminal", "konsole"])
+        }
+        tools.files = desktop_app(["folio", "nautilus", "dolphin", "thunar", "nemo", "caja", "pcmanfm-qt"])
+    }
+}
+
+priv fn project_path(path: str) -> bool {
+    if path.len() > 4096 || !path.starts_with("/") || path.contains("//") || (path != "/" && path.ends_with("/")) ||
+        path.contains("\t") || path.contains("\n") || path.contains("\r") || !printable(path, true) {
+        return false
+    }
+    for part in path.split("/") {
+        if part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn project_directory(path: str) needs { std.sys.Fs } fails { Issue } {
+    if !project_path(path) { fail .Project }
+    let canonical = std.sys.Fs.resolve(path) catch { _ => fail .Project }
+    if canonical != path { fail .Project }
+    let info = std.sys.Fs.lstat(path) catch { _ => fail .Project }
+    if info.kind != .Dir { fail .Project }
+}
+
+// All flags are constants. The directory is a single literal argument, even
+// when it contains spaces or characters with special meaning to a shell.
+priv fn project_args(app: str, terminal: bool, path: str) -> Vec<str> fails { Issue } {
+    if !project_path(path) { fail .Project }
+    if app == "/usr/bin/open" {
+        return ["-a", if terminal { "Terminal" } else { "Finder" }, path.clone()]
+    }
+    if terminal {
+        return match app {
+            "/usr/bin/foot" => ["-D", path.clone()],
+            "/usr/bin/kitty" => ["--directory", path.clone()],
+            "/usr/bin/konsole" => ["--workdir", path.clone()],
+            "/usr/bin/ghostty" | "/usr/bin/gnome-terminal" => ["--working-directory=$path"],
+            "/usr/bin/alacritty" => ["--working-directory", path.clone()],
+            _ => fail .Unavailable,
+        }
+    }
+    if app.is_empty() { fail .Unavailable }
+    [path.clone()]
+}
+
+priv fn project_env() -> Vec<str> needs { std.sys.Env } {
+    // Avoid forwarding application tokens, provider credentials, shell hooks,
+    // or a repository-modified executable search path into another app.
+    let env = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"]
+    for key in ["HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "DISPLAY", "WAYLAND_DISPLAY",
+                "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
+                "DBUS_SESSION_BUS_ADDRESS", "HYPRLAND_INSTANCE_SIGNATURE"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    env
+}
+
+priv fn open_project(tools: Tools, terminal: bool, path: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Issue } {
+    project_directory(path)?
+    let app = if terminal { tools.terminal.clone() } else { tools.files.clone() }
+    let args = project_args(app, terminal, path)?
+    let cmd = command(app, args, 5)
+    cmd.env = .Some(project_env())
+    // macOS open returns when Launch Services accepts the request. Linux GUI
+    // processes can stay alive until the owner closes the window.
+    if std.os.target() is .MacOs {
+        let _ = run(cmd, 4096, .Failed)?
+        return
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true,
+    }) catch { _ => fail .Unavailable }
+    let status = child.wait_within(120_000_000) catch {
+        _ => { child.abort(); fail .Failed },
+    }
+    if status is .Some(_) {
+        let code = std.sys.IoChild.wait(move child) catch { _ => fail .Failed }
+        if code != .Code(0) { fail .Failed }
+        return
+    }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {},
+        std.Result.Err { error: std.sys.IoDetachError { child, error: _ } } => {
+            child.abort()
+            fail .Failed
+        },
+    }
+}

@@ -21,7 +21,7 @@ bash native/tools/install.sh
 1. Open a local folder, create a thread and select **Review** and **Navigator**. Send a question to run two offline project scans. Deselect the agents to send a note.
 2. Use **Share** beside any thread or in its header. Choose a viewer or contributor. Grant access to offline agents only when needed. Create the invite and copy the link privately.
 3. In another window choose **Join shared thread** and paste the link. Try a note and check the same thread on the host. In **Share**, revoke the invitation to end access.
-4. In **Accounts**, register individual signed-in account folders for Claude Code and Codex CLI. Select agents and accounts before sending a request. These services may process your project data and charge your accounts.
+4. In **Accounts**, check whether the provider CLIs are installed. Register individual signed-in account folders for Claude Code and Codex CLI. Select agents and accounts before sending a request. These services may process your project data and charge your accounts.
 
 Use a disposable project to try this preview. Keep backups of important work. The preview uses its own profile under `~/.local/share/build-point-native`. It leaves earlier editions and their data in place. The [previous desktop edition](https://github.com/kapilnchauhan77/build-point/tree/main) remains on `main`.
 
@@ -53,10 +53,11 @@ Restart Build Point on both machines and create a fresh invitation. Without a pe
 | [Accounts](native/profiles/README.md) | Separate Claude and Codex sign-ins per agent. The app saves references to existing provider folders. |
 | Threads | Viewers can read. Contributors can post and run permitted offline scans. The owner reviews a guest's exact message before dispatching it to an external provider. |
 | Fleet | Inspect local tasks and check a configured SSH peer on demand. |
-| [Mobile](native/mobile/README.md) | A small, server-rendered phone view over a loopback SSH tunnel. |
+| [Mobile](native/mobile/README.md) | Pair an owner phone with a one-use code to approve work, watch tasks and cancel jobs. Give guests separate invitations. |
 | [Event bots](native/autopilot/README.md) | Watch Git and task changes, post context, optionally queue offline scans. |
 | [Skills and plugins](native/extensions/README.md) | Preview skill text and manually run trusted local executables. |
-| Browser | Open an isolated WebKit window. Review the page context before returning it to a draft. |
+| Browser | Open an isolated WebKit window. Keep up to five references, remove unwanted pages and add the reviewed list to a draft. |
+| Project shortcuts | Open the selected local project in a terminal or file manager from **Tools**. |
 | Computer and voice | Owner-initiated screen, typing and voice actions depend on platform tools and permissions. See the [installation guide](native/INSTALL.md). |
 
 The offline agents are bounded scanners. For model-based work, install your provider's CLI separately. Claude access is read-only. Codex can write to an explicitly enabled workspace. Review provider output before sharing it. Message bodies may include source code, personal data or sensitive details. Only run plugins and provider tools you trust.

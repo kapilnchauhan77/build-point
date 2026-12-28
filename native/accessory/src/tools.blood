@@ -2,6 +2,8 @@ namespace accessory
 
 priv struct Tools {
     chooser: bool = false
+    terminal: str = ""
+    files: str = ""
     selector: str = ""
     screen: str = ""
     keys: str = ""
@@ -13,12 +15,25 @@ priv struct Tools {
     model: str = ""
 }
 
+priv fn system_tool(path: str) -> bool needs { std.sys.Fs } {
+    // Blood 0.0.25 stat uses lstat. Validate the resolved executable, including
+    // Homebrew link chains, but always invoke the system name. In particular,
+    // arecord and aplay select their behavior from argv[0].
+    let .Ok(target) = try std.sys.Fs.resolve(path) else { return false }
+    if !target.starts_with("/usr/bin/") && !target.starts_with("/usr/lib/") &&
+        !target.starts_with("/usr/local/bin/") && !target.starts_with("/usr/local/Cellar/") &&
+        !target.starts_with("/opt/homebrew/bin/") && !target.starts_with("/opt/homebrew/Cellar/") {
+        return false
+    }
+    let .Ok(info) = try std.sys.Fs.lstat(target) else { return false }
+    info.kind == .File && (info.mode & 0o111) != 0 && (info.mode & 0o022) == 0
+}
+
 priv fn installed(name: str) -> str needs { std.sys.Fs } {
     // Never search the working directory or a repository-modified PATH.
     for prefix in ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"] {
         let path = "$prefix/$name"
-        let .Ok(info) = try std.sys.Fs.stat(path) else { continue }
-        if info.kind == .File && (info.mode & 0o111) != 0 { return path }
+        if system_tool(path) { return path }
     }
     ""
 }
@@ -42,6 +57,7 @@ priv fn discover() -> Tools needs { std.sys.Fs, std.sys.Env, Native } {
         tools.speech = "/usr/bin/say"
         tools.recorder = installed("ffmpeg")
     }
+    if tools.chooser { project_apps(mut tools) }
     let model = std.sys.Env.var("BUILD_POINT_WHISPER_MODEL") ?? ""
     if model.starts_with("/") && model.len() <= 4096 && !model.contains("\n") {
         if (try std.sys.Fs.stat(model)) is .Ok(meta) && meta.kind == .File {
@@ -61,6 +77,8 @@ priv fn discover() -> Tools needs { std.sys.Fs, std.sys.Env, Native } {
 priv fn capabilities(tools: Tools) -> Vec<str> {
     let names: Vec<str> = []
     if tools.chooser { names.push("folder") }
+    if !tools.terminal.is_empty() { names.push("terminal") }
+    if !tools.files.is_empty() { names.push("reveal") }
     if !tools.screen.is_empty() { names.push("capture") }
     if !tools.keys.is_empty() { names.push("type") }
     if !tools.speech.is_empty() { names.push("say") }

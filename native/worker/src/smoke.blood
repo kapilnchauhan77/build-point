@@ -1,5 +1,29 @@
 namespace worker
 
+// The integration fixture deliberately starts the real installed sibling.
+priv fn core_command() -> std.sys.Command needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+    let running = std.sys.Process.self_path() catch { _ => fail .Core }
+    let real = std.sys.Fs.resolve(running) catch { _ => fail .Core }
+    let bin = std.path.parent(real) catch { _ => fail .Core }
+    let exe = std.path.join(bin, "build-point-core")
+    let info = std.sys.Fs.lstat(exe) catch { _ => fail .Core }
+    if !absolute(exe) || info.kind != .File || (info.mode & 0o111) == 0 { fail .Core }
+    let cmd = std.sys.command(exe)
+    cmd.stderr = .Null
+    cmd.timeout_ns = 10_000_000_000
+    cmd
+}
+
+priv fn request(core: std.sys.Command, query: wire.Request) -> wire.Response
+    needs { ProcessAccess } fails { Problem } {
+    let input = std.json.encode(query)
+    input.push("\n")
+    let output = exchange(core, input, 1_048_576, HEARTBEAT) { true } catch { _ => fail .Core }
+    let response = std.json.decode<wire.Response>(output) catch { _ => fail .Core }
+    if !response.ok { fail .Core }
+    response
+}
+
 // Integration harness compiled as a separate executable. Copies of this very
 // binary are the only two providers on PATH, even on a signed-in machine.
 priv fn settled(core: std.sys.Command, thread: u64, running: bool) -> wire.Response

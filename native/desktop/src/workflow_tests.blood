@@ -190,3 +190,18 @@ test "the provider check uses the active project and never sends agent input" {
     event(mut s, .Send)
     assert s.pending.op == "post" && s.pending.agents.len() == 1
 }
+
+test "project launchers only use the owner’s catalog folder after a click in Tools" {
+    let s = State { project: 5, path: "/typed", draft: "/not-a-command" }
+    s.catalog.projects = [wire.Project { id: 5, path: "/chosen project" }]
+    assert configure(s, "terminal").name.is_empty()
+    show(mut s, .Tools)
+    for op in ["terminal", "reveal"] {
+        let request = configure(s, op)
+        let input = std.json.decode<DeviceCall>(request.input)?
+        assert request.name == "accessory" && request.args.is_empty()
+        assert input.op == op && input.text == "/chosen project" && input.confirmed
+    }
+    s.token = "guest"
+    assert current_folder(s).is_empty() && configure(s, "reveal").name.is_empty()
+}

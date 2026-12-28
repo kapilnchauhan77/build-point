@@ -1,7 +1,7 @@
 namespace accessory
 
 // One local request per process. There is deliberately no listener, command
-// string, user-provided executable, input path or destination argument.
+// string or user-provided executable. Only project actions take directory paths.
 @derive(std.Json)
 priv struct Request {
     op: str
@@ -20,7 +20,7 @@ priv struct Response {
 
 @derive(Copy)
 priv enum Issue {
-    Invalid, Folder, Review, Unavailable, NoCapture, Permission, Field, Profile, Storage,
+    Invalid, Folder, Project, Review, Unavailable, NoCapture, Permission, Field, Profile, Storage,
     Timeout, Type, Speech, Audio, Transcription, Cancelled, Failed,
 }
 
@@ -30,6 +30,7 @@ priv fn failure(issue: Issue) -> Response {
     let error = match issue {
         .Invalid => "Choose one supported local action.",
         .Folder => "No folder selected. Choose an existing local folder.",
+        .Project => "Choose an existing local project folder using its canonical absolute path.",
         .Review => "Review this action and confirm it in the owner window.",
         .Unavailable => "This tool is unavailable on this desktop.",
         .NoCapture => "Use a Wayland desktop with slurp and grim, or macOS Screen Capture.",
@@ -53,6 +54,7 @@ priv fn review(q: Request) fails { Issue } {
     if !q.confirmed { fail .Review }
     match q.op {
         "folder" | "capture" | "dictate" => if !q.text.is_empty() { fail .Invalid },
+        "terminal" | "reveal" => if !project_path(q.text) { fail .Project },
         "type" => if !printable(q.text, false) { fail .Type },
         "say" => if !printable(q.text, true) { fail .Speech },
         _ => fail .Invalid,
@@ -65,6 +67,10 @@ priv fn execute(q: Request) -> Response needs { Access } fails { Issue } {
     match q.op {
         "list" => Response { ok: true, available: capabilities(tools) },
         "folder" => Response { ok: true, path: folder()? },
+        "terminal" | "reveal" => {
+            open_project(tools, q.op == "terminal", q.text)?
+            Response { ok: true }
+        },
         "capture" => Response { ok: true, path: capture(tools)? },
         "dictate" => Response { ok: true, text: dictate(tools)? },
         "type" => {
@@ -87,14 +93,15 @@ priv fn read() -> Request needs { std.sys.Stdio, std.sys.Env } fails { Issue } {
 }
 
 priv fn request() -> Response needs { Access, std.sys.Stdio } fails { Issue } {
-    execute(read()?)?
+    let q = read()?
+    // A terminal should retain its ordinary file-creation permissions. Private
+    // captures, recordings and other local tools still inherit a strict mask.
+    if q.op != "terminal" && q.op != "reveal" { let _ = Native.mask(0o077) }
+    execute(q)?
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, Native, Picker, Panel } {
-        // Covers private files created by every child, including the system
-        // capture tool. This helper exits immediately after a single response.
-        let _ = Native.mask(0o077)
         let result = request() catch { issue => failure(issue) }
         let line = std.json.encode(result)
         std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$line\n").view_of()) catch {

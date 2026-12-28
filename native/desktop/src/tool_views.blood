@@ -16,6 +16,15 @@ priv fn toolbox(s: State, mut v: ui.View<Msg>) {
     tool_link(mut v, "events", "Event bots", "Add project and task updates to a thread.", .Events)
     tool_link(mut v, "extensions", "Skills & plugins", "Review local instructions and run trusted plugins.", .Extensions)
     tool_link(mut v, "device", "Computer & voice", "Capture a region, type, speak or dictate locally.", .Computer)
+    let folder = current_folder(s)
+    if !folder.is_empty() {
+        kicker(mut v, "project-tools", "PROJECT FOLDER")
+        label(mut v, "path", short(folder, 62), 13.0, MUTED, ui.FACE_MONO)
+        v.row("project-apps", row()) { mut v =>
+            action(mut v, "reveal", "Show folder", .Fixed(127.0), .Tool("reveal"), .Active)
+            action(mut v, "term", "Open terminal", .Fixed(150.0), .Tool("terminal"), .Active)
+        }
+    }
     kicker(mut v, "machine", "THIS WORKSPACE")
     help(mut v, "local", "Host    ${short(s.me, 42)}")
     help(mut v, "home", "Data    ${short(s.profile, 59)}")
