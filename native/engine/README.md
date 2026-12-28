@@ -33,4 +33,6 @@ Before upgrading, stop the app and its background services and back up the priva
 
 Guests can read and post notes on older supported profiles. Starting a new worker waits until the owner has upgraded the database by opening Build Point. A guest request cannot initiate the upgrade. Older binaries refuse version 5 profiles. To roll back, restore a matching pre-upgrade backup in a separate profile. Keep the newer profile intact to retain subsequent work. Do not manually lower the SQLite schema version.
 
+The 0.6 preview adds an optional `desktop_drafts` table when the local owner first saves a draft. It keeps the body, selected targets, provider names and a version per thread. The owner desktop checks versions to avoid overwriting another window's edits. Opening a thread as a guest, worker or mobile client never returns the private draft. This extension is compatible with version 5. Older desktops ignore it.
+
 Run `blood test point --release --guard` and `blood lint point` from the native workspace. Archive tests use disposable profiles and in-memory databases.

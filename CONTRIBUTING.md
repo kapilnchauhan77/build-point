@@ -21,6 +21,8 @@ BUILD_POINT_HOME="$scratch/profile" dist/native/build-point
 
 Open the sample project. Create a thread, send a message, share it, revoke it, and check **Tasks**. Use a second window with the same disposable profile for local join testing. On macOS also check the bundled app, system menus and keyboard navigation. On Linux check the Wayland session and your display scaling.
 
+For editor changes, also try a multi-line prompt with mixed scripts, a paste near the byte limit, undo, a thread switch and a restart. Check that a guest cannot see an unsent owner draft. Try selecting a few lines from a reply, a file and a diff. Add them to a draft, review the text, then undo. Test search and save while a second editor changes the same file. Keep the earlier edits intact.
+
 ## Project layout
 
 The app is a single Blood workspace in `native/`. Start in `desktop/` for the interface, `wire/` for messages, `engine/` for SQLite and authorization, and `worker/` for execution. Optional helpers are separate executables. Keep the command-line interfaces small. Keep untrusted input out of shell fragments, filenames, logs and command arguments.

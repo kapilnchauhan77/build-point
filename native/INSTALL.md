@@ -19,6 +19,10 @@ The build bootstraps Blood 0.0.25 into the checkout, fetches dependencies pinned
 
 ## Open or update
 
+The 0.6 preview includes the local file reader and editor in `build-point-project`. Keep it and the font assets with the desktop executable. On Linux, install Noto Sans CJK for Chinese, Japanese and Korean text. See [font licenses and sources](assets/FONTS.md).
+
+Upgrade both computers before testing a shared thread. Reopen the app after updating. Windows already running use their previous release. Never use two versions to edit the same thread concurrently. Owner drafts now persist by thread in the private workspace database. Older releases cannot display these drafts.
+
 Launch **Build Point Native** from the app menu or run `~/.local/bin/build-point-native`. The same bin directory contains `build-point-core`, `build-point-worker`, `build-point-browser`, `build-point-accessory`, `build-point-mobile`, `build-point-autopilot`, `build-point-extensions` and `build-point-profiles`. The installer refuses conflicting commands. Install as your own user. For a disposable packaging check, set `DESTDIR` to a private absolute directory to stage a copy under `$DESTDIR$HOME`.
 
 Repeat the build and install commands to update. Installation uses the local build and verifies its checksums. The release name combines `native/VERSION` with a digest of those files. There is no background updater.

@@ -26,6 +26,25 @@ bash native/tools/install.sh
 
 Use a disposable project to try this preview. Keep backups of important work. The preview uses its own profile under `~/.local/share/build-point-native`. It leaves earlier editions and their data in place. The [previous desktop edition](https://github.com/kapilnchauhan77/build-point/tree/main) remains on `main`.
 
+## Write a prompt and read code
+
+Open a thread, focus the prompt and paste a multi-line request. **Expand** gives you more editing room. In the small editor, Enter sends and Shift+Enter adds a line. In the expanded editor, Enter adds a line and Ctrl+Enter sends. Use Command in place of Ctrl on macOS. Check the recipients in **Preview** before sending.
+
+Select text in a reply or open a code block in the reader. **Add to draft** carries the selection back to your prompt with its source. For a local project, open **Files & changes** to read a file, inspect a staged or unstaged diff, or search across files. Open a search result to select the match in the source. Use Escape to go back.
+
+| Shortcut on Linux | Action |
+| --- | --- |
+| Ctrl+L, Ctrl+E, Ctrl+P | Focus the prompt, toggle the expanded editor, preview the message |
+| Ctrl+F | Find in the current thread, expanded draft or code reader |
+| Ctrl+J, Ctrl+Shift+F | Browse files or search the project |
+| Ctrl+S | Save a file after choosing **Edit** |
+| Ctrl+K, Ctrl+B | Find a thread, project or action, or toggle the sidebar |
+| Ctrl+N, Ctrl+O | Create a thread or open a project |
+
+Owner drafts are stored locally by thread. They can include code and account names. The app restores them when you come back, including after a restart. Only sent messages enter the shared thread. Guest drafts stay in memory. Prompts accept up to 65,536 UTF-8 bytes.
+
+File browsing and edits belong to the owner. Changes to another copy of a file can block a save. Copy any unsaved edits before reloading. The [file review guide](native/project/README.md) explains which paths, Git layouts and file types are supported. Check all excerpts for sensitive data before sending them.
+
 ## Connect another computer
 
 Install on both machines. Set up trusted SSH aliases, verify their host keys and test the existing connections first. Open `~/.local/share/build-point-native/peers` in a text editor on each machine. Keep this file private. Put the local alias on line one, followed by one trusted SSH alias per line. For example, on the host use
