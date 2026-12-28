@@ -52,6 +52,12 @@ priv fn entry(s: State, mut v: ui.View<Msg>) {
                 help(mut v, "via", "Trusted SSH peers   ·   ${short(known, 47)}")
                 v.row("cta", row()) { mut v =>
                     action(mut v, "connect", "Join thread", .Fixed(130.0), .Join, .Primary, 38.0)
+                    if !s.trusted.is_empty() {
+                        action(mut v, "check", "Check access", .Fixed(128.0), .CheckAccess, .Quiet, 38.0)
+                    }
+                }
+                if !s.trusted.is_empty() {
+                    help(mut v, "check-hint", "Check access tests SSH without sending the invitation.")
                 }
             },
             .Browser => {
@@ -202,7 +208,7 @@ priv fn detail(s: State, mut v: ui.View<Msg>) {
     for line in s.snapshot.lines {
         if line.id != s.detail { continue }
         v.row("by", row()) { mut v =>
-            title(mut v, "author", short(line.author, 38), 17.0)
+            title(mut v, "author", short(speaker(line, !guest(s)), 34), 17.0)
             gap(mut v, "gap")
             if can_post(s) { action(mut v, "quote", "Quote", .Fixed(78.0), .Quote(line.id), .Active) }
             action(mut v, "copy", "Copy", .Fixed(73.0), .CopyText(line.id))

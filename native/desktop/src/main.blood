@@ -1,6 +1,6 @@
 namespace studio
 
-priv const APP_VERSION: str = "Build Point Native 0.5.0-preview.4"
+priv const APP_VERSION: str = "Build Point Native 0.5.0-preview.5"
 
 priv fn windows(s: State, mut shell: ui.app.Shell<ui.app.Main, Msg>) {
     shell.window_with(ui.app.MAIN, "Build Point Native", ui.app.WindowSpec {
@@ -125,7 +125,7 @@ priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
     }
     let deadline = std.sys.Clock.now() + task.budget * 1_000_000_000
     let p = Pipe { input: std.bytes.of_str("${task.input}\n") }
-    if task.name == "mobile" {
+    if task.name == "mobile" || task.op == "check-peer" {
         child.close_stdin()
         p.closed = true
     }
@@ -136,6 +136,7 @@ priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
     if task.op == "type" { s.notice = "Switch to the destination now. Inserting in 3 seconds." }
     if task.op == "dictate" { s.notice = "Speak now. Recording eight seconds, then transcribing locally." }
     if task.op == "agent" { s.notice = "Waiting for the browser. Close the page to cancel." }
+    if task.op == "check-peer" { s.notice = "Checking SSH and the guest service…" }
     r.invalidate_all()
     loop {
         let .Ok(done) = try exchange(mut child, mut p, detach) else { break }

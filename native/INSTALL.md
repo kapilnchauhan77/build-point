@@ -30,7 +30,7 @@ Repeat the build and install commands to update. Installation uses the local bui
 
 ## Optional tools
 
-When joining a thread on a nearby computer or checking its fleet, macOS may ask for Local Network access. Grant it to Build Point Native only if you intend to use those features. A working SSH connection in a terminal can have different permissions from a desktop app. [Phone access](mobile/README.md) also requires an SSH server that permits local port forwarding to the mobile service.
+When joining a thread on a nearby computer or checking its fleet, macOS may ask for Local Network access. Grant it to Build Point Native only if you intend to use those features. If terminal SSH works and the app cannot connect, check **System Settings → Privacy & Security → Local Network**, then try **Join shared thread → Check access** again. [Apple explains how to manage this setting](https://support.apple.com/guide/mac-help/mchla4f49138/mac). [Phone access](mobile/README.md) also requires an SSH server that permits local port forwarding to the mobile service.
 
 Wayland actions use `slurp` and `grim` for region capture, `wtype` for typing and `espeak-ng` or `espeak` for speech. macOS uses system tools and may require Screen Recording, microphone or Accessibility access. The project shortcuts launch a system terminal or file manager in the selected folder. These actions require a local owner click.
 

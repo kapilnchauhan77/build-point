@@ -161,7 +161,8 @@ priv fn pump(mut child: std.sys.IoChild, mut s: State, mut f: Flight, now: u64) 
 priv fn offline(mut s: State) {
     s.notice = if s.busy == "post" {
         "Delivery is unconfirmed. You can resend the same message safely."
-    } else if guest(s) { "Reconnecting to the host…" } else { "Cannot reach the local workspace. Retrying…" }
+    } else if guest(s) { "Reconnecting… Check SSH and Local Network access on this computer." }
+    else { "Cannot reach the local workspace. Retrying…" }
     s.live = false
     s.busy = ""
     s.next_poll = 0

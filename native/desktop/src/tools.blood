@@ -101,6 +101,29 @@ priv fn owner_code(mut s: State, token: str) {
     s.copy_now = token.clone()
 }
 
+priv fn check_join_access(mut s: State) {
+    if guest(s) || s.page != .Join || locked(s) || s.aux.running || !s.aux.queued.is_empty() { return }
+    let host = if s.link.trim().is_empty() && s.trusted.len() == 1 {
+        s.trusted[0].clone()
+    } else {
+        let .Some(addr) = guest_address(s.link) else {
+            s.notice = "Paste a complete invitation to choose the host."
+            return
+        }
+        addr.before.clone()
+    }
+    if host == "here" || host == s.me {
+        s.notice = "This invitation is local. No SSH connection is needed."
+        return
+    }
+    if !alias_ok(host) || !s.trusted.contains(host) {
+        s.notice = "This computer is not in your trusted SSH peers."
+        return
+    }
+    s.aux.peer = move host
+    tool(mut s, "check-peer")
+}
+
 priv fn tool(mut s: State, op: str) {
     if guest(s) { return }
     if s.aux.running || !s.aux.queued.is_empty() {
@@ -261,6 +284,14 @@ priv fn configure(s: State, op: str) -> Task {
             task.input = s.url.trim()
             task.budget = 3600
         },
+        "check-peer" => {
+            if s.page == .Join && alias_ok(s.aux.peer) && s.trusted.contains(s.aux.peer) &&
+                s.aux.peer != "here" && s.aux.peer != s.me {
+                task.name = "peer"
+                task.budget = 30
+                task.args = ssh_args(s.aux.peer, .Check)
+            }
+        },
         "peer" => {
             if alias_ok(s.aux.peer) && s.trusted.contains(s.aux.peer) {
                 task.name = "peer"
@@ -276,6 +307,14 @@ priv fn configure(s: State, op: str) -> Task {
 
 priv fn consume(mut s: State, task: Task, raw: str) needs { std.sys.Process, std.sys.Clock } {
     if task.page != s.page || task.thread != s.thread || guest(s) { return }
+    if task.op == "check-peer" {
+        let peer = short(s.aux.peer, 20)
+        s.notice = if raw.trim() == APP_VERSION { "Connected to $peer. The guest service and versions match." }
+            else if raw.starts_with("Build Point Native ") { "SSH connected. Update both computers to the same version." }
+            else { "Check SSH, Local Network access and the remote installation." }
+        s.aux.peer = ""
+        return
+    }
     if task.op == "peer" {
         let .Ok(fleet) = try std.json.decode<wire.Response>(raw) else {
             s.notice = "Peer unavailable. Check the trusted SSH connection."

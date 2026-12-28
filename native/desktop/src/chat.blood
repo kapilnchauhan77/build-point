@@ -103,10 +103,18 @@ priv fn composer(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn speaker(line: wire.Line, local_author: bool) -> str {
+    match line.kind {
+        "user" => if local_author { "You" } else { "Host" },
+        "guest" => line.author.clone(),
+        _ => agent_label(line.author),
+    }
+}
+
 priv fn message(s: State, mut v: ui.View<Msg>, line: wire.Line, cols: u64, limit: u64) {
     let lines = wrap(line.body, cols, limit + 1)
     let agent = line.kind != "user" && line.kind != "guest"
-    let author = if agent { agent_label(line.author) } else { short(line.author, 28) }
+    let author = short(speaker(line, !guest(s)), 24)
     let tint = if agent { agent_color(line.author) } else if line.kind == "guest" { BLUE } else { TEXT }
     v.col("line-${line.id}", ui.Box { gap: 6.0 }) { mut v =>
         v.row("by", row()) { mut v =>

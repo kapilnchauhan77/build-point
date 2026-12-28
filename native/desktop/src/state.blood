@@ -25,7 +25,7 @@ priv enum Msg {
     Event { name: str }, Peer { name: str }, UseAlias { value: str },
     AddContext, ToggleProvider, ToggleBots, Mobile, LoadEarlier, FetchLatest,
     Approve { id: u64, write: bool }, ReturnLocal, Archive, Restore { id: u64 },
-    Quote { id: u64 }, CopyDraft, InspectLink { id: u64, index: u64 },
+    Quote { id: u64 }, CopyDraft, InspectLink { id: u64, index: u64 }, CheckAccess,
 }
 
 priv struct State {
@@ -175,6 +175,7 @@ priv fn show(mut s: State, page: Page) {
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
         if s.page == .Browser { s.url = "https://" }
+        if s.aux.queued == "check-peer" { s.aux.queued = "" }
         clear_invite(mut s)
         s.link = ""
         s.title = ""
@@ -475,6 +476,7 @@ priv fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         .Cancel { id } => job_control(mut s, id, "cancel"),
         .Wake => if !guest(s) { s.wake = true },
         .LaunchBrowser => tool(mut s, "open"),
+        .CheckAccess => check_join_access(mut s),
         .CaptureBrowser => tool(mut s, "agent"),
         .Tool { op } => tool(mut s, op),
         .EditInput { value } => s.aux.input = move value,

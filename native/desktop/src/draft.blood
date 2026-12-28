@@ -7,7 +7,9 @@ priv fn quote_message(mut s: State, id: u64) {
     if s.snapshot.thread != s.thread { return }
     for line in s.snapshot.lines {
         if line.id != id { continue }
-        let name = if line.kind == "assistant" { agent_label(line.author) } else { line.author.clone() }
+        // A quoted message is read by other people and by provider sessions.
+        // "You" would identify different speakers depending on who reads it.
+        let name = speaker(line, false)
         let body = line.body.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\n> ")
         let quote = "> $name\n> $body\n\n"
         if quote.len() + s.draft.len() > 16_384 {

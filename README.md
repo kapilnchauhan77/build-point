@@ -44,7 +44,7 @@ studio
 
 Restart Build Point on both machines and create a fresh invitation. Without a peers file, invites are local. SSH uses the guest service in `~/.local/bin/build-point-core` on the host. A shared thread contains its message history and future replies. The project directory stays on the host. The app does not synchronize two Git working trees.
 
-Run `~/.local/bin/build-point-native --check-peer ALIAS` with a trusted alias to test SSH and check that the two versions match. This opens the guest service with no invitation or request. It reads no thread content. A phone tunnel has a separate [forwarding requirement](native/mobile/README.md).
+In **Join shared thread**, choose **Check access** to test SSH before joining. With multiple trusted computers, paste a link first to select its host. You can also run `~/.local/bin/build-point-native --check-peer ALIAS` with a trusted alias. Both checks start the guest service without sending the invitation and compare the two app versions. They read no thread content. A phone tunnel has a separate [forwarding requirement](native/mobile/README.md).
 
 **Trust boundary.** Treat links as secrets. A thread grant controls what the guest interface can do. Anyone with an ordinary SSH shell on the owner's account already has wider operating system access. Use this setup with trusted computers. For narrower access, see the [phone setup](native/mobile/README.md) and use a restricted SSH forward. Keep the loopback server private.
 

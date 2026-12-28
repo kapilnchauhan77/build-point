@@ -1,0 +1,44 @@
+namespace studio
+
+test "the host is You only on their own screen and never in a shared quote" {
+    let line = wire.Line { id: 12, kind: "user", author: "You", body: "Read this" }
+    assert speaker(line, true) == "You" && speaker(line, false) == "Host"
+    assert speaker(wire.Line { kind: "guest", author: "Alex" }, false) == "Alex"
+    assert speaker(wire.Line { kind: "assistant", author: "codex" }, false) == "Codex"
+    let s = State { thread: 8, token: "visitor", live: true, reload: false }
+    s.snapshot = wire.Response { thread: 8, role: "contributor", lines: [line] }
+    event(mut s, .Quote(12))
+    assert s.draft == "> Host\n> Read this\n\n"
+    assert s.pending.op.is_empty() && s.targets.is_empty()
+}
+
+test "Join checks trusted hosts without serializing the invite or any messages" {
+    let code = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+    let s = State { page: .Join, me: "home", trusted: ["laptop", "desk"], draft: "local notes" }
+    event(mut s, .CheckAccess)
+    assert s.aux.queued.is_empty() && s.notice.contains("Paste")
+    for name in ["here", "home", "other", "-invalid"] {
+        s.link = "buildpoint://$name/$code"
+        event(mut s, .CheckAccess)
+        assert s.aux.queued.is_empty() && s.aux.peer.is_empty() && !guest(s)
+    }
+    s.link = "buildpoint://laptop/$code"
+    event(mut s, .CheckAccess)
+    assert s.aux.queued == "check-peer" && s.aux.peer == "laptop"
+    let task = configure(s, s.aux.queued)
+    assert task.name == "peer" && task.input.is_empty() && task.args == ssh_args("laptop", .Check)
+    assert s.link.ends_with(code) && !guest(s) && s.draft == "local notes" && s.pending.op.is_empty()
+    s.page = .Chat
+    assert configure(s, "check-peer").name.is_empty()
+}
+
+test "a single trusted peer can be checked before pasting a link" {
+    let s = State { page: .Join, me: "home", trusted: ["desk"] }
+    event(mut s, .CheckAccess)
+    assert s.aux.peer == "desk" && s.aux.queued == "check-peer"
+    event(mut s, .Back)
+    assert s.page == .Chat && s.aux.peer.is_empty() && s.aux.queued.is_empty()
+    s = State { page: .Join, token: "visitor", trusted: ["desk"] }
+    event(mut s, .CheckAccess)
+    assert s.aux.queued.is_empty()
+}
