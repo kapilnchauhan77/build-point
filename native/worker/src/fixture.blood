@@ -7,7 +7,7 @@ pub fn fixture_entry() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio
     let agent = std.path.file_name(path) catch { std.NotFound { .. } => return 2 }
     if agent != "codex" && agent != "claude" { return 2 }
     let args = std.os.args()
-    let data = std.sys.Stdio.read_all_bytes(16_384) catch { std.sys.IoError { .. } => return 2 }
+    let data = std.sys.Stdio.read_all_bytes(wire.PROMPT_LIMIT) catch { std.sys.IoError { .. } => return 2 }
     let prompt = data.to_str() catch { std.Malformed { .. } => return 2 }
     if prompt.trim().is_empty() || args.contains(prompt) { return 2 }
     let session = ""

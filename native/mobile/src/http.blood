@@ -3,7 +3,8 @@ namespace mobile
 // One HTTP/1.1 message per connection. No forwarding headers, request URLs,
 // transfer codings, upgrades, cross-origin requests or open-ended bodies.
 priv const MAX_HEAD: u64 = 16_384
-priv const MAX_FORM: u64 = 50_000
+// Worst case a pasted newline becomes CRLF and both bytes are percent-encoded.
+priv const MAX_FORM: u64 = 400_000
 priv const HOST: str = "127.0.0.1:6779"
 priv const ORIGIN: str = "http://127.0.0.1:6779"
 priv const ROOT: str = "/mobile/"

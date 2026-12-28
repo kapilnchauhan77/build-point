@@ -49,7 +49,7 @@ priv fn message_hint(s: State) -> str {
 
 priv fn send_button(s: State, mut v: ui.View<Msg>) {
     let sending = s.pending.op == "post" || s.busy == "post"
-    let disabled = s.draft.trim().is_empty() || sending || s.draft.len() > 16_384
+    let disabled = s.draft.trim().is_empty() || sending || s.draft.len() > wire.PROMPT_LIMIT
     let name = if sending { "Sending…" } else if s.targets.is_empty() { "Post note" }
         else { "Send to ${recipient_names(s)}" }
     let style = if disabled { fill(mut v, EDGE, 10.0) } else { button_style(mut v, .Primary, false, 10.0) }
@@ -87,9 +87,9 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
                 v.spacer("space", .Fixed(6.0), .Fixed(1.0))
             }
         }
-        if s.draft.len() >= 12_288 {
-            label(mut v, "limit", "${s.draft.len()} / 16384 bytes", 12.0,
-                if s.draft.len() > 16_384 { DANGER } else { WARNING })
+        if s.draft.len() >= wire.PROMPT_LIMIT * 3 / 4 {
+            label(mut v, "limit", "${s.draft.len()} / ${wire.PROMPT_LIMIT} bytes", 12.0,
+                if s.draft.len() > wire.PROMPT_LIMIT { DANGER } else { WARNING })
         } else {
             let keys = if s.expanded_draft { "${shortcut("Enter")} to send    Esc to return" } else { "Enter to send    Shift+Enter for a new line" }
             label(mut v, "hint", keys, 12.0, SUBTLE)

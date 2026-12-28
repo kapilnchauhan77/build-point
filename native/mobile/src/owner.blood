@@ -146,8 +146,8 @@ priv fn owner_page(home: str, mut session: Session, route: Route, form: Form, no
     }
     session.csrf = random_id()?
     session.pending = Pending {}
-    if route == .Send && (form.body.len() > 16_384 || form.body.trim().is_empty()) {
-        let warning = "Enter a message of up to 16 KiB."
+    if route == .Send && (form.body.len() > wire.PROMPT_LIMIT || form.body.trim().is_empty()) {
+        let warning = "Enter a message of up to 64 KiB."
         return Page { status: 400, body: compose(view, session.csrf, form, warning, scope) }
     }
     if route == .Review && form.agents.is_empty() {

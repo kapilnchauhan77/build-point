@@ -57,7 +57,7 @@ pub fn main() -> u8 {
             std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$json\n").view_of()) catch { std.sys.IoError { .. } => return 1 }
             return 0
         }
-        let input = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 262_144 })
+        let input = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: wire.REQUEST_LIMIT })
         loop {
             let decoded: Option<Option<str>> = try input.next_line()
             let .Some(line) = decoded else { return 2 }

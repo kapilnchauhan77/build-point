@@ -66,14 +66,14 @@ priv fn compose_apply(mut s: State, move change: ui.doc.Edit) {
 }
 
 priv fn compose_replace(mut s: State, span: ui.FieldSelection, value: str) {
-    if value.len() > 32_768 {
-        s.notice = "No text inserted. The message would exceed 16 KiB."
+    if value.len() > 2 * wire.PROMPT_LIMIT {
+        s.notice = "No text inserted. The message would exceed 64 KiB."
         return
     }
     if value.contains("\0") { s.notice = "The clipboard contains non-text data."; return }
     let text = value.replace("\r\n", "\n").replace("\r", "\n")
-    if s.draft.len() - (span.end() - span.start()) + text.len() > 16_384 {
-        s.notice = "No text inserted. The message would exceed 16 KiB."
+    if s.draft.len() - (span.end() - span.start()) + text.len() > wire.PROMPT_LIMIT {
+        s.notice = "No text inserted. The message would exceed 64 KiB."
         return
     }
     if s.draft[span.start()..span.end()] == text {

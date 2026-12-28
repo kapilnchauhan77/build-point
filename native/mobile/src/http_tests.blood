@@ -13,7 +13,7 @@ test "Mobile rejects rewritten destinations, forged origins and ambiguous framin
         "$valid\r\nSec-Fetch-Site: same-site", "$valid\r\nX-Forwarded-Host: $HOST",
         "$valid\r\n Host: $HOST", "$valid\r\nX-Test: one\ntwo",
         valid.replace(HOST, "other.invalid:6779"), valid.replace("Length: 1", "Length: 01"),
-        valid.replace("Length: 1", "Length: 50001"), valid.replace("application/x-www-form-urlencoded", "application/json"),
+        valid.replace("Length: 1", "Length: 400001"), valid.replace("application/x-www-form-urlencoded", "application/json"),
         "GET /mobile/?token=x HTTP/1.1\r\nHost: $HOST",
         "GET /mobile/ HTTP/1.1\r\nHost: $HOST\r\nContent-Length: 4",
         "GET /health HTTP/1.0\r\nHost: $HOST", "GET /health HTTP/1.1\r\nHost: localhost:6779",

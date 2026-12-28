@@ -1,5 +1,10 @@
 namespace wire
 
+// Byte budgets, independent of how an editor wraps or displays Unicode.
+// Allow even fully escaped JSON prompts and normal request metadata.
+pub const PROMPT_LIMIT: u64 = 65_536
+pub const REQUEST_LIMIT: u64 = 524_288
+
 // Task outcome sampling is independent of the 80-row interactive Fleet view.
 pub const OUTCOME_LIMIT: u64 = 256
 

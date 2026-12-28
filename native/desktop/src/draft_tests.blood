@@ -19,8 +19,7 @@ test "quote keeps attribution, draft text and the exact consented message" {
 
 test "quote refuses stale snapshots, viewers and quotes too large for the draft" {
     let s = State { thread: 8, live: true, token: "test", draft: "keep" }
-    let body = "long"
-    for _ in 0..12 { body = "$body$body" }
+    let body = "x".repeat(wire.PROMPT_LIMIT)
     s.snapshot = wire.Response { thread: 8, role: "viewer", lines: [
         wire.Line { id: 4, body: "one" }, wire.Line { id: 5, body },
     ] }
@@ -51,8 +50,7 @@ test "browser handoff quotes page context and waits for a reviewed send" {
 
 test "oversized browser excerpts are available to copy without changing the editor" {
     let s = State { page: .Browser, thread: 3, reload: false }
-    let body = "x"
-    for _ in 0..14 { body = "$body$body" }
+    let body = "x".repeat(wire.PROMPT_LIMIT)
     s.draft = body.clone()
     let result = ToolReply { title: "Example", url: "https://example.org/" }
     browser_context(mut s, result)

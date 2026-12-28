@@ -31,7 +31,7 @@ priv fn alive(home: str, job: wire.Job) -> bool needs { QueueAccess } {
 
 priv fn valid_job(job: wire.Job) -> bool {
     if job.id == 0 || job.thread == 0 || job.project == 0 || job.state != "running" ||
-        job.lease.len() != 64 || job.body.len() > 16_384 || job.body.contains("\0") ||
+        job.lease.len() != 64 || job.body.len() > wire.PROMPT_LIMIT || job.body.contains("\0") ||
         job.body.trim().is_empty() || !valid_account(job.account) { return false }
     if job.write && job.agent != "codex" { return false }
     if job.agent == "review" || job.agent == "navigator" {
@@ -142,7 +142,7 @@ priv fn completion(job: wire.Job, result: Result<Answer, Problem>) -> wire.Reque
             action.body = reply.body.clone()
             action.session = reply.session.clone()
             // A highly escaped reply can exceed the line reader's byte limit.
-            if std.json.encode(action).len() >= 262_144 {
+            if std.json.encode(action).len() >= wire.REQUEST_LIMIT {
                 action = ticket(job, "fail")
                 action.error = description(.Limit)
             }

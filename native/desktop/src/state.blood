@@ -410,8 +410,8 @@ priv fn join(mut s: State) {
 priv fn post(mut s: State) {
     if !can_post(s) || s.draft.trim().is_empty() || !s.editor.marked.is_empty() { return }
     if !check_tools(mut s) { return }
-    if s.draft.len() > 16_384 {
-        s.notice = "Message exceeds the 16 KiB limit."
+    if s.draft.len() > wire.PROMPT_LIMIT {
+        s.notice = "Message exceeds the 64 KiB limit."
         return
     }
     for target in s.targets {

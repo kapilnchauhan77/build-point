@@ -23,7 +23,7 @@ priv fn fence_selection(mut s: State) {
     let suffix = if sel.end() == s.draft.len() || s.draft.byte(sel.end()) != '\n' { "\n" } else { "" }
     let before = s.draft.len()
     let text = "$prefix$mark\n$body\n$mark$suffix"
-    if text.len() + before - body.len() > 16_384 {
+    if text.len() + before - body.len() > wire.PROMPT_LIMIT {
         s.notice = "There isn’t room for a code block. Shorten the draft first."
         return
     }

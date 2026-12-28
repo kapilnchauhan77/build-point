@@ -13,7 +13,7 @@ priv fn read_private_draft(db: u64, id: u64, mut r: wire.Response) needs { Nativ
     if entries.is_empty() { return }
     let entry = entries[0]
     r.draft_version = number(entry[0])?
-    if entry[1].len() > 16_384 || entry[1].contains("\0") { fail .Storage }
+    if entry[1].len() > wire.PROMPT_LIMIT || entry[1].contains("\0") { fail .Storage }
     r.draft_body = entry[1].clone()
     let agents = choices(entry[2])
     // A draft whose target login changed must be explicitly retargeted.
@@ -31,7 +31,7 @@ priv fn save_private_draft(db: u64, q: wire.Request) -> wire.Response needs { Na
         !q.agent.is_empty() { fail .Invalid }
     require_open(db, q.thread)?
     let _ = one(db, "SELECT id FROM threads WHERE id=? AND project=?", ["${q.thread}", "${q.project}"])?
-    if q.body.len() > 16_384 || q.body.contains("\0") { fail .Body }
+    if q.body.len() > wire.PROMPT_LIMIT || q.body.contains("\0") { fail .Body }
     let agents = targets(q, Principal { thread: q.thread })?
     if q.body.is_empty() && !agents.is_empty() { fail .Agent }
     let csv = std.text.join(agents, ",")

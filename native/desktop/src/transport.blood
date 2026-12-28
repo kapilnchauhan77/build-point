@@ -127,7 +127,7 @@ priv fn pump(mut child: std.sys.IoChild, mut s: State, mut f: Flight, now: u64) 
         if q.op == "" { return false }
         let budget = if !s.live && guest(s) && s.remote != "here" { 45_000_000_000u64 } else { 15_000_000_000u64 }
         f = Flight { data: std.bytes.of_str("${std.json.encode(q)}\n"), deadline: now + budget }
-        if f.data.len() > 262_144 { fail .Limit }
+        if f.data.len() > wire.REQUEST_LIMIT { fail .Limit }
         s.busy = q.op.clone()
         f.q = move q
     }

@@ -1,5 +1,18 @@
 namespace studio
 
+test "long prompt paste is atomic at the byte budget including CRLF and Unicode" {
+    let s = State { thread: 1 }
+    let rows = "x\r\n".repeat(wire.PROMPT_LIMIT / 2)
+    compose_edit(mut s, 1, .Insert(move rows))
+    assert s.draft.len() == wire.PROMPT_LIMIT && !s.draft.contains("\r")
+    compose_edit(mut s, 1, .Insert("é"))
+    assert s.draft.len() == wire.PROMPT_LIMIT && s.notice.contains("64 KiB")
+    compose_edit(mut s, 1, .Undo)
+    assert s.draft.is_empty()
+    compose_edit(mut s, 1, .Insert("🚦".repeat(wire.PROMPT_LIMIT / 4)))
+    assert s.draft.len() == wire.PROMPT_LIMIT
+}
+
 priv fn mock_compose(mut s: State, move e: ui.InputKind, mods: ui.Mods = ui.Mods {}) needs { ui.WindowHost } {
     let v = ui.View.empty<Msg>(700.0, 500.0)
     let layout = compose_size(s, mut v, 660.0, 5)

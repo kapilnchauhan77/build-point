@@ -65,7 +65,7 @@ priv fn append_line(db: u64, thread_id: u64, author: str, kind: str, body: str, 
 }
 
 priv fn post(db: u64, q: wire.Request, who: Principal, now: u64) -> wire.Response needs { Native } fails { Issue } {
-    if !body_ok(q.body, 16_384) { fail .Body }
+    if !body_ok(q.body, wire.PROMPT_LIMIT) { fail .Body }
     if !body_ok(q.client, 128) || q.client.trim() != q.client { fail .Client }
     let agents = targets(q, who)?
     let joined = std.text.join(agents, ",")
@@ -96,7 +96,7 @@ priv fn post(db: u64, q: wire.Request, who: Principal, now: u64) -> wire.Respons
 }
 
 priv fn approve(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
-    if q.thread == 0 || q.line == 0 || !body_ok(q.body, 16_384) { fail .Approval }
+    if q.thread == 0 || q.line == 0 || !body_ok(q.body, wire.PROMPT_LIMIT) { fail .Approval }
     if !q.token.is_empty() || !q.path.is_empty() || !q.lease.is_empty() || !q.session.is_empty() { fail .Invalid }
     let agents = targets(q, Principal { thread: q.thread })?
     if agents.is_empty() { fail .Approval }

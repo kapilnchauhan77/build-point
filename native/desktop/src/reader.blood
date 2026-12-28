@@ -92,7 +92,7 @@ priv fn quote_code(mut s: State, serial: u64) {
     let suffix = if body.ends_with("\n") { "" } else { "\n" }
     let fence = fence_for(body)
     let insert = "$prefix$source, $where\n$fence$lang\n$body$suffix$fence\n"
-    if s.draft.len() + insert.len() > 16_384 {
+    if s.draft.len() + insert.len() > wire.PROMPT_LIMIT {
         s.notice = "That selection won’t fit in your draft. Choose fewer lines."
         return
     }

@@ -182,7 +182,7 @@ priv fn append_context(mut s: State) {
     if !can_post(s) || guest(s) || s.aux.preview.is_empty() { return }
     let context = s.aux.preview.clone()
     let padding = if s.draft.is_empty() { 0u64 } else { 2u64 }
-    if s.draft.len() + context.len() + padding > 16_384 {
+    if s.draft.len() + context.len() + padding > wire.PROMPT_LIMIT {
         s.notice = "The draft won’t fit. Choose Copy and paste a shorter passage."
         return
     }

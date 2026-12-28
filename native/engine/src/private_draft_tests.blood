@@ -1,5 +1,39 @@
 namespace point
 
+test "a 64 KiB prompt survives draft recovery and one delivery but an extra byte is refused" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-long")?
+        defer tmp.close_quiet()
+        let home = tmp.join("private/profile")?
+        let dir = tmp.join("repo")?
+        std.sys.Fs.create_dir(dir)?
+        let id = setup_test(home, dir, false)
+        let project = request(wire.Request { op: "list" }, home, false).projects[0].id
+        let body = "λ".repeat(wire.PROMPT_LIMIT / 2)
+        let q = wire.Request { op: "save_draft", project, thread: id, body: body.clone() }
+        let saved = request(q, home, false)
+        assert saved.ok && saved.draft_version == 1
+        let check = wire.Request { op: "read", thread: id, resume_draft: true }
+        let read = request(check, home, false)
+        assert read.draft_body == body && read.lines.is_empty()
+        let bad = q.clone()
+        bad.body.push("x")
+        assert !request(bad, home, false).ok
+        bad.op = "post"
+        bad.client = "boundary"
+        bad.draft_version = 1
+        assert !request(bad, home, false).ok
+        let send = bad.clone()
+        send.body = body.clone()
+        assert request(send, home, false).ok && request(send, home, false).ok
+        let sent = request(check, home, false)
+        assert sent.lines.len() == 1 && sent.lines[0].body == body && sent.draft_body.is_empty()
+        let worst = q.clone()
+        worst.body = "\u{1}".repeat(wire.PROMPT_LIMIT)
+        assert std.json.encode(worst).len() + 1 < wire.REQUEST_LIMIT
+    }
+}
+
 test "owner drafts stay private across restart, retries, permission changes and concurrent edits" {
     provide { std.sys.Host, Native } {
         let tmp = std.r#test.TempDir.with_prefix("bp-drafts")?
