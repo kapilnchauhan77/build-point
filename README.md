@@ -34,6 +34,8 @@ Type **@** at a word boundary in a local project to find a file. Select a match 
 
 Select text in a reply or open a code block in the reader. **Add to draft** carries the selection back to your prompt with its source. For a local project, open **Files & changes** to read a file, inspect a staged or unstaged diff, or search across files. Open a search result to select the match in the source. Use Escape to go back.
 
+To ask another agent about specific lines, select them in the reader or a completed check. Choose **New thread**, name the thread and pick agents. **Create with draft** keeps your original prompt intact. Review the selected text and add your instructions before sending.
+
 | Shortcut on Linux | Action |
 | --- | --- |
 | Ctrl+L, Ctrl+E, Ctrl+P | Focus the prompt, toggle the expanded editor, preview the message |
@@ -43,6 +45,9 @@ Select text in a reply or open a code block in the reader. **Add to draft** carr
 | Ctrl+J, Ctrl+Shift+F | Browse files or search the project |
 | Ctrl+G | Go to a line, column or range in the reader, or advance an open search |
 | Ctrl+L, Ctrl+Enter in the reader | Select a line, then add the selection to the draft |
+| Ctrl+Shift+N | Start a private thread with selected source or check output |
+| Ctrl+Shift+W | Toggle line wrapping in the reader or file editor |
+| Ctrl+Shift+U | Preview undoing a single unstaged change in a diff |
 | Ctrl+S | Save a file after choosing **Edit** |
 | Ctrl+K, Ctrl+B | Find a thread, project or action, or toggle the sidebar |
 | Ctrl+N, Ctrl+O | Create a thread or open a project |
@@ -83,7 +88,8 @@ In **Join shared thread**, choose **Check access** to test SSH before joining. W
 | [Accounts](native/profiles/README.md) | Separate Claude and Codex sign-ins per agent. The app saves references to existing provider folders. |
 | Threads | Viewers can read and see the number of active tasks. Contributors can also post and run permitted offline scans. The owner reviews a guest's exact message before dispatching it to an external provider. |
 | Fleet | Inspect local tasks and check a configured SSH peer. Active counts include work beyond the 80 visible rows. Running and queued tasks take priority over finished work. |
-| [Mobile](native/mobile/README.md) | Pair an owner phone with a one-use code to approve work, watch tasks and cancel jobs. Give guests separate invitations. |
+| [Mobile](native/mobile/README.md) | Pair an owner phone with a one-use code to approve work, watch tasks and cancel jobs. Try the flow in a private mobile window on the host. Give guests separate invitations. |
+| [Project checks](native/check/README.md) | In a trusted writable project, preview a command, inspect its arguments and run it as the local owner. Commands can modify files and use the network. Guests and agents have no access to this control. |
 | [Event bots](native/autopilot/README.md) | Watch Git and task changes, post context, optionally queue offline scans. |
 | [Skills and plugins](native/extensions/README.md) | Preview skill text and manually run trusted local executables. |
 | [Browser](native/browser/README.md) | Review up to five links in one private WebKit window. An agent or teammate can suggest a [phrase to check](native/browser/README.md#check-a-page-with-an-agent). Open pages individually, keep search results or excerpts and review the draft before sending. |

@@ -40,6 +40,22 @@ If git is false, show the note and keep file browsing available. A partial
 result or skipped count means some data was unavailable within the limits.
 Excluded private paths never contribute to the displayed totals.
 
+## Undo one change
+
+Open a modified file from **Changes**, place the caret in the group of lines
+you want to revert and choose **Preview undo**. If the file has staged edits,
+choose **Unstaged** first. You can undo or redo the suggestion in the editor.
+**Save** is the only step that writes the working file. The index stays intact.
+
+The owner can preview one complete, unclipped hunk from a writable project.
+Send its 1-based header from `hunks` with the `comparison` value, original
+mode, page, project and path in a second diff request. The viewer checks
+both sides again and returns the current text, its edit version and a
+replacement for the half-open UTF-8 byte range `[start, end)`. Apply that
+single replacement to the provided text. Discard a stale comparison or
+selection. A later save uses the ordinary version and permission checks.
+The comparison value alone cannot authorize an edit.
+
 ## Find in files
 
 Send an explicit user-entered literal in `query`. It must contain nonblank

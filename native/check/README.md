@@ -8,8 +8,9 @@ Enter can request a preview, but cannot start a command.
 
 Press Escape to cancel. Leaving the page also requests cancellation.
 The result supports search, selection and copying. In a thread, **Add to
-draft** appends the selection to a private draft for review. Sending is
-separate. Check the text for secrets before sharing it.
+draft** appends the selection to a private draft for review. **New thread**
+opens a separate draft with just the selected output and its line numbers.
+Choose agents and review the draft before sending. Check for secrets.
 
 The build includes the private sibling executable build-point-check.
 It has no core operation, remote transport, guest endpoint, worker job
