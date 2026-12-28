@@ -192,6 +192,8 @@ function isolatedModule(file, platform, env, mocks, log = console) {
 }
 
 function verifyLockTemp() {
+  const includes = require("./config/tsconfig.tc.web.json").include;
+  assert(includes.includes("../src/main/startup/profile-startup/build-point-lock-temp.ts"));
   const long = "/" + "界".repeat(29);
   const env = { TMPDIR: long, XDG_RUNTIME_DIR: "/runtime" };
   const paths = {};

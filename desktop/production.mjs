@@ -63,6 +63,12 @@ process.env.ORCA_AGENT_HOOKS_DISABLED = '1'
 
   write(main + "startup/profile-startup/build-point-lock-temp.ts",
     readFileSync(new URL("./lock-temp.ts", import.meta.url), "utf8"));
+  // The composite web check explicitly enumerates the main-side type graph.
+  const startup = "../src/main/startup/profile-startup/";
+  const lockEntry = JSON.stringify(startup + "single-instance-lock.ts") + ",";
+  edit("config/tsconfig.tc.web.json", [
+    [lockEntry, lockEntry + "\n    " + JSON.stringify(startup + "build-point-lock-temp.ts") + ","],
+  ]);
   patch("startup/profile-startup/single-instance-lock", [
     ["import type { App } from 'electron'",
       "import type { App } from 'electron'\nimport { withLockTemp } from './build-point-lock-temp'"],
