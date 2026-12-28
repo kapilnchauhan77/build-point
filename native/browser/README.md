@@ -51,3 +51,21 @@ The desktop recognizes a single `Find on page:` line. The private `build-point-b
 After a page loads, choose **Find** or press Ctrl+F on Linux or Command+F on macOS. Type a phrase and press Enter. **Next** and **Previous** move between matches and wrap at the ends of the page. Matching ignores capitalization.
 
 Ordinary Find searches the loaded page locally. Only an explicitly kept page check includes its phrase in the draft. **Done**, Escape and navigation clear the query. Any references you already kept stay in the list.
+
+## Preview a page size
+
+Open a page and use **Preview** to check how it fits at different widths. **Desktop** fills the available window. **Tablet** starts at 768 × 1024 and **Phone** at 390 × 844. **Rotate** swaps the selected width and height. Choosing a different fixed size starts in portrait again.
+
+| Action | Linux | macOS |
+| --- | --- | --- |
+| Desktop | Ctrl+1 | Command+1 |
+| Tablet | Ctrl+2 | Command+2 |
+| Phone | Ctrl+3 | Command+3 |
+| Rotate | Ctrl+4 | Command+4 |
+| Reload | Ctrl+R or F5 | Command+R |
+
+The controls resize the same WebKit page. They preserve the current Find query and kept references. Use the outer scrollbars to see parts of the preview beyond the window, including any Find matches there. Scroll inside the page to read a longer document.
+
+The sizes describe the web page area. WebKit keeps the computer’s browser identity, display scale and input devices. This preview does not simulate a phone or tablet operating system. Resizing itself sends no navigation request and inserts no script. A site can respond to resizing and request its own resources.
+
+A loading indicator appears while the page opens. If a load fails, use **Reload** to retry the same address when offered. To visit an edited address, review it and choose **Open**. In a thread browser, each suggested source still requires approval. Reloading does not repeat an agent’s suggested search.

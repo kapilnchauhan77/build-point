@@ -85,9 +85,7 @@ priv fn widgets(win: u64, view: u64, start: std.ffi.CStr, agent: bool) needs { G
     Gtk.set(url, start)
     Gtk.position(url, 0)
     let _ = Gtk.connect(url, c"activate", Gtk.clicked().raw(), win, 0)
-    if Gtk.get(win, c"check_term") != 0 {
-        let _ = Gtk.connect(url, c"changed", Gtk.address_edited().raw(), win, 0)
-    }
+    let _ = Gtk.connect(url, c"changed", Gtk.address_edited().raw(), win, 0)
     let find = button(win, header, c"find", c"Find")
     Gtk.tooltip(find, c"Find on this page (Ctrl+F)")
     Gtk.enable(find, 0)
@@ -95,13 +93,8 @@ priv fn widgets(win: u64, view: u64, start: std.ffi.CStr, agent: bool) needs { G
     Gtk.style(open, c"suggested-action")
     Gtk.put(win, c"view", view)
     find_bar(win, column, view)
-    Gtk.wide(view, 1)
-    Gtk.tall(view, 1)
-    if agent {
-        consent(win, column)
-        Gtk.visible(view, 0)
-    }
-    Gtk.add(column, view)
+    if agent { consent(win, column) }
+    preview_panel(win, column, view, agent)
     let footer = row(column)
     if Gtk.get(win, c"source_count") > 1 { source_controls(win, footer) }
     else { Gtk.add(footer, Gtk.label(if agent { c"Thread browser" } else { c"Build Point" })) }
@@ -148,6 +141,7 @@ priv fn linux(start: std.ffi.CStr, agent: bool, list: std.ffi.CStr, count: u64, 
     defer Gtk.destroy(win)
     defer Gtk.free(Gtk.get(win, c"saved"))
     defer Gtk.free(Gtk.get(win, c"check_url"))
+    defer Gtk.free(Gtk.get(win, c"retry_address"))
     if agent && Gtk.bounded_len(term.as_ptr(), 1) != 0 {
         Gtk.put(win, c"check_term", term.as_ptr())
     }

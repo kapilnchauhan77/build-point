@@ -45,13 +45,17 @@ priv fn ready(win: u64, allowed: bool) needs { Gtk } {
 priv fn show_address(win: u64, view: u64) needs { Gtk } {
     Gtk.enable(Gtk.get(win, c"back"), Gtk.can_previous(view))
     Gtk.enable(Gtk.get(win, c"next"), Gtk.can_next(view))
-    if Gtk.get(win, c"address_edited") != 0 { return }
+    // A failed provisional load can republish the previous URI before
+    // WebKit reports the error. Keep the explicit address until redirect
+    // or commit so Reload can never silently select that previous page.
+    if Gtk.get(win, c"address_edited") != 0 || Gtk.get(win, c"opening") != 0 ||
+        Gtk.get(win, c"page_failed") != 0 { return }
     let uri = read_text(Gtk.uri(view), ADDRESS_LIMIT)
     if address(uri).is_none() { return }
     let entry = Gtk.get(win, c"address")
     // Repeated loading notifications for the same URI must not collapse
     // the owner's Ctrl+L selection just before they type.
-    if Gtk.get(win, c"check_term") != 0 && read_text(Gtk.value(entry), ADDRESS_LIMIT) == uri { return }
+    if read_text(Gtk.value(entry), ADDRESS_LIMIT) == uri { return }
     provide { std.mem.Arena } {
         let .Ok(text) = try std.ffi.CStr.from_str(uri) else { return }
         Gtk.put(win, c"sync_address", 1)
@@ -113,8 +117,10 @@ priv fn navigate(win: u64) needs { Gtk } {
         let panel = Gtk.get(win, c"consent")
         if panel != 0 {
             Gtk.visible(panel, 0)
-            Gtk.visible(view, 1)
+            Gtk.visible(Gtk.get(win, c"preview"), 1)
         }
+        Gtk.put(win, c"address_edited", 0)
+        Gtk.put(win, c"opening", 1)
         arm_check(win, url)
         Gtk.put(win, c"opened", 1)
         Gtk.enable(Gtk.get(win, c"reload"), 1)
@@ -127,9 +133,13 @@ priv fn navigate(win: u64) needs { Gtk } {
 pub fn click(source: u64, win: u64) needs { Gtk, std.os.Libc } {
     if std.os.target() is .Linux {
         let view = Gtk.get(win, c"view")
-        if source == Gtk.get(win, c"back") { Gtk.previous(view) }
+        let action = Gtk.get(source, c"preview_action")
+        if action != 0 {
+            if Gtk.get(win, c"opened") != 0 { preview_change(win, action) }
+        }
+        else if source == Gtk.get(win, c"back") { Gtk.previous(view) }
         else if source == Gtk.get(win, c"next") { Gtk.next(view) }
-        else if source == Gtk.get(win, c"reload") { Gtk.reload(view) }
+        else if source == Gtk.get(win, c"reload") { reload_page(win) }
         else if source == Gtk.get(win, c"source_prev") { step_source(win, true) }
         else if source == Gtk.get(win, c"source_next") { step_source(win, false) }
         else if source == Gtk.get(win, c"find") { open_find(win) }
@@ -152,7 +162,10 @@ pub fn click(source: u64, win: u64) needs { Gtk, std.os.Libc } {
 pub fn key_press(_keys: u64, key: u32, _code: u32, mods: u32, win: u64) -> i32 needs { Gtk } {
     if std.os.target() is .Linux {
         let view = Gtk.get(win, c"view")
-        if (mods & 4) != 0 && (key == 0xff55 || key == 0xff56) && Gtk.get(win, c"source_count") > 1 {
+        if (mods & 13) == 4 && key >= 49 && key <= 52 {
+            if Gtk.get(win, c"opened") != 0 { preview_change(win, key.to_u64() - 48) }
+        }
+        else if (mods & 4) != 0 && (key == 0xff55 || key == 0xff56) && Gtk.get(win, c"source_count") > 1 {
             step_source(win, key == 0xff55)
         }
         else if (mods & 4) != 0 && (key == 102 || key == 70) { open_find(win) }
@@ -165,7 +178,7 @@ pub fn key_press(_keys: u64, key: u32, _code: u32, mods: u32, win: u64) -> i32 n
         else if (mods & 8) != 0 && key == 0xff51 && Gtk.get(win, c"opened") != 0 { Gtk.previous(view) }
         else if (mods & 8) != 0 && key == 0xff53 && Gtk.get(win, c"opened") != 0 { Gtk.next(view) }
         else if (mods & 4) != 0 && key == 114 || key == 0xffc2 {
-            if Gtk.get(win, c"opened") != 0 { Gtk.reload(view) }
+            reload_page(win)
         }
         else { return 0 }
         return 1
@@ -199,8 +212,12 @@ pub fn decide(_view: u64, decision: u64, kind: i32, win: u64) -> i32 needs { Gtk
 pub fn load_changed(view: u64, event: i32, win: u64) needs { Gtk } {
     if std.os.target() is .Linux {
         if Gtk.get(win, c"opened") == 0 { return }
+        if event == 0 { preview_reset(win, true) }
+        if event == 1 || event == 2 { Gtk.put(win, c"opening", 0) }
         show_address(win, view)
+        if event == 3 { Gtk.spin(Gtk.get(win, c"preview_busy"), 0) }
         if event == 0 {
+            preview_origin(win)
             Gtk.put(win, c"check_skipped", 0)
             if Gtk.get(win, c"check_phase") == 1 { Gtk.put(win, c"check_phase", 2) }
             else { invalidate_check(win) }
@@ -244,7 +261,7 @@ pub fn title_changed(view: u64, _spec: u64, win: u64) needs { Gtk } {
 }
 
 @c_fn("bp_browser_stopped")
-pub fn stopped(_view: u64, _reason: i32, win: u64) needs { Gtk } {
+pub fn stopped(view: u64, _reason: i32, win: u64) needs { Gtk } {
     if std.os.target() is .Linux {
         Gtk.put(win, c"search_pending", 0)
         Gtk.put(win, c"address_edited", 0)
@@ -252,18 +269,20 @@ pub fn stopped(_view: u64, _reason: i32, win: u64) needs { Gtk } {
         if Gtk.get(win, c"opened") == 0 { return }
         Gtk.put(win, c"committed", 0)
         ready(win, false)
+        preview_failure(win, Gtk.uri(view))
         status(win, c"The page stopped. Reload to try again.")
     }
 }
 
 @c_fn("bp_browser_failed")
-pub fn failed(_view: u64, _event: i32, _uri: u64, _error: u64, win: u64) -> i32 needs { Gtk } {
+pub fn failed(_view: u64, _event: i32, uri: u64, _error: u64, win: u64) -> i32 needs { Gtk } {
     if std.os.target() is .Linux {
         if Gtk.get(win, c"opened") == 0 { return 1 }
         Gtk.put(win, c"address_edited", 0)
         invalidate_check(win)
         Gtk.put(win, c"committed", 0)
         ready(win, false)
+        preview_failure(win, uri)
         status(win, c"Could not load this page. Check the address and try again.")
     }
     1

@@ -1,0 +1,175 @@
+namespace browser
+
+// Preview changes only the allocation of the existing WebKit view. Its
+// history, page state and Find controller remain attached to the same page.
+priv const DESKTOP: u64 = 1
+priv const TABLET: u64 = 2
+priv const PHONE: u64 = 3
+priv const ROTATE: u64 = 4
+
+priv fn preview_size(mode: u64, landscape: bool) -> (i32, i32) {
+    if mode == TABLET { return if landscape { (1024, 768) } else { (768, 1024) } }
+    if mode == PHONE { return if landscape { (844, 390) } else { (390, 844) } }
+    (-1, -1)
+}
+
+priv fn preview_origin(win: u64) needs { Gtk } {
+    let scroll = Gtk.get(win, c"page_scroll")
+    Gtk.adjust(Gtk.across(scroll), 0.0)
+    Gtk.adjust(Gtk.down(scroll), 0.0)
+}
+
+priv fn preview_mode(previous: u64, wide: bool, action: u64) -> (u64, bool) {
+    if action == ROTATE && (previous == PHONE || previous == TABLET) { return (previous, !wide) }
+    if action == PHONE || action == TABLET { return (action, previous == action && wide) }
+    if action == DESKTOP { return (DESKTOP, false) }
+    (previous, wide)
+}
+
+priv fn preview_change(win: u64, action: u64) needs { Gtk } {
+    let previous = Gtk.get(win, c"page_mode")
+    let (mode, landscape) = preview_mode(previous, Gtk.get(win, c"landscape") != 0, action)
+    if action == ROTATE && mode == DESKTOP { return }
+    Gtk.put(win, c"page_mode", mode)
+    Gtk.put(win, c"landscape", if landscape { 1 } else { 0 })
+    let button = if mode == TABLET { c"tablet" } else if mode == PHONE { c"phone" } else { c"desktop" }
+    Gtk.active(Gtk.get(win, button), 1)
+    Gtk.enable(Gtk.get(win, c"rotate"), if mode == DESKTOP { 0 } else { 1 })
+    let view = Gtk.get(win, c"page_box")
+    let (width, height) = preview_size(mode, landscape)
+    // GTK_ALIGN_FILL for Desktop, CENTER horizontally and START vertically
+    // for a fixed-size page. The outer scrollbars reach its clipped edges.
+    Gtk.halign(view, if mode == DESKTOP { 0 } else { 3 })
+    Gtk.valign(view, if mode == DESKTOP { 0 } else { 1 })
+    Gtk.request_size(view, width, height)
+    if action == ROTATE || mode != previous { preview_origin(win) }
+    let label = Gtk.get(win, c"dimensions")
+    if mode == DESKTOP { Gtk.label_text(label, c"Window width"); return }
+    let orientation = if landscape { "Landscape" } else { "Portrait" }
+    provide { std.mem.Arena } {
+        let .Ok(text) = try std.ffi.CStr.from_str("$width × $height · $orientation") else { return }
+        Gtk.label_text(label, text)
+    }
+}
+
+priv fn preview_choice(win: u64, group: u64, id: std.ffi.CStr, title: std.ffi.CStr,
+                       hint: std.ffi.CStr, action: u64) needs { Gtk } {
+    let button = Gtk.toggle(title)
+    Gtk.put(win, id, button)
+    Gtk.put(button, c"preview_action", action)
+    if action != DESKTOP { Gtk.group(button, Gtk.get(win, c"desktop")) }
+    Gtk.tooltip(button, hint)
+    Gtk.add(group, button)
+    let _ = Gtk.connect(button, c"clicked", Gtk.clicked().raw(), win, 0)
+}
+
+priv fn preview_controls(win: u64, panel: u64) needs { Gtk } {
+    let bar = row(panel)
+    Gtk.top(bar, 0)
+    Gtk.add(bar, Gtk.label(c"Preview"))
+    let group = Gtk.box(0, 0)
+    Gtk.style(group, c"linked")
+    Gtk.add(bar, group)
+    preview_choice(win, group, c"desktop", c"Desktop", c"Fit the window (Ctrl+1)", DESKTOP)
+    preview_choice(win, group, c"tablet", c"Tablet", c"Tablet page size (Ctrl+2)", TABLET)
+    preview_choice(win, group, c"phone", c"Phone", c"Phone page size (Ctrl+3)", PHONE)
+    let rotate = button(win, bar, c"rotate", c"Rotate")
+    Gtk.put(rotate, c"preview_action", ROTATE)
+    Gtk.tooltip(rotate, c"Swap page width and height (Ctrl+4)")
+    let busy = Gtk.spinner()
+    Gtk.put(win, c"preview_busy", busy)
+    Gtk.tooltip(busy, c"Loading page")
+    Gtk.add(bar, busy)
+    let size = Gtk.label(c"Window width")
+    Gtk.wide(size, 1)
+    Gtk.align(size, 1.0)
+    Gtk.ellipsize(size, 3)
+    Gtk.style(size, c"dim-label")
+    Gtk.add(bar, size)
+    Gtk.put(win, c"dimensions", size)
+}
+
+priv fn preview_panel(win: u64, column: u64, view: u64, agent: bool) needs { Gtk } {
+    let panel = Gtk.box(1, 0)
+    Gtk.put(win, c"preview", panel)
+    Gtk.tall(panel, 1)
+    preview_controls(win, panel)
+    let scroll = Gtk.scroll()
+    Gtk.put(win, c"page_scroll", scroll)
+    Gtk.scroll_policy(scroll, 1, 1)
+    Gtk.scroll_overlay(scroll, 0)
+    Gtk.request_size(scroll, -1, 96)
+    Gtk.wide(scroll, 1)
+    Gtk.tall(scroll, 1)
+    let canvas = Gtk.box(1, 0)
+    Gtk.wide(view, 1)
+    Gtk.tall(view, 1)
+    // GTK_POLICY_EXTERNAL prevents WebKit's natural size from overriding
+    // the exact preview dimensions. Only the outer container has scrollbars.
+    let page = Gtk.scroll()
+    Gtk.put(win, c"page_box", page)
+    Gtk.scroll_policy(page, 3, 3)
+    Gtk.wide(page, 1)
+    Gtk.tall(page, 1)
+    Gtk.scroll_child(page, view)
+    Gtk.add(canvas, page)
+    Gtk.scroll_child(scroll, canvas)
+    Gtk.add(panel, scroll)
+    let problem = Gtk.label(c"Page unavailable. Check the address and choose Open.")
+    Gtk.put(win, c"page_problem", problem)
+    Gtk.tall(problem, 1)
+    Gtk.wrap(problem, 1)
+    Gtk.visible(problem, 0)
+    Gtk.add(panel, problem)
+    if agent { Gtk.visible(panel, 0) }
+    Gtk.add(column, panel)
+    preview_change(win, DESKTOP)
+}
+
+priv fn preview_reset(win: u64, loading: bool) needs { Gtk } {
+    if !loading { Gtk.put(win, c"opening", 0) }
+    let old = Gtk.get(win, c"retry_address")
+    Gtk.put(win, c"retry_address", 0)
+    Gtk.free(old)
+    Gtk.put(win, c"page_failed", 0)
+    Gtk.spin(Gtk.get(win, c"preview_busy"), if loading { 1 } else { 0 })
+    Gtk.visible(Gtk.get(win, c"page_problem"), 0)
+    Gtk.visible(Gtk.get(win, c"page_scroll"), 1)
+}
+
+priv fn preview_can_retry(failed: str, shown: str) -> bool {
+    failed == shown && address(shown).is_some()
+}
+
+// WebKit has no committed history item to reload after the first provisional
+// navigation fails. Allow retry only for the same visible HTTP(S) address.
+priv fn preview_failure(win: u64, uri: u64) needs { Gtk } {
+    let failed = read_text(uri, ADDRESS_LIMIT)
+    let shown = read_text(Gtk.value(Gtk.get(win, c"address")), ADDRESS_LIMIT)
+    preview_reset(win, false)
+    if preview_can_retry(failed, shown) {
+        provide { std.mem.Arena } {
+            if (try std.ffi.CStr.from_str(shown)) is .Ok(value) {
+                Gtk.put(win, c"retry_address", Gtk.duplicate(value))
+            }
+        }
+    }
+    Gtk.put(win, c"page_failed", 1)
+    let problem = Gtk.get(win, c"page_problem")
+    Gtk.label_text(problem, if Gtk.get(win, c"retry_address") == 0 {
+        c"Page unavailable. Check the address and choose Open."
+    } else { c"Page unavailable. Try Reload or check the address above." })
+    Gtk.visible(Gtk.get(win, c"page_scroll"), 0)
+    Gtk.visible(problem, 1)
+}
+
+priv fn reload_page(win: u64) needs { Gtk } {
+    if Gtk.get(win, c"opened") == 0 { return }
+    if Gtk.get(win, c"page_failed") == 0 { Gtk.reload(Gtk.get(win, c"view")); return }
+    let prior = read_text(Gtk.get(win, c"retry_address"), ADDRESS_LIMIT)
+    if !preview_can_retry(prior, read_text(Gtk.value(Gtk.get(win, c"address")), ADDRESS_LIMIT)) {
+        status(win, c"Check the address and choose Open.")
+        return
+    }
+    navigate(win)
+}

@@ -5,6 +5,11 @@ priv fn research_controls(win: u64, column: u64) needs { Gtk } {
     let list = Gtk.box(1, 0)
     Gtk.scroll_policy(pane, 2, 1)
     Gtk.scroll_overlay(pane, 0)
+    // Preserve room for the live preview at the smallest window size.
+    // Offer a second row when it fits and scroll the list otherwise.
+    Gtk.scroll_height(pane, 78)
+    Gtk.scroll_max(pane, 144)
+    Gtk.natural_height(pane, 1)
     Gtk.scroll_child(pane, list)
     Gtk.put(win, c"review", pane)
     Gtk.put(win, c"list", list)
@@ -50,7 +55,6 @@ priv fn show_research(win: u64, saved: Research) needs { Gtk } {
     let showing: i32 = if count == 0 { 0 } else { 1 }
     let pane = Gtk.get(win, c"review")
     Gtk.visible(pane, showing)
-    Gtk.scroll_height(pane, if count > 1 { 144 } else { 78 })
     Gtk.visible(Gtk.get(win, c"send"), 1 - showing)
     Gtk.visible(Gtk.get(win, c"send_text"), 1 - showing)
     Gtk.visible(Gtk.get(win, c"finish"), showing)

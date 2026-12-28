@@ -3,6 +3,7 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <string.h>
+#import <math.h>
 
 typedef int32_t (*BPAllowed)(const char *);
 typedef int32_t (*BPSend)(const char *, const char *, const char *, int32_t);
@@ -26,6 +27,39 @@ static NSString *fieldText(NSTextField *field) {
     return field.currentEditor.string ?: field.stringValue;
 }
 
+// A larger preview scrolls inside the browser without resizing the window.
+// Keep a single WKWebView alive so page state, history and Find stay intact.
+@interface BPPageDocument : NSView
+@end
+@implementation BPPageDocument
+- (BOOL)isFlipped { return YES; }
+@end
+
+@interface BPPageViewport : NSScrollView
+@property(nonatomic, weak) WKWebView *page;
+@property(nonatomic) NSSize pageSize;
+- (void)resetOrigin;
+@end
+
+@implementation BPPageViewport
+- (void)resetOrigin {
+    [self.contentView scrollToPoint:NSZeroPoint];
+    [self reflectScrolledClipView:self.contentView];
+}
+
+- (void)layout {
+    [super layout];
+    NSView *document = self.documentView;
+    if (!self.page || !document) return;
+    NSSize clip = self.contentView.bounds.size;
+    NSSize page = self.pageSize.width > 0 ? self.pageSize : clip;
+    NSRect canvas = NSMakeRect(0, 0, MAX(clip.width, page.width), MAX(clip.height, page.height));
+    NSRect frame = NSMakeRect(floor((canvas.size.width - page.width) / 2), 0, page.width, page.height);
+    if (!NSEqualRects(document.frame, canvas)) document.frame = canvas;
+    if (!NSEqualRects(self.page.frame, frame)) self.page.frame = frame;
+}
+@end
+
 @interface BPBrowser : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, NSTextFieldDelegate>
 @property(nonatomic) BPAllowed allowed;
 @property(nonatomic) BPSend capture;
@@ -33,6 +67,14 @@ static NSString *fieldText(NSTextField *field) {
 @property(nonatomic) BOOL agent, opened, sent;
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) WKWebView *web;
+@property(nonatomic, strong) BPPageViewport *viewport;
+@property(nonatomic, strong) NSSegmentedControl *pageChoice;
+@property(nonatomic, strong) NSButton *rotate;
+@property(nonatomic, strong) NSProgressIndicator *busy;
+@property(nonatomic, strong) NSTextField *dimensions, *pageMessage;
+@property(nonatomic, copy) NSString *retryAddress;
+@property(nonatomic) NSInteger preset;
+@property(nonatomic) BOOL landscape, opening;
 @property(nonatomic, strong) NSTextField *address, *notice, *selection;
 @property(nonatomic, strong) NSTextField *findInput, *findStatus;
 @property(nonatomic, strong) NSButton *findButton, *findPrevious, *findDone;
@@ -51,7 +93,7 @@ static NSString *fieldText(NSTextField *field) {
 @property(nonatomic, copy) NSArray<NSString *> *sources;
 @property(nonatomic) NSUInteger sourceIndex;
 @property(nonatomic, strong) NSButton *previousSource, *nextSource;
-@property(nonatomic, strong) NSTextField *sourcePosition, *sourcePrompt;
+@property(nonatomic, strong) NSTextField *sourcePosition;
 @property(nonatomic, strong) NSPopUpButton *remove;
 @property(nonatomic, strong) NSScrollView *review;
 @property(nonatomic, strong) NSLayoutConstraint *reviewHeight;
@@ -106,8 +148,92 @@ static NSString *fieldText(NSTextField *field) {
             NSEventModifierFlagCommand | NSEventModifierFlagOption;
     }
     [page addItemWithTitle:@"Reload" action:@selector(refresh:) keyEquivalent:@"r"].target = self;
+    NSArray<NSString *> *sizes = @[@"Desktop Width", @"Tablet Size", @"Phone Size", @"Rotate Preview"];
+    for (NSInteger i = 1; i <= 4; ++i) {
+        NSMenuItem *item = [page addItemWithTitle:sizes[i - 1] action:@selector(changePreview:)
+            keyEquivalent:[NSString stringWithFormat:@"%ld", (long)i]];
+        item.tag = i;
+        item.target = self;
+    }
     [page addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
     NSApp.mainMenu = root;
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action != @selector(changePreview:)) return YES;
+    return self.opened && !self.sent && (item.tag != 4 || self.preset != 0);
+}
+
+- (NSStackView *)makePreviewRow {
+    self.viewport = [BPPageViewport new];
+    self.viewport.borderType = NSNoBorder;
+    self.viewport.autohidesScrollers = YES;
+    self.viewport.documentView = [BPPageDocument new];
+    self.viewport.page = self.web;
+    [self.viewport.documentView addSubview:self.web];
+    [self.viewport setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationVertical];
+    [self.viewport setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationVertical];
+
+    self.pageChoice = [NSSegmentedControl segmentedControlWithLabels:@[@"Desktop", @"Tablet", @"Phone"]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changePreview:)];
+    self.pageChoice.selectedSegment = 0;
+    [self.pageChoice setAccessibilityLabel:@"Preview page size"];
+    self.pageChoice.toolTip = @"Fit the window (⌘1), Tablet (⌘2) or Phone (⌘3)";
+    self.rotate = [self button:@"Rotate" action:@selector(changePreview:)];
+    self.rotate.tag = 4;
+    self.rotate.toolTip = @"Swap page width and height (⌘4)";
+    self.busy = [NSProgressIndicator new];
+    self.busy.style = NSProgressIndicatorStyleSpinning;
+    self.busy.controlSize = NSControlSizeSmall;
+    self.busy.displayedWhenStopped = NO;
+    [self.busy setAccessibilityLabel:@"Loading page"];
+    self.dimensions = [NSTextField labelWithString:@"Window width"];
+    self.dimensions.alignment = NSTextAlignmentRight;
+    self.dimensions.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.dimensions.textColor = NSColor.secondaryLabelColor;
+    [self.dimensions setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [self.dimensions setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    return [NSStackView stackViewWithViews:@[[NSTextField labelWithString:@"Preview"],
+        self.pageChoice, self.rotate, self.busy, self.dimensions]];
+}
+
+- (void)changePreview:(id)sender {
+    if (!self.opened || self.sent) return;
+    NSInteger action = sender == self.pageChoice ? self.pageChoice.selectedSegment + 1 : [sender tag];
+    if (action == 4) {
+        if (!self.preset) return;
+        self.landscape = !self.landscape;
+    } else {
+        if (action < 1 || action > 3 || action == self.preset + 1) return;
+        self.preset = action - 1;
+        self.landscape = NO;
+    }
+    self.pageChoice.selectedSegment = self.preset;
+    self.rotate.enabled = self.preset != 0;
+    NSSize size = self.preset == 2 ? NSMakeSize(390, 844) : NSMakeSize(768, 1024);
+    if (self.landscape) size = NSMakeSize(size.height, size.width);
+    self.viewport.pageSize = self.preset ? size : NSZeroSize;
+    self.viewport.hasVerticalScroller = self.viewport.hasHorizontalScroller = self.preset != 0;
+    self.viewport.needsLayout = YES;
+    [self.viewport resetOrigin];
+    self.dimensions.stringValue = self.preset ? [NSString stringWithFormat:@"%.0f × %.0f · %@",
+        size.width, size.height, self.landscape ? @"Landscape" : @"Portrait"] : @"Window width";
+}
+
+- (void)showPageMessage:(NSString *)message {
+    if (message) self.opening = NO;
+    self.retryAddress = nil;
+    [self.busy stopAnimation:nil];
+    self.pageMessage.stringValue = message ?: @"";
+    self.pageMessage.hidden = !message;
+    self.viewport.hidden = self.web.hidden = message != nil;
+}
+
+- (void)showPageFailure:(NSString *)url {
+    BOOL retry = [url isEqualToString:fieldText(self.address)] && self.allowed(utf8(url));
+    [self showPageMessage:retry ? @"Page unavailable. Try Reload or check the address above."
+                               : @"Page unavailable. Check the address and choose Open."];
+    if (retry) self.retryAddress = url;
 }
 
 - (void)updateSourcePosition {
@@ -131,8 +257,7 @@ static NSString *fieldText(NSTextField *field) {
     self.editedDuringLoad = NO;
     [self update:NO];
     [self.web stopLoading];
-    self.web.hidden = YES;
-    self.sourcePrompt.hidden = NO;
+    [self showPageMessage:@"Review the address above. Choose Open to load this source."];
     self.sourceIndex = index;
     [self updateSourcePosition];
     self.address.currentEditor.string = self.sources[index];
@@ -339,7 +464,7 @@ static NSString *fieldText(NSTextField *field) {
     self.findButton = [self button:@"Find" action:@selector(showFind:)];
     self.findButton.toolTip = @"Find on this page (⌘F)";
     self.address = [self entry:@"Enter an http:// or https:// address"];
-    if (self.suggestedTerm.length) self.address.delegate = self;
+    self.address.delegate = self;
     self.address.stringValue = url;
     self.address.target = self;
     self.address.action = @selector(open:);
@@ -350,7 +475,8 @@ static NSString *fieldText(NSTextField *field) {
     [self.notice setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSStackView *header = [NSStackView stackViewWithViews:@[self.back, self.forward, self.reload, self.address, self.findButton,
         [self button:@"Open" action:@selector(open:)]]];
-    NSMutableArray<NSView *> *rows = [@[header, [self makeFindRow], self.web] mutableCopy];
+    NSStackView *preview = [self makePreviewRow];
+    NSMutableArray<NSView *> *rows = [@[header, [self makeFindRow], preview, self.viewport] mutableCopy];
     if (self.agent) {
         self.pasteSelection = [self button:@"Paste selection" action:@selector(pasteSelection:)];
         self.pasteSelection.toolTip = @"Copy text on the page, then paste it into the field below for review.";
@@ -397,7 +523,7 @@ static NSString *fieldText(NSTextField *field) {
     for (NSView *row in rows) {
         row.translatesAutoresizingMaskIntoConstraints = NO;
         [content addSubview:row];
-        CGFloat inset = row == self.web ? 0 : 12;
+        CGFloat inset = row == self.viewport ? 0 : 12;
         [NSLayoutConstraint activateConstraints:@[
             [row.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:inset],
             [row.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-inset],
@@ -406,16 +532,14 @@ static NSString *fieldText(NSTextField *field) {
         last = row.bottomAnchor;
     }
     [last constraintEqualToAnchor:content.bottomAnchor constant:-8].active = YES;
-    if (self.sources.count > 1) {
-        self.web.hidden = YES;
-        self.sourcePrompt = [NSTextField labelWithString:@"Review the address above. Choose Open to load this source."];
-        self.sourcePrompt.translatesAutoresizingMaskIntoConstraints = NO;
-        [content addSubview:self.sourcePrompt];
-        [NSLayoutConstraint activateConstraints:@[
-            [self.sourcePrompt.centerXAnchor constraintEqualToAnchor:self.web.centerXAnchor],
-            [self.sourcePrompt.centerYAnchor constraintEqualToAnchor:self.web.centerYAnchor]
-        ]];
-    }
+    self.pageMessage = [NSTextField labelWithString:@""];
+    self.pageMessage.translatesAutoresizingMaskIntoConstraints = NO;
+    [content addSubview:self.pageMessage];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.pageMessage.centerXAnchor constraintEqualToAnchor:self.viewport.centerXAnchor],
+        [self.pageMessage.centerYAnchor constraintEqualToAnchor:self.viewport.centerYAnchor]
+    ]];
+    [self showPageMessage:self.agent ? @"Review the address above. Choose Open to load this source." : nil];
     [self.web addObserver:self forKeyPath:@"URL" options:0 context:NULL];
     [self.web addObserver:self forKeyPath:@"title" options:0 context:NULL];
     if (self.suggestedTerm.length) [self.web addObserver:self forKeyPath:@"loading" options:0 context:NULL];
@@ -436,6 +560,8 @@ static NSString *fieldText(NSTextField *field) {
     self.back.enabled = self.opened && self.web.canGoBack;
     self.forward.enabled = self.opened && self.web.canGoForward;
     self.reload.enabled = self.opened;
+    self.pageChoice.enabled = self.opened;
+    self.rotate.enabled = self.opened && self.preset != 0;
     self.sendURL.enabled = ready;
     self.sendText.enabled = ready;
     self.pasteSelection.enabled = ready;
@@ -462,6 +588,8 @@ static NSString *fieldText(NSTextField *field) {
 // A late WebKit notification can otherwise overwrite a new destination
 // being typed into the address bar, or collapse a selection mid-edit.
 - (void)syncAddress:(NSString *)url {
+    // WebKit can republish the old URL before reporting a failed open.
+    if (self.opening || !self.pageMessage.hidden) return;
     if (!self.editedDuringLoad && ![url isEqualToString:fieldText(self.address)]) {
         self.address.stringValue = url;
     }
@@ -486,7 +614,17 @@ static NSString *fieldText(NSTextField *field) {
 - (void)location:(id)sender { [self.address selectText:sender]; }
 - (void)previous:(id)sender { if (self.opened) { [self invalidateCheck]; [self.web goBack]; } }
 - (void)next:(id)sender { if (self.opened) { [self invalidateCheck]; [self.web goForward]; } }
-- (void)refresh:(id)sender { if (self.opened) { [self invalidateCheck]; [self.web reload]; } }
+- (void)refresh:(id)sender {
+    if (!self.opened || self.sent) return;
+    [self invalidateCheck];
+    if (self.pageMessage.hidden) { [self.web reload]; return; }
+    // A failed first load has no committed history item to reload.
+    if (![self.retryAddress isEqualToString:fieldText(self.address)]) {
+        self.notice.stringValue = @"Check the address and choose Open.";
+        return;
+    }
+    [self open:nil];
+}
 
 - (void)open:(id)sender {
     [self invalidateCheck];
@@ -499,11 +637,12 @@ static NSString *fieldText(NSTextField *field) {
     BOOL suggested = !self.opened && self.suggestedTerm.length && [text isEqualToString:url.absoluteString];
     self.editedDuringLoad = NO;
     self.opened = YES;
-    self.sourcePrompt.hidden = YES;
-    self.web.hidden = NO;
+    [self showPageMessage:nil];
     [self update:NO];
+    self.opening = YES;
     WKNavigation *navigation = [self.web loadRequest:[NSURLRequest requestWithURL:url]];
-    if (suggested && navigation) {
+    if (!navigation) { [self showPageFailure:text]; return; }
+    if (suggested) {
         self.approvedAddress = text;
         self.checkNavigation = navigation;
         self.checkState = BPCheckOpening;
@@ -645,17 +784,29 @@ static NSString *fieldText(NSTextField *field) {
     self.checkSkipped = NO;
     if (navigation != self.checkNavigation) [self invalidateCheck];
     [self clearSelectionField];
+    [self showPageMessage:nil];
+    [self.viewport resetOrigin];
+    [self.busy startAnimation:nil];
     self.notice.stringValue = @"Loading…";
     [self update:NO];
 }
 
 - (void)webView:(WKWebView *)web didReceiveServerRedirectForProvisionalNavigation:(WKNavigation *)navigation {
+    self.opening = NO;
     if (navigation == self.checkNavigation) [self invalidateCheck];
+}
+
+- (void)webView:(WKWebView *)web didCommitNavigation:(WKNavigation *)navigation {
+    if (!self.opened || (self.checkNavigation && navigation != self.checkNavigation)) return;
+    self.opening = NO;
+    if (self.allowed(utf8(web.URL.absoluteString))) [self syncAddress:web.URL.absoluteString];
 }
 
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
     if (!self.opened) return;
     if (self.checkNavigation && navigation != self.checkNavigation) return;
+    self.opening = NO;
+    [self.busy stopAnimation:nil];
     NSString *url = web.URL.absoluteString;
     if (!self.allowed(utf8(url))) { [self invalidateCheck]; [self update:NO]; return; }
     if (self.checkState == BPCheckAccepted && [self.approvedAddress isEqualToString:url] &&
@@ -672,7 +823,16 @@ static NSString *fieldText(NSTextField *field) {
 - (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     if (!self.opened || (self.checkNavigation && navigation != self.checkNavigation)) return;
     [self invalidateCheck];
-    if (error.code == NSURLErrorCancelled) return;
+    if (error.code == NSURLErrorCancelled) {
+        if (!web.loading) {
+            self.opening = NO;
+            [self.busy stopAnimation:nil];
+        }
+        return;
+    }
+    NSURL *url = error.userInfo[NSURLErrorFailingURLErrorKey];
+    NSString *failed = [url isKindOfClass:NSURL.class] ? url.absoluteString : nil;
+    [self showPageFailure:failed];
     self.editedDuringLoad = NO;
     self.notice.stringValue = @"Could not load this page. Check the address and try again.";
     [self update:NO];
@@ -686,6 +846,7 @@ static NSString *fieldText(NSTextField *field) {
     if (!self.opened) return;
     self.editedDuringLoad = NO;
     [self invalidateCheck];
+    [self showPageFailure:web.URL.absoluteString];
     self.notice.stringValue = @"The page stopped. Reload to try again.";
     [self update:NO];
 }

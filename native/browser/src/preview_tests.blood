@@ -1,0 +1,34 @@
+namespace browser
+
+test "Desktop follows the window and Rotate swaps the fixed page dimensions" {
+    let (width, height) = preview_size(DESKTOP, false)
+    assert width == -1 && height == -1
+    let (desktop, still) = preview_mode(DESKTOP, false, ROTATE)
+    assert desktop == DESKTOP && !still
+    for mode in [PHONE, TABLET] {
+        let (w, h) = preview_size(mode, false)
+        if mode == PHONE { assert w == 390 && h == 844 }
+        else { assert w == 768 && h == 1024 }
+        let (next, wide) = preview_mode(mode, false, ROTATE)
+        let (x, y) = preview_size(next, wide)
+        assert next == mode && wide && x == h && y == w
+        let (same, kept) = preview_mode(next, wide, mode)
+        assert same == mode && kept
+        let (again, tall) = preview_mode(same, kept, ROTATE)
+        assert again == mode && !tall
+    }
+    let (phone, narrow) = preview_mode(TABLET, true, PHONE)
+    assert phone == PHONE && !narrow
+}
+
+test "A retry requires the entire failed web address to remain visible" {
+    let failed = "http://127.0.0.1:3000/test?q=1#tab"
+    assert preview_can_retry(failed, failed)
+    for shown in ["", "http://127.0.0.1:3000/test?q=1", "http://127.0.0.1:3000/test?q=2#tab",
+        "http://127.0.0.1:3001/test?q=1#tab", "https://example.org/"] {
+        assert !preview_can_retry(failed, shown)
+    }
+    for blocked in ["", "file:///machine", "https://user:pass@example.org/", "about:blank"] {
+        assert !preview_can_retry(blocked, blocked)
+    }
+}
