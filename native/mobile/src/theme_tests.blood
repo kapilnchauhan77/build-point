@@ -1,0 +1,11 @@
+namespace mobile
+
+test "A narrow paired thread gives the task summary its own row" {
+    let view = wire.Response { thread: 9, role: "owner", active_tasks: 23,
+        title: "Night review of step-free platform changes, accessible transfers and desk updates for train N734" }
+    let page = feed(view, "csrf", "", 100, .Feed, Owner { thread: 9 })
+    assert page.contains("${view.title}</h1>") && page.contains("Paired owner · Thread #9")
+    assert page.contains("<strong>Tasks</strong>") && page.contains("<span>23 active tasks")
+    assert theme().contains("@media(max-width:279px)") && theme().contains(".tasks{display:grid")
+    assert theme().contains(".tasks span{grid-column:1") && theme().contains("header,nav{flex-wrap:wrap}")
+}

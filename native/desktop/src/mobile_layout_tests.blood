@@ -1,0 +1,15 @@
+namespace studio
+
+test "Mobile controls adapt to the available tile with either sidebar state" {
+    assert mobile_layout(471.0 - 233.0) == .Stacked
+    assert mobile_layout(320.0) == .Stacked
+    assert mobile_layout(390.0) == .Stacked
+    assert mobile_layout(471.0) == .Compact
+    assert mobile_layout(900.0 - 233.0) == .Wide
+    for pixels in 238..1100 {
+        let width = pixels.to_f32()
+        let room = panel_width(.Mobile, width)
+        if mobile_layout(width) == .Wide { assert room >= 32.0 + 176.0 + 14.0 + 244.0 }
+        if mobile_layout(width) != .Stacked { assert room >= 24.0 + 162.0 + 8.0 + 167.0 }
+    }
+}
