@@ -13,46 +13,6 @@ priv fn file_snapshot(id: u64, path: str, data: Data) -> str {
     std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
 }
 
-priv struct Folded {
-    text: str
-    source: Vec<u32> = []
-}
-
-// Most text folds without changing byte offsets. Allocate a map only when
-// a scalar changes width or expands. Interior bytes of an expansion are
-// invalid match boundaries, so searching for s cannot select half of ß.
-priv fn folded(text: str, track: bool) -> Folded {
-    if std.text.is_ascii(text) { return Folded { text: std.text.ascii_lower_str(text) } }
-    let out = std.text.Builder.with_capacity(text.len())
-    let source: Vec<u32> = []
-    let pos = 0u64
-    while pos < text.len() {
-        let d = std.text.decode_char(text, pos)
-        let begin = out.len()
-        let extra = if d.c < 0xdf { "" } else { expansion(d.c) }
-        if extra.is_empty() { out.push_char(std.text.fold_char(d.c)) }
-        else { out.push_str(extra) }
-        if track && (!source.is_empty() || !extra.is_empty() || out.len() - begin != d.len) {
-            if source.is_empty() {
-                for i in 0..begin { source.push(i.to_u32()) }
-            }
-            source.push(pos.to_u32())
-            for _ in begin+1..out.len() { source.push(std.u32.MAX) }
-        }
-        pos += d.len
-    }
-    if !source.is_empty() { source.push(text.len().to_u32()) }
-    Folded { text: out.finish(), source: move source }
-}
-
-priv fn public_range(body: Folded, from: u64, to: u64) -> Option<(u64, u64)> {
-    if body.source.is_empty() { return .Some((from, to)) }
-    let a = body.source[from]
-    let b = body.source[to]
-    if a == std.u32.MAX || b == std.u32.MAX { return .None }
-    .Some((a.to_u64(), b.to_u64()))
-}
-
 @derive(Copy)
 priv struct Location {
     line: u64 = 1
@@ -70,26 +30,20 @@ priv fn snippet(path: str, original: str, start: u64, end: u64, snapshot: str, m
         loc.line += 1
     }
     loc.cursor = end
-    let left = if start - loc.base > 160 { std.text.floor_char_boundary(original, start - 160) } else { loc.base }
-    let max = if original.len() - end > 192 { end + 192 } else { original.len() }
-    let right = std.text.floor_char_boundary(original, std.bytes.find_byte2(original, end, max, '\r', '\n'))
+    let context = wire.snippet(original, start, end)
     wire.ProjectMatch {
         path: path.clone(), line: loc.line, column: start - loc.base + 1,
-        start, end, text: original[left..right].clone(), offset: left, snapshot: snapshot.clone(),
+        start, end, text: context.text.clone(), offset: context.offset, snapshot: snapshot.clone(),
     }
 }
 
-priv fn collect(mut out: wire.ProjectResponse, q: wire.ProjectRequest, page: Page, needle: str,
+priv fn collect(mut out: wire.ProjectResponse, q: wire.ProjectRequest, page: Page, needle: wire.Literal,
                 path: str, data: Data, text: str) {
-    let body = if q.case_sensitive { Folded { text: text.clone() } } else { folded(text, true) }
-    let from = 0u64
+    let cursor = wire.occurrences(text, needle)
     let loc = Location {}
     let digest = ""
-    while from < body.text.len() {
-        let .Ok(at) = try std.text.find_from(body.text, needle, from) else { break }
-        let to = at + needle.len()
-        let .Some((start, end)) = public_range(body, at, to) else { from = at + 1; continue }
-        from = to
+    loop {
+        let .Some((start, end)) = wire.next_literal(mut cursor) else { break }
         if out.total >= SEARCH_HITS { out.partial = true; break }
         out.total += 1
         if out.total < page.start { continue }
@@ -111,16 +65,15 @@ priv fn search(root: std.os.DirFd, project: point.RegisteredRoot, q: wire.Projec
     let scan = files(root, project.device, true)?
     let out = wire.ProjectResponse { ok: true, partial: scan.partial }
     let page = page_for(q)
-    let needle = if q.case_sensitive { q.query.clone() } else { folded(q.query, false).text }
-    if needle.is_empty() { fail .Invalid }
-    let filter = folded(q.path_filter, false).text
+    let needle = wire.literal(q.query, q.case_sensitive)
+    let filter = wire.literal(q.path_filter)
     let remaining = SEARCH_BYTES
     for path in scan.paths {
         if remaining == 0 || out.total >= SEARCH_HITS || std.sys.Clock.now() - started > SEARCH_NS {
             out.partial = true
             break
         }
-        if !filter.is_empty() && !folded(path, false).text.contains(filter) { continue }
+        if !q.path_filter.is_empty() && wire.first_literal(path, filter).is_none() { continue }
         let cap = if remaining < PREVIEW_BYTES { remaining } else { PREVIEW_BYTES }
         let selected = try selected_file(root, path, project.device, cap, scan.directories)
         let .Ok(data) = selected else {

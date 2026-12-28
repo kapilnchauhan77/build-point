@@ -1,4 +1,4 @@
-namespace viewer
+namespace wire
 
 // Unicode 16.0 full case-fold expansions (CaseFolding.txt status F).
 // Generated from the 104 scalars where UCD 16 str.casefold() expands

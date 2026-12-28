@@ -24,6 +24,7 @@ export BUILD_POINT_HOME="$scratch/profile"
 "$out/build-point-worker-smoke" --slow
 "$out/build-point-extensions-smoke"
 python3 -IB engine/tests/installed.py "$out"
+python3 -IB engine/tests/thread_search.py "$out/build-point-core"
 # macOS can attach com.apple.provenance to every file created by a
 # third-party interpreter. Start with ordinary files in a temporary folder,
 # then have the suite explicitly exercise ACL/attribute refusal as well.

@@ -93,6 +93,7 @@ priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str, schema
 }
 
 priv fn execute(q: wire.Request, home: str, guest: bool) -> wire.Response needs { Access } fails { Issue } {
+    if thread_search_op(q.op) || !q.query.is_empty() || q.case_sensitive { fail .Restricted }
     let change = q.op == "archive" || q.op == "restore"
     if (change || q.op == "archived") && (guest || !q.token.is_empty()) { fail .ArchiveOwner }
     if guest && !token_format(q.token) { fail .Denied }

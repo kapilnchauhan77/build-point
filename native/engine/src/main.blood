@@ -33,6 +33,7 @@ priv fn answer(line: str, home: str, guest: bool) -> wire.Response needs { Acces
     let .Ok(q) = try std.json.decode<wire.Request>(line) else {
         return wire.Response { error: "Invalid request." }
     }
+    if thread_search_op(q.op) { return local_history(q, home, guest) }
     let result = request(q, home, guest)
     if result.ok && ((q.op == "post" && (!q.agents.is_empty() || q.agent != "")) || q.op == "retry" || q.op == "approve") {
         // The commit precedes dispatch. Keep the committed message visible on

@@ -1,0 +1,143 @@
+namespace point
+
+test "Local history is unavailable to guest, token and generic service calls" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-search-auth")?
+        defer tmp.close_quiet()
+        let home = tmp.join("profile")?
+        let dir = tmp.join("repo")?
+        std.sys.Fs.create_dir(dir)?
+        let search = wire.Request { op: "search_threads", query: "visible" }
+        assert !local_history(search, home, false).ok && !std.sys.Fs.exists(home)?
+        let id = setup_test(home, dir, false)
+        let sent = request(wire.Request { op: "post", thread: id, body: "visible", client: "a" }, home, false)
+        let grant = request(wire.Request { op: "grant", thread: id, name: "Pat", role: "viewer" }, home, false)
+        assert sent.ok && grant.ok
+        let focus = wire.Request { op: "thread_context", project: 1, thread: id, line: sent.revision }
+        for q in [search, focus] {
+            assert local_history(q, home, false).ok
+            assert !local_history(q, home, true).ok
+            assert !request(q, home, false).ok
+            let token = q.clone()
+            token.token = grant.token.clone()
+            for guest in [false, true] {
+                let private = local_history(token, home, guest)
+                assert !private.ok && private.matches.is_empty() && private.lines.is_empty()
+                assert !request(token, home, guest).ok
+            }
+        }
+    }
+}
+
+test "Thread search selects posted bodies only and keeps task and draft controls separate" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-search-data")?
+        defer tmp.close_quiet()
+        let home = tmp.join("profile")?
+        let dir = tmp.join("repo")?
+        std.sys.Fs.create_dir(dir)?
+        let id = setup_test(home, dir, false)
+        let grant = request(wire.Request { op: "grant", thread: id, name: "Pat", role: "contributor" }, home, false)
+        let guest = request(wire.Request {
+            op: "post", token: grant.token.clone(), body: "a\r\n😀 Straße Straße\nnot in snippet", client: "visitor",
+        }, home, true)
+        assert guest.ok
+        enqueue(home, id, "review", "follow")
+        let job = get_job(home)
+        assert job.id != 0
+        assert request(wire.Request {
+            op: "select_login", project: 1, thread: id, agent: "claude", account: "hiddenlogin",
+        }, home, false).ok
+        assert request(wire.Request {
+            op: "save_draft", project: 1, thread: id, body: "unsent-canary", agents: ["claude"], claude_account: "hiddenlogin",
+        }, home, false).ok
+        let q = wire.Request { op: "search_threads", query: "STRASSE" }
+        let results = local_history(q, home, false)
+        assert results.ok && results.matches.len() == 1 && results.before == 0 && !results.partial
+        assert results.jobs.is_empty() && results.lines.is_empty() && results.grants.is_empty()
+        let hit = results.matches[0]
+        assert hit.line == guest.revision && hit.author == "Pat" && hit.kind == "guest" && hit.at > 0
+        assert hit.project_title == "One" && hit.thread_title == "Alpha" && hit.text == "😀 Straße Straße"
+        assert hit.offset == 3 && hit.start == 8 && hit.end == 15
+        for term in ["unsent-canary", "hiddenlogin", "Pat", "Alpha", "One", "%_*", job.lease.clone()] {
+            let none = local_history(wire.Request { op: "search_threads", query: term.clone() }, home, false)
+            assert none.ok && none.matches.is_empty()
+        }
+        let center = wire.Request { op: "thread_context", project: 1, thread: id, line: hit.line }
+        let context = local_history(center, home, false)
+        assert context.ok && context.lines.len() == 2 && context.grants.len() == 1
+        assert context.jobs.len() == 1 && context.active_tasks == 1 && context.revision == job.line
+        assert context.role == "owner" && context.before == 0 && context.after == 0
+        assert context.draft_version == 0 && context.draft_body.is_empty() && context.claude_account.is_empty()
+        assert !std.json.encode(context).contains(job.lease)
+        assert completed(home, job)
+        let found = local_history(wire.Request { op: "search_threads", query: "done" }, home, false)
+        assert found.matches.len() == 1 && found.matches[0].kind == "assistant"
+        let read = request(wire.Request { op: "read", thread: id, resume_draft: true }, home, false)
+        assert read.ok && read.draft_body == "unsent-canary" && read.claude_account == "hiddenlogin"
+    }
+}
+
+test "History cursors are exclusive, continuous and scoped to an open thread and project" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-search-pages")?
+        defer tmp.close_quiet()
+        let home = tmp.join("profile")?
+        let dir = tmp.join("repo")?
+        std.sys.Fs.create_dir(dir)?
+        let id = setup_test(home, dir, false)
+        let peer = request(wire.Request { op: "thread", project: 1, title: "Other" }, home, false)
+        assert peer.thread == 2
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        apply(db, """
+            WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<900)
+            INSERT INTO lines(id,thread,author,kind,body,at)
+            SELECT i,1+i%2,'You','user','marked '||i,i FROM ids
+            """, [])?
+        let archived_reply = request(wire.Request { op: "archive", thread: 2 }, home, false)
+        assert archived_reply.ok
+        let search = wire.Request { op: "search_threads", query: "marked" }
+        let page = local_history(search, home, false)
+        assert page.matches.len() == 80 && page.matches[0].line == 900 && page.before != 0
+        search.before = page.before
+        let next = local_history(search, home, false)
+        assert next.matches[0].line == 740 && !next.partial
+        let pick = wire.Request { op: "thread_context", project: 1, thread: id, line: 452 }
+        let window = local_history(pick, home, false)
+        assert window.ok && window.lines.len() == 128 && window.lines[63].id == 452
+        assert window.before == window.lines[0].id && window.after == window.lines[127].id && window.revision == 900
+        pick.line = 0
+        pick.before = window.before
+        let left = local_history(pick, home, false)
+        assert left.lines[127].id + 2 == window.before && left.after == left.lines[127].id
+        pick.before = 0
+        pick.after = window.after
+        let right = local_history(pick, home, false)
+        assert right.lines[0].id == window.after + 2 && right.before == right.lines[0].id
+        pick.after = 0
+        pick.line = 451
+        assert !local_history(pick, home, false).ok
+        pick.thread = 2
+        assert local_history(pick, home, false).archived
+        pick.thread = id
+        pick.line = 452
+        pick.project = 2
+        assert !local_history(pick, home, false).ok
+    }
+}
+
+test "Local history rejects empty terms, unwanted fields and mixed cursors" {
+    for q in [
+        wire.Request { op: "search_threads" },
+        wire.Request { op: "search_threads", query: " " },
+        wire.Request { op: "search_threads", query: "x", after: 3 },
+        wire.Request { op: "search_threads", query: "x", resume_draft: true },
+        wire.Request { op: "search_threads", query: "x", project: std.u64.MAX },
+        wire.Request { op: "search_threads", query: "x", body: "post" },
+        wire.Request { op: "thread_context", project: 1, thread: 1 },
+        wire.Request { op: "thread_context", project: 1, thread: 1, line: 1, before: 1 },
+        wire.Request { op: "thread_context", project: 1, thread: 1, before: 1, after: 2 },
+        wire.Request { op: "thread_context", project: 1, thread: 1, line: 1, agent: "review" },
+    ] { assert (try check_search(q)) is .Err(.Invalid) }
+}

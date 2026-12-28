@@ -1,0 +1,20 @@
+namespace wire
+
+// One result per posted message, newest first. "line" is Line.id. All
+// offsets refer to the original body bytes. Highlight [start,end) in the
+// body or [start-offset,end-offset) in the bounded same-line snippet.
+@derive(std.Json)
+pub struct ThreadMatch {
+    pub project: u64 = 0
+    pub project_title: str = ""
+    pub thread: u64 = 0
+    pub thread_title: str = ""
+    pub line: u64 = 0
+    pub author: str = ""
+    pub kind: str = ""
+    pub at: u64 = 0
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub offset: u64 = 0
+    pub text: str = ""
+}

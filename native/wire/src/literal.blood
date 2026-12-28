@@ -1,0 +1,137 @@
+namespace wire
+
+// Prepare an explicit literal once and reuse it for many bounded texts.
+// No locale dependence, regular expressions or normalization. A match
+// always covers whole original Unicode scalars and reports UTF-8 bytes.
+pub struct Literal {
+    key: str
+    exact: bool
+}
+
+pub fn literal(text: str, case_sensitive: bool = false) -> Literal {
+    let key = if case_sensitive { text.clone() } else { folded(text, false).text }
+    Literal { key, exact: case_sensitive }
+}
+
+priv struct Folded {
+    text: str
+    source: Vec<u32> = []
+}
+
+// Most text folds without changing byte offsets. Allocate a map only when
+// a scalar changes width or expands. Interior bytes of an expansion are
+// invalid match boundaries, so searching for s cannot select half of ß.
+priv fn folded(text: str, track: bool) -> Folded {
+    if std.text.is_ascii(text) { return Folded { text: std.text.ascii_lower_str(text) } }
+    let out = std.text.Builder.with_capacity(text.len())
+    let source: Vec<u32> = []
+    let pos = 0u64
+    while pos < text.len() {
+        let d = std.text.decode_char(text, pos)
+        let begin = out.len()
+        let extra = if d.c < 0xdf { "" } else { expansion(d.c) }
+        if extra.is_empty() { out.push_char(std.text.fold_char(d.c)) }
+        else { out.push_str(extra) }
+        if track && (!source.is_empty() || !extra.is_empty() || out.len() - begin != d.len) {
+            if source.is_empty() {
+                for i in 0..begin { source.push(i.to_u32()) }
+            }
+            source.push(pos.to_u32())
+            for _ in begin+1..out.len() { source.push(std.u32.MAX) }
+        }
+        pos += d.len
+    }
+    if !source.is_empty() { source.push(text.len().to_u32()) }
+    Folded { text: out.finish(), source: move source }
+}
+
+priv fn public_range(body: Folded, from: u64, to: u64) -> Option<(u64, u64)> {
+    if body.source.is_empty() { return .Some((from, to)) }
+    let a = body.source[from]
+    let b = body.source[to]
+    if a == std.u32.MAX || b == std.u32.MAX { return .None }
+    .Some((a.to_u64(), b.to_u64()))
+}
+
+pub struct LiteralCursor {
+    needle: str
+    body: Folded
+    position: u64 = 0
+}
+
+pub fn occurrences(text: str, term: Literal) -> LiteralCursor {
+    let body = if term.exact { Folded { text: text.clone() } } else { folded(text, true) }
+    LiteralCursor { needle: term.key.clone(), body: move body }
+}
+
+// Move past an accepted match, but only one folded scalar past a rejected
+// boundary. A valid candidate may overlap the rejected one.
+pub fn next_literal(mut cursor: LiteralCursor) -> Option<(u64, u64)> {
+    if cursor.needle.is_empty() { return .None }
+    while cursor.position < cursor.body.text.len() {
+        let .Ok(at) = try std.text.find_from(cursor.body.text, cursor.needle, cursor.position) else { break }
+        let to = at + cursor.needle.len()
+        let .Some(span) = public_range(cursor.body, at, to) else {
+            cursor.position = at + std.text.decode_char(cursor.body.text, at).len
+            continue
+        }
+        cursor.position = to
+        return .Some(span)
+    }
+    cursor.position = cursor.body.text.len()
+    .None
+}
+
+pub fn first_literal(text: str, term: Literal) -> Option<(u64, u64)> {
+    if term.key.is_empty() || text.is_empty() { return .None }
+    if term.exact {
+        let .Ok(at) = try std.text.find_from(text, term.key, 0) else { return .None }
+        return .Some((at, at + term.key.len()))
+    }
+    let scan = occurrences(text, term)
+    next_literal(mut scan)
+}
+
+priv fn boundary(cp: u32) -> bool {
+    (cp < 32 && cp != 9) || (cp >= 127 && cp <= 159) ||
+        (cp >= 0x2028 && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069) ||
+        cp == 0x200e || cp == 0x200f || cp == 0x061c || cp == 0xfeff
+}
+
+pub fn valid_literal(text: str) -> bool {
+    if text.len() > 256 || text.trim().is_empty() { return false }
+    let i = 0u64
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if d.c == 9 || boundary(d.c) { return false }
+        i += d.len
+    }
+    true
+}
+
+pub struct Snippet {
+    pub offset: u64
+    pub text: str
+}
+
+// Called with an accepted range. Bound the scan independently of the
+// length of the original line. Leave original bytes untouched.
+pub fn snippet(text: str, start: u64, end: u64) -> Snippet {
+    if start >= end || end > text.len() || std.text.floor_char_boundary(text, start) != start ||
+        std.text.floor_char_boundary(text, end) != end { return Snippet { offset: 0, text: "" } }
+    let left = if start > 160 { std.text.floor_char_boundary(text, start - 160) } else { 0u64 }
+    let at = left
+    while at < start {
+        let d = std.text.decode_char(text, at)
+        at += d.len
+        if boundary(d.c) { left = at }
+    }
+    let right = end
+    let max = std.num.min(text.len(), end + 192)
+    while right < max {
+        let d = std.text.decode_char(text, right)
+        if boundary(d.c) || right + d.len > max { break }
+        right += d.len
+    }
+    Snippet { offset: left, text: text[left..right].clone() }
+}

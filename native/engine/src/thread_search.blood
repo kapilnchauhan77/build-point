@@ -1,0 +1,134 @@
+namespace point
+
+priv const LINE_MAX: u64 = 9_223_372_036_854_775_807
+priv const SEARCH_ROWS: u64 = 20_000
+priv const SEARCH_BYTES: u64 = 16_777_216
+priv const SEARCH_HITS: u64 = 80
+priv const SEARCH_NS: u64 = 250_000_000
+
+priv fn thread_search_op(op: str) -> bool {
+    op == "search_threads" || op == "thread_context"
+}
+
+// A posted message ID is a stable keyset cursor. Search terms are never
+// passed to SQLite, even as parameters. Restrict profile access to an
+// existing, current owner database, without migration or writer locks.
+priv fn check_search(q: wire.Request) fails { Issue } {
+    if q.project > LINE_MAX || q.thread > LINE_MAX || q.line > LINE_MAX ||
+        q.before > LINE_MAX || q.after > LINE_MAX { fail .Invalid }
+    if q.resume_draft || q.draft_version != 0 || q.write || q.job != 0 || q.grant != 0 ||
+        q.ttl != 0 || !q.body.is_empty() || !q.client.is_empty() || !q.agent.is_empty() ||
+        !q.agents.is_empty() || !q.account.is_empty() || !q.claude_account.is_empty() ||
+        !q.codex_account.is_empty() || !q.lease.is_empty() || !q.session.is_empty() ||
+        !q.title.is_empty() || !q.path.is_empty() || !q.name.is_empty() ||
+        !q.role.is_empty() || !q.error.is_empty() { fail .Invalid }
+    if q.op == "search_threads" {
+        if q.line != 0 || q.thread != 0 || q.after != 0 || !wire.valid_literal(q.query) { fail .Invalid }
+        return
+    }
+    if q.op != "thread_context" || q.project == 0 || q.thread == 0 ||
+        !q.query.is_empty() || q.case_sensitive { fail .Invalid }
+    if q.line != 0 {
+        if q.before != 0 || q.after != 0 { fail .Invalid }
+    } else if (q.before == 0) == (q.after == 0) { fail .Invalid }
+}
+
+priv fn posted_match(db: u64, line: u64, body: str, start: u64, end: u64)
+    -> wire.ThreadMatch needs { Native } fails { Issue } {
+    let row = one(db, """
+        SELECT l.thread,t.project,t.title,p.title,l.author,l.kind,l.at
+        FROM lines l JOIN threads t ON t.id=l.thread JOIN projects p ON p.id=t.project
+        WHERE l.id=?
+        """, ["$line"])?
+    let context = wire.snippet(body, start, end)
+    wire.ThreadMatch {
+        project: number(row[1])?, project_title: row[3].clone(),
+        thread: number(row[0])?, thread_title: row[2].clone(),
+        line, author: row[4].clone(), kind: row[5].clone(), at: number(row[6])?,
+        start, end, offset: context.offset, text: context.text.clone(),
+    }
+}
+
+priv fn search_threads(db: u64, q: wire.Request) -> wire.Response
+    needs { Native, std.sys.Clock } fails { Issue } {
+    let started = std.sys.Clock.now()
+    let term = wire.literal(q.query, q.case_sensitive)
+    let upper = if q.before > 0 { q.before - 1 } else { LINE_MAX }
+    if q.project != 0 {
+        let _ = one(db, "SELECT id FROM projects WHERE id=?", ["${q.project}"])?
+    }
+    // Scan rowids in descending order without sorting or aggregating the
+    // workspace. Count out-of-scope rows toward the work budget too, but
+    // never materialize their bodies. Every step advances the same cursor.
+    let stmt = prepare(db, """
+        SELECT l.id,CASE WHEN (?2='0' OR t.project=?2) AND a.thread IS NULL THEN l.body ELSE '' END
+        FROM lines l NOT INDEXED CROSS JOIN threads t
+        LEFT JOIN archived_threads a ON a.thread=t.id
+        WHERE l.id<=?1 AND t.id=l.thread ORDER BY l.id DESC LIMIT ?3
+        """, ["$upper", "${q.project}", "${SEARCH_ROWS + 1}"])?
+    defer finalize(stmt)
+    let result = wire.Response { ok: true, project: q.project }
+    let last = 0u64
+    let seen = 0u64
+    let remaining = SEARCH_BYTES
+    loop {
+        let status = Native.step(stmt)
+        if status == 101 { break }
+        if status != 100 { checked(status)?; fail .Storage }
+        if seen >= SEARCH_ROWS || (seen != 0 && std.sys.Clock.now() - started >= SEARCH_NS) {
+            result.partial = true
+            result.before = last
+            break
+        }
+        let id = number(column(stmt, 0)?)?
+        if id == 0 || id > upper || (last != 0 && id >= last) { fail .Storage }
+        let body = column(stmt, 1)?
+        if body.len() > wire.PROMPT_LIMIT { fail .Storage }
+        if body.len() > remaining {
+            result.partial = true
+            result.before = last
+            break
+        }
+        remaining -= body.len()
+        if wire.first_literal(body, term) is .Some((start, end)) {
+            // Leave the extra match for the next exclusive page. It is
+            // possible to stop on a budget without finding any hits.
+            if result.matches.len() == SEARCH_HITS {
+                result.before = last
+                break
+            }
+            result.matches.push(posted_match(db, id, body, start, end)?)
+        }
+        seen += 1
+        last = id
+    }
+    move result
+}
+
+priv fn owner_history(q: wire.Request, home: str) -> wire.Response needs { Access } fails { Issue } {
+    check_search(q)?
+    let path = profile(home, true) catch { _ => fail .Storage }
+    let db = connect(path, true)?
+    defer disconnect(db)
+    if migrate(db, true)? != .Current { fail .Storage }
+    apply(db, "BEGIN", [])?
+    errdefer rollback(db)
+    let result = if q.op == "search_threads" {
+        search_threads(db, q)?
+    } else {
+        let now = now_ms()
+        if now == 0 { fail .Storage }
+        thread_context(db, q, now)?
+    }
+    apply(db, "COMMIT", [])?
+    move result
+}
+
+// Called only by the executable's local owner transport. The generic
+// point.request API used by services and workers cannot dispatch these ops.
+priv fn local_history(q: wire.Request, home: str, guest: bool) -> wire.Response needs { Access } {
+    if guest || !q.token.is_empty() {
+        return wire.Response { error: "Only the local owner can search thread history." }
+    }
+    owner_history(q, home) catch { e => wire.Response { error: explanation(e), archived: e == .Archived } }
+}

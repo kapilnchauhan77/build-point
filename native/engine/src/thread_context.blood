@@ -1,0 +1,63 @@
+namespace point
+
+// Include the anchor on the descending side only. Neighbors closest to
+// the hit win on either side if the 320 KiB ordinary read budget is full.
+priv fn centered_half(db: u64, thread: u64, line: u64, earlier: bool, mut lines: Vec<wire.Line>)
+    needs { Native } fails { Issue } {
+    let sql = if earlier {
+        "SELECT id,author,kind,body,at FROM lines WHERE thread=? AND id<=? ORDER BY id DESC LIMIT 64"
+    } else {
+        "SELECT id,author,kind,body,at FROM lines WHERE thread=? AND id>? ORDER BY id ASC LIMIT 64"
+    }
+    let stmt = prepare(db, sql, ["$thread", "$line"])?
+    defer finalize(stmt)
+    let bytes = 0u64
+    loop {
+        let status = Native.step(stmt)
+        if status == 101 { break }
+        if status != 100 { checked(status)?; fail .Storage }
+        let body = column(stmt, 3)?
+        if body.len() > wire.PROMPT_LIMIT { fail .Storage }
+        if bytes + body.len() > 163_840 { break }
+        bytes += body.len()
+        lines.push(wire.Line {
+            id: number(column(stmt, 0)?)?, author: column(stmt, 1)?, kind: column(stmt, 2)?,
+            body: move body, at: number(column(stmt, 4)?)?,
+        })
+    }
+}
+
+// The cursor must belong to the requested open thread and project. Never
+// infer thread membership from global line arithmetic. Other threads can
+// occupy arbitrarily many IDs between two neighbors.
+priv fn thread_context(db: u64, q: wire.Request, now: u64) -> wire.Response
+    needs { Native } fails { Issue } {
+    require_open(db, q.thread)?
+    let cursor = std.num.max(q.line, std.num.max(q.before, q.after))
+    let scope = one(db, """
+        SELECT (SELECT id FROM lines WHERE thread=t.id ORDER BY id ASC LIMIT 1),
+               (SELECT id FROM lines WHERE thread=t.id ORDER BY id DESC LIMIT 1)
+        FROM threads t JOIN lines l ON l.thread=t.id
+        WHERE t.id=? AND t.project=? AND l.id=?
+        """, ["${q.thread}", "${q.project}", "$cursor"])?
+    let first = number(scope[0])?
+    let latest = number(scope[1])?
+    // Ordinary owner reads already provide live tasks, grants and status.
+    // At the high-water mark there are no incremental rows, so the center
+    // window can supply the transcript without restoring any private draft.
+    let after = if q.line == 0 { q.after } else { latest }
+    let out = snapshot(db, Principal { thread: q.thread }, after, now, q.before)?
+    if q.line != 0 {
+        centered_half(db, q.thread, q.line, true, mut out.lines)?
+        if out.lines.is_empty() || out.lines[0].id != q.line { fail .Missing }
+        out.lines.reverse()
+        centered_half(db, q.thread, q.line, false, mut out.lines)?
+    }
+    if out.lines.is_empty() { fail .Missing }
+    let low = out.lines[0].id
+    let high = out.lines[out.lines.len()-1].id
+    out.before = if low > first { low } else { 0u64 }
+    out.after = if high < latest { high } else { 0u64 }
+    out.revision = latest
+    move out
+}
