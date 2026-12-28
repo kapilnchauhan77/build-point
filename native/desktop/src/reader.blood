@@ -1,0 +1,120 @@
+namespace studio
+
+// A reader is scoped to one authenticated snapshot. CodeEdit is never a
+// message or a file request. Every explicit transfer goes through the draft.
+priv struct Reader {
+    buffer: CodeBuffer = CodeBuffer {}
+    thread: u64 = 0
+    message: u64 = 0
+    shared: bool = false
+    title: str = ""
+    language: str = ""
+    source: str = ""
+    back: Page = .Chat
+}
+
+priv fn reader_parent(s: State) -> ui.Id { chat_id().child("reader-${s.serial}") }
+
+priv fn reader_allowed(s: State, serial: u64) -> bool {
+    let r = s.reader
+    if s.ended || serial == 0 || r.buffer.serial != serial || s.serial != serial { return false }
+    if s.thread != r.thread || guest(s) != r.shared || (guest(s) && !s.live) { return false }
+    r.message != 0 && r.buffer.read_only && s.thread != 0 && s.snapshot.thread == s.thread
+}
+
+priv fn read_message(mut s: State, id: u64, start: u64, end: u64) {
+    if s.page != .Chat && s.page != .Detail { return }
+    if s.ended || id == 0 || s.thread == 0 || s.snapshot.thread != s.thread || (guest(s) && !s.live) { return }
+    for line in s.snapshot.lines {
+        if line.id != id { continue }
+        let lang = ""
+        let body = ""
+        if start == 0 && end == 0 { body = line.body.clone() }
+        else {
+            // Trust only complete fence boundaries in the original message.
+            // Older lines may have paged out since this button was drawn.
+            for p in read_blocks(line.body).blocks {
+                if p.kind == .Code && p.start == start && p.end == end && end > start {
+                    body = line.body[start..end].clone()
+                    lang = p.language.clone()
+                    break
+                }
+            }
+        }
+        if body.is_empty() { return }
+        s.serial += 1
+        let author = speaker(line, false)
+        let lang_name = if lang.is_empty() { "Message" } else { lang.clone() }
+        let buffer = code_open(move body, "reply.${fence_language(lang)}", s.serial)
+        buffer.read_only = true
+        s.reader = Reader { buffer: move buffer, thread: s.thread, message: id, shared: guest(s),
+            title: "$lang_name  ·  $author", language: move lang, source: "From $author", back: s.page }
+        show(mut s, .Reader)
+        return
+    }
+    s.notice = "Open the message again to read it."
+}
+
+priv fn copy_source(mut s: State, serial: u64) {
+    if s.page != .Reader || !reader_allowed(s, serial) || !s.reader.buffer.supported { return }
+    if code_pick(s.reader.buffer) is .Some(pick) { s.copy_now = pick.text.clone() }
+    else { s.copy_now = s.reader.buffer.doc.to_str() }
+}
+
+priv fn quote_code(mut s: State, serial: u64) {
+    if s.page != .Reader || !reader_allowed(s, serial) || !can_post(s) || locked(s) { return }
+    let .Some(pick) = code_pick(s.reader.buffer) else {
+        s.notice = "Select the lines to include in your draft."
+        return
+    }
+    let where = if pick.first == pick.last { "line ${pick.first}" } else { "lines ${pick.first}–${pick.last}" }
+    let source = s.reader.source.clone()
+    let lang = if s.reader.language == "Code" { "" } else { s.reader.language.clone() }
+    let body = pick.text
+    let prefix = if s.draft.is_empty() || s.draft.ends_with("\n") { "" } else { "\n" }
+    let suffix = if body.ends_with("\n") { "" } else { "\n" }
+    let fence = fence_for(body)
+    let insert = "$prefix$source, $where\n$fence$lang\n$body$suffix$fence\n"
+    if s.draft.len() + insert.len() > 16_384 {
+        s.notice = "That selection won’t fit in your draft. Choose fewer lines."
+        return
+    }
+    show(mut s, .Chat)
+    let end = s.draft.len()
+    s.editor.range = ui.FieldSelection { anchor: end, caret: end }
+    compose_edit(mut s, s.thread, .Insert(move insert))
+}
+
+priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
+    if !reader_allowed(s, s.serial) {
+        help(mut v, "gone", "Return to the thread to reopen this message.")
+        return
+    }
+    let b = s.reader.buffer
+    let height = v.height() - 143.0 - if s.notice.is_empty() { 0.0 } else { 47.0 }
+    let selected = !b.range.empty()
+    v.row("actions", ui.Box { h: .Fixed(34.0), align: .Center, gap: 8.0 }) { mut v =>
+        icon(mut v, "source", "code-xml", 16.0, PRIMARY)
+        if selected {
+            let first = code_index(b.rows, b.range.start()) + 1
+            let last = code_index(b.rows, b.range.end() - 1) + 1
+            let count = if first == last { "Line $first" } else { "Lines $first–$last" }
+            label(mut v, "selection", count, 13.0, PRIMARY, ui.FACE_MEDIUM)
+        } else {
+            let count = if b.rows.len() == 1 { "1 line" } else { "${b.rows.len()} lines" }
+            label(mut v, "size", count, 13.0, MUTED, ui.FACE_MEDIUM)
+            if can_post(s) && width > 638.0 { label(mut v, "hint", "Select text to add it to your draft", 13.0, SUBTLE) }
+        }
+        gap(mut v, "gap")
+        command_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
+            if b.finding { .Active } else { .Quiet }, .Hug, 32.0)
+        command_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" },
+            .CopySource(s.serial), .Plain, .Hug, 32.0, true)
+        if can_post(s) && selected {
+            command_button(mut v, "quote", "quote", "Add to draft", .QuoteCode(s.serial), .Primary, .Hug, 32.0)
+        }
+    }
+    v.col("reader-${s.serial}", ui.Box { h: .Fixed(height) }) { mut v =>
+        code_view(b, mut v, s.host, width, height)
+    }
+}

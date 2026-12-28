@@ -1,0 +1,332 @@
+namespace studio
+
+priv const CODE_LINE: f32 = 21.0
+priv const CODE_SIZE: f32 = 14.0
+priv const CODE_TOP: f32 = 8.0
+priv const CODE_EDGE: f32 = 12.0
+
+@derive(Copy, Eq)
+priv enum CodeDrag { Idle, Text, Lines, Vertical, Horizontal }
+
+@derive(Copy)
+priv struct CodeFrame {
+    width: f32
+    height: f32
+    cell: f32
+    gutter: f32
+    rows: u64
+    cols: u64
+    active: u64
+    column: u64
+    first: u64
+    left: u64
+    max_top: u64
+    max_left: u64
+}
+
+priv enum CodeEdit {
+    Find, Next, Previous, Escape, Undo, Redo, Copy, Cut, Paste, Indent, Outdent, ToggleTabs
+    Input { frame: CodeFrame, event: ui.InputEvent }
+    Query { change: ui.FieldChange }
+    Native { change: ui.FieldChange }
+}
+
+priv fn code_id(parent: ui.Id) -> ui.Id { parent.child("code").child("sheet").child("text") }
+priv fn code_query_id(parent: ui.Id) -> ui.Id { parent.child("code").child("find").child("query") }
+
+priv fn code_frame(b: CodeBuffer, width: f32, height: f32, cell: f32) -> CodeFrame {
+    let n = b.rows.len()
+    let digits = std.num.max(2u64, "$n".len())
+    let gutter = digits.to_f32() * cell + 32.0
+    let cols = std.num.max(1u64, (std.num.max(0.0, width - gutter - CODE_EDGE - 2.0) / cell).to_u64())
+    let rows = std.num.max(1u64, (std.num.max(0.0, height - CODE_TOP - CODE_EDGE) / CODE_LINE).to_u64())
+    let active = code_index(b.rows, b.range.caret)
+    let column = code_cols(b, b.rows[active], b.range.caret)
+    let max_top = n - std.num.min(n, rows)
+    let max_left = b.longest + 1 - std.num.min(b.longest + 1, cols)
+    let first = std.num.min(b.first, max_top)
+    let left = std.num.min(b.left, max_left)
+    if !b.manual {
+        if active < first { first = active }
+        if active >= first + rows { first = active + 1 - rows }
+        if column < left { left = column }
+        if column >= left + cols { left = column + 1 - cols }
+        if !b.range.empty() {
+            let other = code_index(b.rows, b.range.anchor)
+            if other < first && active - other < rows { first = other }
+            if other >= first + rows && other - active < rows { first = other + 1 - rows }
+            if other == active {
+                let x = code_cols(b, b.rows[active], b.range.anchor)
+                if x < left && column - x < cols { left = x }
+                if x >= left + cols && x - column < cols { left = x + 1 - cols }
+            }
+        }
+    }
+    CodeFrame { width, height, cell, gutter, cols, rows, active, column, first, left, max_top, max_left }
+}
+
+priv fn code_bar(f: CodeFrame, vertical: bool) -> (f32, f32, f32) {
+    let extent = if vertical { f.height - CODE_EDGE } else { f.width - CODE_EDGE - f.gutter }
+    let count = if vertical { f.rows } else { f.cols }
+    let max = if vertical { f.max_top } else { f.max_left }
+    let pos = if vertical { f.first } else { f.left }
+    let size = std.num.min(extent, std.num.max(24.0, extent * count.to_f32() / (count + max).to_f32()))
+    let distance = std.num.max(0.0, extent - size)
+    let start = if max == 0 { 0.0 } else { distance * pos.to_f32() / max.to_f32() }
+    (start, size, distance)
+}
+
+priv fn code_drag_bar(mut b: CodeBuffer, f: CodeFrame, vertical: bool, pixel: f32, begin: bool) {
+    let (start, size, distance) = code_bar(f, vertical)
+    if distance <= 0.0 { return }
+    if begin {
+        b.drag = if vertical { .Vertical } else { .Horizontal }
+        b.grip = if pixel >= start && pixel < start + size { pixel - start } else { size * 0.5 }
+    }
+    let ratio = std.num.min(1.0, std.num.max(0.0, (pixel - b.grip) / distance))
+    if vertical { b.first = (ratio * f.max_top.to_f32() + 0.5).to_u64() }
+    else { b.left = (ratio * f.max_left.to_f32() + 0.5).to_u64() }
+    b.manual = true
+}
+
+priv fn code_wheel(pos: u64, max: u64, step: f32, carry: f32, amount: f32, precise: bool) -> (u64, f32) {
+    if amount == 0.0 { return (pos, carry) }
+    let pixels = if precise { carry + amount } else { amount }
+    let n = (std.f32.abs(pixels) / step).to_u64()
+    let jump = if precise { n } else { std.num.max(n, 1u64) }
+    let next = if pixels > 0.0 { std.num.min(pos + jump, max) } else if jump < pos { pos - jump } else { 0u64 }
+    let rest = std.f32.abs(pixels) - n.to_f32() * step
+    (next, if !precise { 0.0 } else if pixels > 0.0 { rest } else { -rest })
+}
+
+priv fn code_pointer(mut b: CodeBuffer, f: CodeFrame, e: ui.InputEvent, clicks: u32, host: u64) needs { ui.WindowHost } {
+    let begin = clicks != 0
+    let side = begin && e.x >= f.width - CODE_EDGE && f.max_top > 0
+    if side || (!begin && b.drag == .Vertical) {
+        code_drag_bar(mut b, f, true, e.y, begin)
+        return
+    }
+    let bottom = begin && e.y >= f.height - CODE_EDGE && e.x >= f.gutter && f.max_left > 0
+    if bottom || (!begin && b.drag == .Horizontal) {
+        code_drag_bar(mut b, f, false, e.x - f.gutter, begin)
+        return
+    }
+    let last = std.num.min(b.rows.len(), f.first + f.rows) - 1
+    let idx = if !begin && e.y < 0.0 && f.first > 0 { f.first - 1 }
+        else if !begin && e.y > f.height && last + 1 < b.rows.len() { last + 1 }
+        else { std.num.min(f.first + (std.num.max(0.0, e.y - CODE_TOP) / CODE_LINE).to_u64(), last) }
+    let row = b.rows[idx]
+    if (begin && (e.x < f.gutter - 6.0 || clicks > 2)) || (!begin && b.drag == .Lines) {
+        let anchor = if begin { if e.mods.shift { code_index(b.rows, b.range.anchor) } else { idx } } else { b.origin }
+        let hi = std.num.max(idx, anchor)
+        let start = b.rows[std.num.min(idx, anchor)].start
+        let end = if hi + 1 < b.rows.len() { b.rows[hi + 1].start } else { b.doc.len() }
+        code_focus(mut b)
+        b.range = if idx < anchor { ui.FieldSelection { anchor: end, caret: start } }
+            else { ui.FieldSelection { anchor: start, caret: end } }
+        b.drag = .Lines
+        b.origin = anchor
+        return
+    }
+    let x = (std.num.max(0.0, e.x - f.gutter) / f.cell + 0.5).to_u64()
+    let col = if !begin && e.x < f.gutter && f.left > 0 { f.left - 1 } else { f.left + x }
+    let at = if row.simple || e.x < f.gutter || e.x > f.width - CODE_EDGE {
+        code_pos(b, row, col)
+    } else {
+        let part = code_slice(b, row, f)
+        let input = ui.TextField { value: part.value.clone() }
+        input.layout(host, ui.FieldFont { size: CODE_SIZE, face: ui.FACE_MONO }, f.width - f.gutter - CODE_EDGE)
+        code_source_byte(part, input.hit(e.x - f.gutter))
+    }
+    if clicks == 2 {
+        let (a, z) = ui.edit_run(b.doc.text(), row.start, row.end - row.start, at - row.start)
+        code_focus(mut b)
+        b.range = ui.FieldSelection { anchor: row.start + a, caret: row.start + z }
+        return
+    }
+    code_move(mut b, at, !begin || e.mods.shift)
+    b.drag = .Text
+}
+
+priv fn code_key(mut b: CodeBuffer, f: CodeFrame, key: ui.KeyIn, mods: ui.Mods, stamp: u64) {
+    let sel = b.range
+    let len = b.doc.len()
+    if key is .Escape { code_move(mut b, sel.caret, false); return }
+    if key is .Enter {
+        if !mods.cmd && !mods.ctrl && !mods.opt { code_break(mut b) }
+        return
+    }
+    if key is .Tab { code_indent(mut b, mods.shift); return }
+    if key is .Space { code_replace(mut b, sel, " ", .Typing, stamp); return }
+    if key is .Up | .Down | .PageUp | .PageDown {
+        let down = key is .Down | .PageDown
+        if mods.cmd { code_move(mut b, if down { len } else { 0u64 }, mods.shift); return }
+        let distance = if key is .PageUp | .PageDown { f.rows } else { 1u64 }
+        code_vertical(mut b, down, distance, mods.shift)
+        return
+    }
+    if mods.cmd && (key is .Home | .End) {
+        code_move(mut b, if key is .End { len } else { 0u64 }, mods.shift)
+        return
+    }
+    match ui.edit_key(key, mods) {
+        .SelectAll => {
+            code_focus(mut b)
+            b.range = ui.FieldSelection { caret: b.doc.len() }
+        },
+        .Move { unit, right, extend } => code_side(mut b, unit, right, extend),
+        .Delete { unit, right } => code_delete(mut b, unit, right, stamp),
+        _ => {},
+    }
+}
+
+priv fn code_event(mut b: CodeBuffer, f: CodeFrame, move e: ui.InputEvent, host: u64) needs { ui.WindowHost } {
+    let sel = b.range
+    b.first = f.first
+    b.left = f.left
+    match e.kind {
+        .Text { text } => {
+            let run = if !text.is_empty() && text.next_grapheme(0) == text.len() { CodeRun.Typing } else { CodeRun.Separate }
+            code_replace(mut b, sel, text.clone(), run, e.time_ns)
+        },
+        .Composing { text, caret } => {
+            if b.read_only { return }
+            code_focus(mut b)
+            b.clause = ui.doc.boundary(text, caret, .Before)
+            b.mark = text.clone()
+        },
+        .Key { key, .. } => code_key(mut b, f, key, e.mods, e.time_ns),
+        .Down { button: .Left, clicks } => code_pointer(mut b, f, e, clicks, host),
+        .Move => if b.drag != .Idle { code_pointer(mut b, f, e, 0, host) },
+        .Up | .Cancel => b.drag = .Idle,
+        .Blur => { b.drag = .Idle; b.mark = ""; b.run = .Separate },
+        .Wheel { dx, dy, precise } => {
+            let horiz = e.mods.shift && dx == 0.0
+            let (x, carry_x) = code_wheel(f.left, f.max_left, f.cell, b.wheel_x, if horiz { dy } else { dx }, precise)
+            let (y, carry_y) = code_wheel(f.first, f.max_top, CODE_LINE, b.wheel_y, if horiz { 0.0 } else { dy }, precise)
+            b.left = x
+            b.first = y
+            b.wheel_x = carry_x
+            b.wheel_y = carry_y
+            b.manual = true
+        },
+        _ => {},
+    }
+}
+
+priv fn code_shortcut(key: ui.KeyIn, mods: ui.Mods) -> Option<CodeEdit> {
+    if key is .F { n: 3 } { return .Some(if mods.shift { CodeEdit.Previous } else { CodeEdit.Next }) }
+    if mods.cmd && !mods.opt && !mods.ctrl && key is .Char { ch } {
+        if ch == 'f' || ch == 'F' { return .Some(.Find) }
+        if ch == 'g' || ch == 'G' { return .Some(if mods.shift { CodeEdit.Previous } else { CodeEdit.Next }) }
+    }
+    .None
+}
+
+priv fn code_action(key: ui.KeyIn, mods: ui.Mods) -> Option<CodeEdit> {
+    if !std.os.macos() && !mods.ctrl && !mods.opt {
+        if key is .Insert && mods.shift && !mods.cmd { return .Some(.Paste) }
+        if key is .Insert && mods.cmd && !mods.shift { return .Some(.Copy) }
+        if key is .Delete && mods.shift && !mods.cmd { return .Some(.Cut) }
+    }
+    if mods.cmd && key is .Char { ch } {
+        if ch == '[' { return .Some(.Outdent) }
+        if ch == ']' { return .Some(.Indent) }
+    }
+    match ui.edit_key(key, mods) {
+        .Copy => .Some(.Copy), .Cut => .Some(.Cut), .Paste => .Some(.Paste),
+        .Undo => .Some(.Undo), .Redo => .Some(.Redo), _ => .None,
+    }
+}
+
+priv fn code_reply(b: CodeBuffer, move edit: CodeEdit) -> ui.Reply<Msg> {
+    .Send(.Code { serial: b.serial, edit: move edit })
+}
+
+priv fn code_input(b: CodeBuffer, f: CodeFrame, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Key { key, repeat } => {
+            if !b.mark.is_empty() {
+                if !(key is .Escape) { return .Take }
+            } else {
+                if code_shortcut(key, e.mods) is .Some(edit) { return code_reply(b, move edit) }
+                if code_action(key, e.mods) is .Some(edit) {
+                    if repeat && edit is .Paste | .Cut { return .Take }
+                    return code_reply(b, move edit)
+                }
+                if key is .Escape && b.finding { return code_reply(b, .Escape) }
+                if (key is .Space | .Tab) && (e.mods.cmd || e.mods.ctrl || e.mods.opt) { return .Pass }
+                if !(key is .Enter | .Tab | .Space | .Up | .Down | .PageUp | .PageDown | .Escape)
+                    && ui.edit_key(key, e.mods) is .Pass { return .Pass }
+            }
+        },
+        .Text | .Composing | .Wheel | .Blur | .Down { button: .Left, .. } => {},
+        .Move | .Up | .Cancel => if b.drag == .Idle { return .Pass },
+        _ => return .Pass,
+    }
+    code_reply(b, .Input { frame: f, event: move e })
+}
+
+priv fn code_query_input(b: CodeBuffer, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    if e.kind is .Key { key, .. } {
+        if key is .Enter { return code_reply(b, if e.mods.shift { CodeEdit.Previous } else { CodeEdit.Next }) }
+        if key is .Escape { return code_reply(b, .Escape) }
+        if code_shortcut(key, e.mods) is .Some(edit) { return code_reply(b, move edit) }
+    }
+    .Pass
+}
+
+// Route this in the host-aware callback. The owner first checks the serial,
+// current page and policy. No asynchronous clipboard continuation can land in
+// another document, and copy/cut retain the exact selected bytes.
+priv fn code_dispatch(mut b: CodeBuffer, host: u64, move edit: CodeEdit,
+                      mut cmds: ui.Cmds<Msg>, parent: ui.Id) needs { ui.WindowHost } {
+    if !b.supported { return }
+    let sel = b.range
+    let previous = edit is .Previous
+    let cutting = edit is .Cut
+    match move edit {
+        .Find => { code_start_find(mut b); cmds.focus(code_query_id(parent)) },
+        .Next | .Previous => {
+            if b.query.value.is_empty() { code_start_find(mut b) }
+            else { code_find(mut b, previous, true) }
+            if b.finding { cmds.focus(code_query_id(parent)) }
+        },
+        .Escape => { b.finding = false; b.missing = false; cmds.focus(code_id(parent)) },
+        .Undo => code_replay(mut b, false),
+        .Redo => code_replay(mut b, true),
+        .Indent => code_indent(mut b, false, true),
+        .Outdent => code_indent(mut b, true, true),
+        .ToggleTabs => {
+            b.tabs = !b.tabs
+            cmds.focus(code_id(parent))
+        },
+        .Copy | .Cut => {
+            if b.range.empty() || (cutting && !code_write_allowed(mut b)) { return }
+            let span = b.range
+            if !ui.engine.host_clipboard_write(host, b.doc.text()[span.start()..span.end()]) {
+                b.notice = "Clipboard unavailable."
+                return
+            }
+            if cutting { code_replace(mut b, span, "") }
+        },
+        .Paste => {
+            if !code_write_allowed(mut b) { return }
+            let .Some(text) = ui.engine.host_clipboard_read(host) else { b.notice = "Clipboard unavailable."; return }
+            if text.is_empty() { return }
+            code_replace(mut b, sel, move text)
+        },
+        .Input { frame, event } => code_event(mut b, frame, move event, host),
+        .Query { change } => {
+            if !b.finding { return }
+            if change.text.len() > 2048 { b.notice = "Find text is too long."; return }
+            if b.query.apply_change(change) is .Changed { code_find(mut b, false, false) }
+        },
+        .Native { change } => match change.operation {
+            .Type | .Commit | .Paste => code_replace(mut b, sel, move change.text),
+            .Undo => code_replay(mut b, false),
+            .Redo => code_replay(mut b, true),
+            _ => {},
+        },
+    }
+}

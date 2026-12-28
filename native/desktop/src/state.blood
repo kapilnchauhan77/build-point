@@ -2,9 +2,11 @@ namespace studio
 
 @derive(Copy, Eq)
 priv enum Page { Chat, Project, Thread, Share, Join, Tasks, Fleet, Tools, Accounts, Browser, Detail,
-    Events, Extensions, Computer, Mobile, Archive, Preview }
+    Events, Extensions, Computer, Mobile, Archive, Preview, Reader }
 
 priv enum Msg {
+    Code { serial: u64, edit: CodeEdit },
+    ReadSource { id: u64, start: u64, end: u64 }, QuoteCode { serial: u64 }, CopySource { serial: u64 },
     FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
     Highlight { mark: Passage }, ClearMark, EndMark, QuoteMark, CopyMark,
     ExpandDraft, InsertFence,
@@ -38,6 +40,8 @@ priv enum Msg {
 }
 
 priv struct State {
+    reader: Reader = Reader {}
+    serial: u64 = 0
     local_notes: Vec<DeskDraft> = []
     copy_until: u64 = 0
     nav: Navigation = Navigation {}
@@ -205,9 +209,11 @@ priv fn clear_invite(mut s: State) {
 }
 
 priv fn show(mut s: State, page: Page) {
-    if guest(s) && page != .Chat && page != .Detail && page != .Preview { return }
+    if guest(s) && page != .Chat && page != .Detail && page != .Preview && page != .Reader { return }
+    if page == .Reader && !reader_allowed(s, s.serial) { return }
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
+        if s.page == .Reader { s.reader = Reader {} }
         close_lookup(mut s)
         s.editor.marked = ""
         s.editor.dragging = false
@@ -455,6 +461,13 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         return
     }
     match move msg {
+        .Code { .. } => {},
+        .ReadSource { id, start, end } => {
+            read_message(mut s, id, start, end)
+            if s.page == .Reader { cmds.focus(code_id(reader_parent(s))) }
+        },
+        .QuoteCode { serial } => quote_code(mut s, serial),
+        .CopySource { serial } => copy_source(mut s, serial),
         .FindThread => if s.page == .Chat && s.thread != 0 {
             if s.lookup.open {
                 close_lookup(mut s)
@@ -537,7 +550,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Link { text } => s.link = move text,
         .CloseNotice => s.notice = "",
-        .Back => if !locked(s) { show(mut s, .Chat) },
+        .Back => if !locked(s) {
+            let dest: Page = if s.page == .Reader { s.reader.back } else { .Chat }
+            show(mut s, dest)
+        },
         .Leave => if guest(s) { leave(mut s) },
         .Refresh => { s.next_poll = 0; s.reload = !guest(s) },
         .Archive => if !guest(s) && !locked(s) && s.page == .Archive && s.project != 0 && s.thread != 0 {

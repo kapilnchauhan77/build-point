@@ -107,6 +107,8 @@ priv fn render_code(mut v: ui.View<Msg>, p: Paragraph, line: wire.Line, mark: Pa
             label(mut v, "language", p.source.language, 12.5, MUTED, ui.FACE_MEDIUM)
             gap(mut v, "gap")
             if p.source.end > p.source.start {
+                command_button(mut v, "open", "maximize-2", "Expand",
+                    .ReadSource { id: line.id, start: p.source.start, end: p.source.end }, .Quiet, .Hug, 28.0)
                 command_button(mut v, "copy", "copy", "Copy code",
                     .CopyPart { id: line.id, start: p.source.start, end: p.source.end }, .Quiet, .Hug, 28.0)
             }
@@ -132,7 +134,7 @@ priv fn history_message(s: State, mut v: ui.View<Msg>, line: wire.Line, prepared
                 }
             }
             if prepared.truncated {
-                command_button(mut v, "more", "maximize-2", "Read full message", .Detail(line.id), .Active, .Hug, 32.0)
+                command_button(mut v, "more", "maximize-2", "Read full message", .ReadSource { id: line.id, start: 0, end: 0 }, .Active, .Hug, 32.0)
             }
         }
     }

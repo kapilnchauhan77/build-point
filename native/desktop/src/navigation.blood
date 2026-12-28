@@ -154,7 +154,12 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
         v.key(.Enter, ui.Mods {}, .Choose(s.nav.cursor))
         return
     }
-    if s.page != .Chat { v.key(.Escape, ui.Mods {}, .Back) }
+    if s.page == .Reader {
+        if s.reader.buffer.finding { v.key(.Escape, ui.Mods {}, .Code { serial: s.serial, edit: .Escape }) }
+        else { v.key(.Escape, ui.Mods {}, .Back) }
+        v.key(.Char('f'), mods, .Code { serial: s.serial, edit: .Find })
+        if can_post(s) { v.key(.Enter, mods, .QuoteCode(s.serial)) }
+    } else if s.page != .Chat { v.key(.Escape, ui.Mods {}, .Back) }
     if s.page == .Chat && s.thread != 0 {
         v.key(.Char('f'), mods, .FindThread)
         if s.lookup.open {

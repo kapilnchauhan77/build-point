@@ -1,0 +1,264 @@
+namespace studio
+
+// The document and lexer use source bytes. This projection holds only
+// visible text, with tab stops expanded for shaping and painting.
+@derive(Copy)
+priv struct CodeShift { at: u64, delta: u64 }
+
+priv struct CodeSlice {
+    start: u64
+    end: u64
+    pad: u64 = 0
+    value: str = ""
+    shifts: Vec<CodeShift> = []
+}
+
+priv fn code_slice(b: CodeBuffer, row: CodeLine, f: CodeFrame) -> CodeSlice {
+    let text = b.doc.text()
+    if row.columns <= f.left { return CodeSlice { start: row.end, end: row.end } }
+    let start = code_pos(b, row, f.left, true)
+    let end = code_pos(b, row, f.left + f.cols, true)
+    if row.simple { return CodeSlice { start, end, value: text[start..end].clone() } }
+    let col = code_cols(b, row, start)
+    let part = CodeSlice { start, end, pad: col - f.left, value: " ".repeat(col - f.left) }
+    let begin = start
+    let p = CodeStop { at: start, col }
+    while p.at < end {
+        let next = code_advance(text, p, b.tab)
+        if text.byte(p.at) == 9 {
+            let count = next.col - p.col
+            part.value.push(text[begin..p.at])
+            part.value.push(" ".repeat(count))
+            part.shifts.push(CodeShift { at: next.at, delta: count - 1 })
+            begin = next.at
+        }
+        p = next
+    }
+    part.value.push(text[begin..end])
+    part
+}
+
+priv fn code_byte(part: CodeSlice, at: u64) -> u64 {
+    if at < part.start { return 0 }
+    if at >= part.end { return part.value.len() }
+    let pos = part.pad + at - part.start
+    for change in part.shifts {
+        if change.at > at { break }
+        pos += change.delta
+    }
+    pos
+}
+
+priv fn code_source_byte(part: CodeSlice, pos: u64) -> u64 {
+    if pos <= part.pad { return part.start }
+    let x = pos - part.pad
+    for shift in part.shifts {
+        let start = shift.at - part.start - 1
+        if x <= start { break }
+        if x < start + 1 + shift.delta {
+            return if (x - start) * 2 < shift.delta + 1 { shift.at - 1 } else { shift.at }
+        }
+        x -= shift.delta
+    }
+    std.num.min(part.start + x, part.end)
+}
+
+priv fn code_tone(tone: syntax.Tone) -> u32 {
+    match tone {
+        .Keyword => LILAC,
+        .Type | .Addition => PRIMARY,
+        .Number | .Constant | .Parameter => WARNING,
+        .Comment => SUBTLE,
+        .StringLit => 0xb5db9bu32,
+        .Property | .Info | .Function => BLUE,
+        .Deletion => DANGER,
+        .Operator | .Punctuation => MUTED,
+        _ => TEXT,
+    }
+}
+
+priv fn code_paint_run(mut v: ui.View<Msg>, f: CodeFrame, part: CodeSlice, y: f32, a: u64, z: u64,
+                       tone: u32, ascii: bool, font: ui.Font) {
+    if z <= a { return }
+    let x = f.gutter + if ascii { f.cell * a.to_f32() } else { v.measure_text(part.value[0..a], font) }
+    if x >= f.width - CODE_EDGE { return }
+    let _ = v.paint_text(part.value[a..z], ui.PaintText {
+        at: ui.Rect.new(x, y, f.width - CODE_EDGE - x, CODE_LINE), font, color: rgb(tone),
+    })
+}
+
+priv fn code_paint_row(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: CodeLine, part: CodeSlice,
+                       y: f32, font: ui.Font, mut spans: Vec<syntax.Span>) {
+    if part.value.is_empty() { return }
+    let lexer = row.lexer
+    let ascii = std.text.is_ascii(part.value)
+    code_lex(mut lexer, b.doc.text()[row.start..row.end], mut spans)
+    let start = 0u64
+    let tone = TEXT
+    for token in spans {
+        if row.start + token.end <= part.start || token.tone is .Space { continue }
+        if row.start + token.start >= part.end { break }
+        let next = code_tone(token.tone)
+        if next != tone {
+            let at = code_byte(part, row.start + token.start)
+            code_paint_run(mut v, f, part, y, start, at, tone, ascii, font)
+            start = at
+            tone = next
+        }
+    }
+    code_paint_run(mut v, f, part, y, start, part.value.len(), tone, ascii, font)
+}
+
+priv fn code_highlight(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: CodeLine, part: CodeSlice,
+                       y: f32, font: ui.Font) {
+    let sel = b.range
+    if row.columns < f.left || sel.empty() || sel.start() > part.end || sel.end() <= part.start { return }
+    let a = code_byte(part, sel.start())
+    let z = code_byte(part, sel.end())
+    let x = f.gutter + v.measure_text(part.value[0..a], font)
+    let suffix = if sel.end() > row.end && part.end == row.end { f.cell } else { 0.0 }
+    let w = std.num.min(f.width - CODE_EDGE - x, v.measure_text(part.value[a..z], font) + suffix)
+    if w > 0.0 {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, CODE_LINE), fill: rgb(0x354f78) })
+    }
+}
+
+priv fn code_scrollbars(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame) {
+    if f.max_top > 0 {
+        let (y, size, _) = code_bar(f, true)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.width - 8.0, y, 5.0, size),
+            fill: rgb(if b.drag == .Vertical { PRIMARY } else { 0x606571u32 }), radius: 2.5 })
+    }
+    if f.max_left > 0 {
+        let (x, size, _) = code_bar(f, false)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter + x, f.height - 8.0, size, 5.0),
+            fill: rgb(if b.drag == .Horizontal { PRIMARY } else { 0x606571u32 }), radius: 2.5 })
+    }
+}
+
+// A single stable field routes focus, native caret and IME. Its text mirrors
+// the current visible slice. Syntax and selection are painted once beneath
+// it. Other visible rows have no retained controls.
+priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame) needs { ui.WindowHost } {
+    let font = ui.Font.sized(CODE_SIZE, ui.FACE_MONO)
+    let line_font = ui.Font.sized(12.0, ui.FACE_MONO)
+    line_font.align = .Right
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 13.0, 0.0, 1.0, f.height),
+        fill: rgb(EDGE) })
+    let active = f.active >= f.first && f.active < f.first + f.rows
+        && f.column >= f.left && f.column < f.left + f.cols
+    let top = if active { CODE_TOP + (f.active - f.first).to_f32() * CODE_LINE } else { CODE_TOP }
+    let marked = active && !b.mark.is_empty()
+    let input = ui.TextField { read_only: b.read_only, rev: b.epoch }
+    let spans: Vec<syntax.Span> = []
+    for i in f.first..std.num.min(f.first + f.rows, b.rows.len()) {
+        let row = b.rows[i]
+        let y = CODE_TOP + (i - f.first).to_f32() * CODE_LINE
+        if i == f.active && b.range.empty() {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 12.0, y, f.width - f.gutter, CODE_LINE),
+                fill: rgb(PANEL) })
+        }
+        let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect.new(0.0, y, f.gutter - 23.0, CODE_LINE),
+            font: line_font, color: rgb(if i == f.active { PRIMARY } else { SUBTLE }) })
+        let part = code_slice(b, row, f)
+        if !marked || i != f.active {
+            code_highlight(mut v, b, f, row, part, y, font)
+            code_paint_row(mut v, b, f, row, part, y, font, mut spans)
+        }
+        if i == f.active && active {
+            let caret = code_byte(part, b.range.caret)
+            let anchor = if marked { code_byte(part, b.range.anchor) } else { caret }
+            input.value = move part.value
+            input.select(anchor, caret)
+        }
+    }
+    code_scrollbars(mut v, b, f)
+    let width = f.width - f.gutter - CODE_EDGE
+    let mono = ui.FieldFont { size: CODE_SIZE, face: ui.FACE_MONO }
+    if marked {
+        input.preedit(b.mark, b.clause, b.clause)
+        let span = input.marked
+        input.value = input.marked_line.clone()
+        input.selection = input.clause
+        input.unmark()
+        input.layout(host, mono, width)
+        let a = std.num.max(0.0, input.byte_x(span.start()) ?? 0.0)
+        let z = std.num.min(width, input.byte_x(span.end()) ?? 0.0)
+        if z > a {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter + a, top + CODE_LINE - 2.0, z - a, 1.0),
+                fill: rgb(PRIMARY) })
+        }
+    } else if active { input.layout(host, mono, width) }
+    let pad = ui.Insets { left: f.gutter, top, right: CODE_EDGE, bottom: f.height - top - CODE_LINE }
+    let style = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), color: .Some(if marked { rgb(TEXT) } else { ui.Color.clear() }),
+        font, pad, text_align: .Some(.Left), caret_ink: .Some(if active { rgb(PRIMARY) } else { ui.Color.clear() }),
+    })
+    let spec = ui.FieldSpec { style, h: .Fixed(f.height) }
+    v.text_field("text", "", input, spec, |move change| .Code { serial: b.serial, edit: .Native(move change) })
+    v.on_input(|move e| code_input(b, f, move e))
+}
+
+priv fn code_button(mut v: ui.View<Msg>, b: CodeBuffer, key: str, value: str, width: f32, move change: CodeEdit) {
+    action(mut v, key, value, .Fixed(width), .Code { serial: b.serial, edit: move change }, .Subtle, 26.0)
+    v.on_input(|move e| if e.kind is .Key { key: .Enter, .. } { .Pass } else { code_query_input(b, move e) })
+}
+
+priv fn code_find_bar(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32) needs { ui.WindowHost } {
+    let pane = fill(mut v, PANEL)
+    v.row("find", ui.Box { h: .Fixed(42.0), style: pane, pad: ui.Insets.xy(8.0, 4.0), gap: 6.0, align: .Center }) { mut v =>
+        let spec = field(mut v, .Fill, 32.0)
+        let query = ui.TextField { value: b.query.value.clone(), selection: b.query.selection, rev: b.query.rev }
+        let right = if width >= 440.0 { 278.0 } else { 200.0 }
+        query.layout(host, ui.FieldFont { size: 14.0, face: ui.FACE_REGULAR }, std.num.max(24.0, width - right))
+        v.text_field("query", "Find in file", query, spec,
+            |move change| .Code { serial: b.serial, edit: .Query(move change) })
+        v.on_input(|move e| code_query_input(b, move e))
+        if width >= 440.0 {
+            let status = if b.missing { "No match" } else if b.query.value.is_empty() { "Literal" }
+                else { "Line ${code_index(b.rows, b.range.caret) + 1}" }
+            label(mut v, "result", status, 12.0, if b.missing { WARNING } else { MUTED })
+        }
+        code_button(mut v, b, "previous", "Prev", 48.0, .Previous)
+        code_button(mut v, b, "next", "Next", 48.0, .Next)
+        code_button(mut v, b, "close", "Done", 50.0, .Escape)
+    }
+}
+
+priv fn code_footer(b: CodeBuffer, mut v: ui.View<Msg>, f: CodeFrame) {
+    let pane = fill(mut v, PANEL)
+    v.row("status", ui.Box { h: .Fixed(31.0), style: pane, pad: ui.Insets.xy(10.0, 1.0), gap: 10.0, align: .Center }) { mut v =>
+        label(mut v, "position", "Ln ${f.active + 1}   Col ${f.column + 1}", 12.0, MUTED, ui.FACE_MONO)
+        if !b.notice.is_empty() || b.read_only {
+            let status = if b.notice.is_empty() { "Read only" } else { b.notice.clone() }
+            label(mut v, "warning", status, 12.0, WARNING)
+        } else if !b.range.empty() && f.width >= 420.0 {
+            let bytes = b.range.end() - b.range.start()
+            label(mut v, "selection", "$bytes bytes selected", 12.0, BLUE)
+        }
+        gap(mut v, "gap")
+        if f.width >= 530.0 { label(mut v, "endings", if b.mixed { "Mixed" } else if b.crlf { "CRLF" } else { "LF" }, 12.0, SUBTLE) }
+        if !b.read_only && f.width >= 360.0 {
+            let mode = if b.tabs { "Tabs" } else { "Spaces" }
+            code_button(mut v, b, "indentation", "$mode · ${b.tab}", 82.0, .ToggleTabs)
+        }
+    }
+}
+
+priv fn code_view(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, height: f32) needs { ui.WindowHost } {
+    let bg = fill(mut v, CANVAS)
+    v.col("code", ui.Box { h: .Fixed(height), style: bg }) { mut v =>
+        if !b.supported {
+            label(mut v, "notice", if b.notice.is_empty() { "Unsupported file." } else { b.notice.clone() }, 13.0, WARNING)
+            return
+        }
+        let sheet = height - if b.finding { 73.0 } else { 31.0 }
+        if sheet < 44.0 || width < 225.0 { label(mut v, "compact", "Enlarge editor to continue.", 12.0, MUTED); return }
+        if b.finding { code_find_bar(b, mut v, host, width) }
+        let font = ui.Font.sized(CODE_SIZE, ui.FACE_MONO)
+        let cell = std.num.max(1.0, v.measure_text("0000000000", font) / 10.0)
+        let f = code_frame(b, width, sheet, cell)
+        v.col("sheet", ui.Box { h: .Fixed(sheet) }) { mut v => code_sheet(b, mut v, host, f) }
+        code_footer(b, mut v, f)
+    }
+}

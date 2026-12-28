@@ -1,0 +1,321 @@
+namespace studio
+
+// This widget has no filesystem, project, process, account or transport capability.
+// A containing file tab owns its origin, write permissions and saved revision.
+priv const CODE_MAX_BYTES: u64 = 1_048_576
+priv const CODE_MAX_LINES: u64 = 65_536
+priv const CODE_LEX_LIMIT: u64 = 16_384
+
+@derive(Copy)
+priv struct CodeLine {
+    start: u64 = 0
+    end: u64 = 0
+    columns: u64 = 0
+    simple: bool = true
+    lexer: syntax.Lexer = syntax.start("")
+}
+
+@derive(Copy, Eq)
+priv struct CodeStop { at: u64, col: u64 }
+
+priv struct CodePick { text: str, first: u64, last: u64 }
+
+@derive(Copy, Eq)
+priv enum CodeRun { Separate, Typing, Backspace, Delete }
+
+// Document owns the bytes and the history budget. Keep just the selection
+// before and after each retained splice, joining consecutive keystrokes.
+@derive(Copy)
+priv struct CodeStep {
+    before: ui.FieldSelection
+    after: ui.FieldSelection
+    group: u64
+}
+
+priv struct CodeBuffer {
+    serial: u64 = 0
+    supported: bool = false
+    read_only: bool = false
+    notice: str = ""
+    doc: ui.doc.Document = ui.doc.Document.new("", ui.doc.HistoryLimit {})
+    range: ui.FieldSelection = ui.FieldSelection {}
+    rows: Vec<CodeLine> = [CodeLine {}]
+    stops: Vec<CodeStop> = []
+    longest: u64 = 0
+    tab: u64 = 4
+    tabs: bool = false
+    crlf: bool = false
+    mixed: bool = false
+    undo: Vec<CodeStep> = []
+    redo: Vec<CodeStep> = []
+    run: CodeRun = .Separate
+    when: u64 = 0
+    first: u64 = 0
+    left: u64 = 0
+    manual: bool = false
+    wheel_x: f32 = 0.0
+    wheel_y: f32 = 0.0
+    preferred: Option<u64> = .None
+    drag: CodeDrag = .Idle
+    grip: f32 = 0.0
+    origin: u64 = 0
+    mark: str = ""
+    clause: u64 = 0
+    epoch: u64 = 1
+    finding: bool = false
+    query: ui.TextField = ui.TextField {}
+    missing: bool = false
+}
+
+// A byte inside the line terminator belongs to the preceding row.
+priv fn code_index(rows: Vec<CodeLine>, pos: u64) -> u64 {
+    let lo = 0u64
+    let hi = rows.len()
+    while hi > lo + 1 {
+        let mid = (lo + hi) / 2
+        if rows[mid].start <= pos { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+priv fn code_pick(b: CodeBuffer) -> Option<CodePick> {
+    if !b.supported || b.range.empty() { return .None }
+    let start = b.range.start()
+    let end = b.range.end()
+    .Some(CodePick {
+        text: b.doc.text()[start..end].clone(),
+        first: code_index(b.rows, start) + 1, last: code_index(b.rows, end - 1) + 1,
+    })
+}
+
+priv fn code_check(text: str) -> bool {
+    let i = 0u64
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 127 || c < 32 && c != 9 && c != 10 && !(c == 13 && i + 1 < text.len() && text.byte(i + 1) == 10) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// Long lines containing tabs or Unicode get sparse grapheme-safe checkpoints.
+// At most one per 512 source bytes across the entire file.
+priv fn code_advance(text: str, p: CodeStop, tab: u64) -> CodeStop {
+    if text.byte(p.at) == 9 { return CodeStop { at: p.at + 1, col: p.col + tab - p.col % tab } }
+    let cluster = std.text.cluster_at(text, p.at)
+    CodeStop { at: cluster.end, col: p.col + std.num.max(1u64, cluster.width) }
+}
+
+priv fn code_measure(text: str, row: CodeLine, tab: u64, mut stops: Vec<CodeStop>) -> u64 {
+    if row.simple { return row.end - row.start }
+    let p = CodeStop { at: row.start, col: 0 }
+    let threshold = row.start + 512
+    while p.at < row.end {
+        if p.at >= threshold { stops.push(p); threshold = p.at + 512 }
+        p = code_advance(text, p, tab)
+    }
+    p.col
+}
+
+priv fn code_seek(stops: Vec<CodeStop>, row: CodeLine, target: u64, column: bool) -> CodeStop {
+    let lo = 0u64
+    let hi = stops.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let p = stops[mid]
+        if p.at < row.start || p.at <= row.end && (if column { p.col } else { p.at }) <= target {
+            lo = mid + 1
+        } else { hi = mid }
+    }
+    if lo > 0 && stops[lo - 1].at >= row.start { return stops[lo - 1] }
+    CodeStop { at: row.start, col: 0 }
+}
+
+priv fn code_cols(b: CodeBuffer, row: CodeLine, at: u64) -> u64 {
+    if at >= row.end { return row.columns }
+    if at <= row.start { return 0 }
+    if row.simple { return at - row.start }
+    let p = code_seek(b.stops, row, at, false)
+    while p.at < at { p = code_advance(b.doc.text(), p, b.tab) }
+    p.col
+}
+
+priv fn code_pos(b: CodeBuffer, row: CodeLine, col: u64, after: bool = false) -> u64 {
+    if col >= row.columns { return row.end }
+    if row.simple { return row.start + col }
+    let p = code_seek(b.stops, row, col, true)
+    while p.at < row.end && p.col < col {
+        let next = code_advance(b.doc.text(), p, b.tab)
+        if !after && (col - p.col) * 2 < next.col - p.col { break }
+        p = next
+    }
+    p.at
+}
+
+priv fn code_lex(mut lexer: syntax.Lexer, line: str, mut spans: Vec<syntax.Span>) {
+    spans.clear()
+    if line.len() > CODE_LEX_LIMIT || lexer.language is .Plain { lexer.reset(); return }
+    syntax.lex_line(mut lexer, line, mut spans)
+}
+
+// Each row checkpoints the full lexer state before its bytes. A splice moves
+// the untouched suffix and stops re-lexing as soon as the old state matches.
+priv fn code_reindex(mut b: CodeBuffer, delta: ui.doc.EditDelta) {
+    let n = b.doc.line_count()
+    let old = b.rows.len()
+    let first = code_index(b.rows, delta.at)
+    let tail = code_index(b.rows, delta.at + delta.deleted_len) + 1
+    let new_tail = n - (old - tail)
+    let start = b.rows[first].start
+    let lexer = b.rows[first].lexer
+    let prior = std.mem.replace(mut b.stops, [])
+    for p in prior { if p.at < start { b.stops.push(p) } }
+    while b.rows.len() < n { b.rows.push(CodeLine {}) }
+    for i in 0..old - tail {
+        let j = if n > old { old - 1 - i } else { tail + i }
+        let row = b.rows[j]
+        row.start = row.start - delta.deleted_len + delta.inserted_len
+        row.end = row.end - delta.deleted_len + delta.inserted_len
+        b.rows[new_tail + (j - tail)] = row
+    }
+    if n < old { b.rows.truncate(n) }
+    let text = b.doc.text()
+    let spans: Vec<syntax.Span> = []
+    for i in first..n {
+        if i >= new_tail && lexer == b.rows[i].lexer {
+            let bound = start - delta.inserted_len + delta.deleted_len
+            for p in prior {
+                if p.at >= bound {
+                    b.stops.push(CodeStop { at: p.at - delta.deleted_len + delta.inserted_len, col: p.col })
+                }
+            }
+            break
+        }
+        let next = std.bytes.find_byte(text, start, text.len(), 10)
+        let end = if next > start && text.byte(next - 1) == 13 { next - 1 } else { next }
+        let raw = text[start..end]
+        let simple = std.text.is_ascii(raw) && !raw.contains("\t")
+        let row = CodeLine { start, end, simple, lexer }
+        row.columns = code_measure(text, row, b.tab, mut b.stops)
+        b.rows[i] = row
+        code_lex(mut lexer, raw, mut spans)
+        start = next + 1
+    }
+    b.longest = 0
+    b.mixed = false
+    if n > 1 { b.crlf = b.rows[0].end + 2 == b.rows[1].start }
+    for i in 0..n {
+        b.longest = std.num.max(b.longest, b.rows[i].columns)
+        if i > 0 && (b.rows[i - 1].end + 2 == b.rows[i].start) != b.crlf { b.mixed = true }
+    }
+}
+
+priv fn code_open(move text: str, path: str, serial: u64) -> CodeBuffer {
+    if text.len() > CODE_MAX_BYTES || std.bytes.count_byte(text, 10u8) >= CODE_MAX_LINES {
+        return CodeBuffer { serial, read_only: true, notice: "File too large for this editor." }
+    }
+    if !code_check(text) {
+        return CodeBuffer { serial, read_only: true, notice: "Unsupported text or binary file." }
+    }
+    let ext = (std.bytes.rfind_byte(path, 46u8) ?? path.len())
+    let lexer = if ext < path.len() { syntax.start(path[ext + 1..path.len()]) } else { syntax.start("") }
+    let b = CodeBuffer { serial, supported: true,
+        doc: ui.doc.Document.new(move text, ui.doc.HistoryLimit { edits: 512, bytes: 4_194_304 }) }
+    b.rows[0].lexer = lexer
+    let data = b.doc.text()
+    let i = 0u64
+    while i < data.len() {
+        if data.byte(i) == 9 { b.tabs = true; break }
+        if i + 2 < data.len() && data.byte(i) == 32 && data.byte(i + 1) == 32 {
+            if data.byte(i + 2) != 32 { b.tab = 2 }
+            break
+        }
+        i = std.bytes.find_byte(data, i, data.len(), 10) + 1
+    }
+    code_reindex(mut b, ui.doc.EditDelta { at: 0, deleted_len: 0, inserted_len: b.doc.len(), rev: 0 })
+    b
+}
+
+priv fn code_caret(at: u64) -> ui.FieldSelection {
+    ui.FieldSelection { anchor: at, caret: at }
+}
+
+priv fn code_focus(mut b: CodeBuffer) {
+    b.manual = false
+    b.wheel_x = 0.0
+    b.wheel_y = 0.0
+    b.preferred = .None
+    b.drag = .Idle
+    b.mark = ""
+    b.epoch += 1
+    b.run = .Separate
+}
+
+priv fn code_move(mut b: CodeBuffer, at: u64, extend: bool, preferred: Option<u64> = .None) {
+    code_focus(mut b)
+    b.range = ui.FieldSelection { anchor: if extend { b.range.anchor } else { at }, caret: at }
+    b.preferred = preferred
+}
+
+priv fn code_write_allowed(mut b: CodeBuffer) -> bool {
+    if !b.supported { return false }
+    if b.read_only { b.notice = "Read-only file."; return false }
+    b.notice = ""
+    true
+}
+
+priv fn code_replay(mut b: CodeBuffer, redo: bool) {
+    if !code_write_allowed(mut b) { return }
+    let group = 0u64
+    loop {
+        let n = if redo { b.redo.len() } else { b.undo.len() }
+        if n == 0 { break }
+        let step = if redo { b.redo[n - 1] } else { b.undo[n - 1] }
+        if group != 0 && step.group != group { break }
+        group = step.group
+        let rev = b.doc.rev()
+        let .Some(delta) = b.doc.apply(rev, if redo { ui.doc.Edit.Redo } else { ui.doc.Edit.Undo }) else { break }
+        code_reindex(mut b, delta)
+        if redo { b.redo.truncate(n - 1); b.undo.push(step); b.range = step.after }
+        else { b.undo.truncate(n - 1); b.redo.push(step); b.range = step.before }
+    }
+    code_focus(mut b)
+    b.missing = false
+}
+
+priv fn code_replace(mut b: CodeBuffer, span: ui.FieldSelection, move value: str, run: CodeRun = .Separate,
+                     stamp: u64 = 0) {
+    if !code_write_allowed(mut b) { return }
+    if value.len() > CODE_MAX_BYTES || b.doc.len() - (span.end() - span.start()) + value.len() > CODE_MAX_BYTES {
+        b.notice = "Edit exceeds 1 MiB."
+        return
+    }
+    if !code_check(value) { b.notice = "Unsupported text."; return }
+    let old = b.doc.text()[span.start()..span.end()]
+    if b.doc.line_count() - std.bytes.count_byte(old, 10u8) + std.bytes.count_byte(value, 10u8) > CODE_MAX_LINES {
+        b.notice = "Too many lines."
+        return
+    }
+    if old == value { code_move(mut b, span.end(), false); return }
+    let selection = ui.doc.Selection { anchor: span.anchor, caret: span.caret }
+    let rev = b.doc.rev()
+    let .Some(delta) = b.doc.apply(rev, .Replace { selection, text: move value }) else { return }
+    let before = b.range
+    let group = delta.rev
+    if run != .Separate && b.run == run && !b.undo.is_empty() && before.empty()
+        && stamp > 0 && stamp >= b.when && stamp - b.when <= 750_000_000 {
+        let last = b.undo[b.undo.len() - 1]
+        if last.after.caret == before.caret && delta.rev - last.group < 64 { group = last.group }
+    }
+    code_reindex(mut b, delta)
+    let next = ui.doc.boundary(b.doc.text(), delta.at + delta.inserted_len, .After)
+    code_move(mut b, next, false)
+    b.missing = false
+    b.run = run
+    b.when = stamp
+    b.redo.clear()
+    b.undo.push(CodeStep { before, after: b.range, group })
+    if b.undo.len() > b.doc.undo_len() { b.undo.drop_front(b.undo.len() - b.doc.undo_len()) }
+}

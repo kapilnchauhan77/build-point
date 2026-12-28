@@ -1,0 +1,47 @@
+namespace studio
+
+test "a reader only expands a complete authenticated code block and quotes into an undoable draft" {
+    let s = State { thread: 5, draft: "Check the race.", client: "previous" }
+    let lead = "Example\n\n```ts\n"
+    let body = "let n = 0\n// λ"
+    s.snapshot = wire.Response { ok: true, thread: 5, lines: [
+        wire.Line { id: 3, author: "Alex", kind: "guest", body: "$lead$body\n```\n" },
+    ] }
+    read_message(mut s, 3, lead.len(), lead.len() + body.len() - 1)
+    assert s.page == .Chat
+    read_message(mut s, 3, lead.len(), lead.len() + body.len())
+    assert s.page == .Reader && s.reader.buffer.doc.text() == body && s.reader.buffer.read_only
+    let older = s.serial
+    event(mut s, .Back)
+    assert s.reader.buffer.doc.text().is_empty()
+    read_message(mut s, 3, lead.len(), lead.len() + body.len())
+    assert s.serial != older && s.page == .Reader
+    s.reader.buffer.range = ui.FieldSelection { anchor: 10, caret: body.len() }
+    copy_source(mut s, older)
+    quote_code(mut s, older)
+    assert s.copy_now.is_empty() && s.page == .Reader
+    copy_source(mut s, s.serial)
+    assert s.copy_now == "// λ"
+    quote_code(mut s, s.serial)
+    assert s.draft == "Check the race.\nFrom Alex, line 2\n```TypeScript\n// λ\n```\n"
+    assert s.pending.op.is_empty() && s.client.is_empty() && s.page == .Chat
+    compose_edit(mut s, s.thread, .Undo)
+    assert s.draft == "Check the race."
+}
+
+test "guest reader permission and state do not survive a disconnected session" {
+    let s = State { thread: 1, live: true, token: "guest", draft: "private" }
+    s.snapshot = wire.Response { ok: true, thread: 1, role: "viewer", lines: [
+        wire.Line { id: 3, body: "Public to this thread" },
+    ] }
+    read_message(mut s, 3, 0, 0)
+    assert s.page == .Reader && reader_allowed(s, s.serial)
+    s.reader.buffer.range = ui.FieldSelection { caret: 6 }
+    quote_code(mut s, s.serial)
+    assert s.draft == "private" && s.page == .Reader
+    s.live = false
+    copy_source(mut s, s.serial)
+    assert s.copy_now.is_empty() && !reader_allowed(s, s.serial)
+    leave(mut s)
+    assert s.page == .Chat && s.reader.buffer.doc.text().is_empty()
+}

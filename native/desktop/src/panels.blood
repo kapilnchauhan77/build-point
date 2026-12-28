@@ -243,6 +243,7 @@ priv fn detail(s: State, mut v: ui.View<Msg>) {
         v.row("by", row()) { mut v =>
             title(mut v, "author", short(speaker(line, !guest(s)), 34), 17.0)
             gap(mut v, "gap")
+            command_button(mut v, "open", "maximize-2", "Open text", .ReadSource { id: line.id, start: 0, end: 0 }, .Quiet, .Hug, 32.0)
             if can_post(s) { action(mut v, "quote", "Quote", .Fixed(78.0), .Quote(line.id), .Active) }
             action(mut v, "copy", "Copy", .Fixed(73.0), .CopyText(line.id))
         }
@@ -299,6 +300,6 @@ priv fn panel(s: State, mut v: ui.View<Msg>) {
         .Preview => draft_preview(s, mut v),
         .Events => event_view(s, mut v),
         .Computer => device_view(s, mut v),
-        .Chat => {},
+        .Chat | .Reader => {},
     }
 }

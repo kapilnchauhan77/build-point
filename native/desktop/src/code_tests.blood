@@ -1,0 +1,297 @@
+namespace studio
+
+priv fn code_expect_index(b: CodeBuffer, path: str) {
+    let expected = code_open(b.doc.to_str(), path, 100)
+    assert expected.doc.line_count() == b.rows.len()
+    assert expected.longest == b.longest
+    assert expected.stops == b.stops
+    for i in 0..b.rows.len() {
+        let a = b.rows[i]
+        let x = expected.rows[i]
+        assert a.start == x.start && a.end == x.end
+        assert a.simple == x.simple && a.columns == x.columns
+        assert a.lexer == x.lexer
+        assert code_index(b.rows, a.start) == i
+        assert code_index(b.rows, a.end) == i
+    }
+}
+
+test "line index, reversed selection, byte fidelity, history and lexical checkpoint repair" {
+    let text = "/* Header\r\n * Comments\r\n */\r\nfn check() {}\r\n"
+    let b = code_open(text.clone(), "ui.rs", 1)
+    assert b.supported && b.crlf && !b.read_only
+    assert b.rows.len() == 5 && b.rows[0].end == 9
+    assert b.rows[0].lexer.language is .Rust
+    assert b.rows[1].lexer.state() is .BlockComment
+    b.range = ui.FieldSelection { anchor: b.rows[3].start, caret: b.rows[1].start }
+    let .Some(t) = code_pick(b) else { assert false; return }
+    assert t.first == 2 && t.last == 3 && t.text == " * Comments\r\n */\r\n"
+    let before = b.range
+    code_replace(mut b, before, " */\r\n")
+    assert b.doc.text() == "/* Header\r\n */\r\nfn check() {}\r\n"
+    code_expect_index(b, "ui.rs")
+    code_replace(mut b, ui.FieldSelection { anchor: 0, caret: 2 }, "//")
+    code_expect_index(b, "ui.rs")
+    code_replay(mut b, false)
+    code_replay(mut b, false)
+    assert b.doc.text() == text
+    code_expect_index(b, "ui.rs")
+    code_replay(mut b, true)
+    code_replay(mut b, true)
+    code_expect_index(b, "ui.rs")
+}
+
+test "tabs and clusters round-trip, line terminators stay outside the content" {
+    let b = code_open("\tá👨‍👩‍👧‍👧👍🏿\r\nA\tB\r\n", "script.py", 10)
+    assert b.tabs && b.tab == 4 && b.rows[0].columns == 9
+    let data = b.doc.text()
+    for r in b.rows {
+        let i = r.start
+        while i <= r.end {
+            let col = code_cols(b, r, i)
+            assert code_pos(b, r, col) == i
+            if i == r.end { break }
+            i = data.next_grapheme(i)
+        }
+    }
+    assert code_pos(b, b.rows[0], 1) == 0
+    assert code_pos(b, b.rows[0], 2) == 1
+    assert code_pos(b, b.rows[1], 4) == b.rows[1].start + 2
+}
+
+test "unsupported content stays out of the buffer and disallowed changes fail atomically" {
+    let empty = code_open("", "note", 0)
+    assert empty.supported && empty.rows.len() == 1 && empty.doc.len() == 0
+    for invalid in ["a\0b", "x\ry", "a".repeat(CODE_MAX_BYTES + 1), "\n".repeat(CODE_MAX_LINES)] {
+        let b = code_open(invalid.clone(), "note", 1)
+        assert !b.supported && b.read_only && !b.notice.is_empty() && b.doc.len() == 0
+    }
+    let b = code_open("one", "note", 1)
+    b.range = ui.FieldSelection { anchor: 0, caret: 3 }
+    let sel = b.range
+    code_replace(mut b, sel, "x\0")
+    assert b.doc.text() == "one" && b.doc.rev() == 0 && !b.notice.is_empty()
+    code_replace(mut b, sel, "x".repeat(CODE_MAX_BYTES + 1))
+    assert b.doc.text() == "one" && b.doc.rev() == 0 && !b.notice.is_empty()
+    code_replace(mut b, sel, "two")
+    b.read_only = true
+    code_replace(mut b, sel, "bad")
+    code_replay(mut b, false)
+    assert b.doc.text() == "two" && b.doc.rev() == 1
+}
+
+test "indent and dedent preserve reversed selections and stop at exclusive line boundary" {
+    let b = code_open("  one\r\n  two\r\nthree", "sample.py", 1)
+    assert b.tab == 2 && !b.tabs
+    b.range = ui.FieldSelection { anchor: b.rows[2].start, caret: 0 }
+    code_indent(mut b, false)
+    assert b.doc.text() == "    one\r\n    two\r\nthree"
+    assert b.range.caret == 0 && b.range.anchor == b.rows[2].start
+    code_indent(mut b, true)
+    assert b.doc.text() == "  one\r\n  two\r\nthree"
+    assert b.range.caret == 0 && b.range.anchor == b.rows[2].start
+    b.range = code_caret(5)
+    code_break(mut b)
+    assert b.doc.text() == "  one\r\n  \r\n  two\r\nthree"
+    assert b.range.caret == 9
+    code_indent(mut b, false)
+    assert b.range.caret == 11
+    code_indent(mut b, true)
+    assert b.range.caret == 9
+    b.tabs = true
+    code_indent(mut b, false)
+    assert b.range.caret == 10 && b.doc.text()[9..10] == "\t"
+    code_replay(mut b, false)
+    assert b.doc.text() == "  one\r\n  \r\n  two\r\nthree"
+}
+
+test "vertical navigation keeps preferred column through a short row and deletion respects graphemes" {
+    let b = code_open("12345\r\nx\r\nabcdef\r\n👩🏾‍💻́!", "file.txt", 1)
+    b.range = code_caret(4)
+    code_vertical(mut b, true, 1, false)
+    assert b.range.caret == b.rows[1].end
+    code_vertical(mut b, true, 1, true)
+    assert b.range.caret == b.rows[2].start + 4 && b.range.anchor == b.rows[1].end
+    code_side(mut b, .Grapheme, false, false)
+    assert b.range.empty() && b.range.caret == b.rows[1].end
+    code_delete(mut b, .Grapheme, true)
+    assert b.doc.text() == "12345\r\nxabcdef\r\n👩🏾‍💻́!"
+    b.range = code_caret(b.rows[2].start)
+    code_delete(mut b, .Grapheme, true)
+    assert b.doc.text() == "12345\r\nxabcdef\r\n!"
+    code_delete(mut b, .Grapheme, false)
+    assert b.doc.text() == "12345\r\nxabcdef!"
+}
+
+test "literal find wraps in both directions without selecting partial graphemes" {
+    let b = code_open("á. apple\ncar\nmap", "file.md", 1)
+    b.query.set("a")
+    code_start_find(mut b)
+    let .Some(t) = code_pick(b) else { assert false; return }
+    assert t.first == 1 && t.text == "a" && b.range.start() > 0
+    code_find(mut b, false, true)
+    assert b.range.start() == b.rows[1].start + 1
+    code_find(mut b, true, true)
+    assert b.range.start() > 0 && b.range.start() < b.rows[1].start
+    code_find(mut b, true, true)
+    assert b.range.start() == b.rows[2].start + 1
+    code_find(mut b, false, true)
+    assert b.range.start() > 0 && b.range.start() < b.rows[1].start
+    b.query.set("offline")
+    let sel = b.range
+    code_find(mut b, false, true)
+    assert b.missing && b.range.caret == sel.caret && b.range.anchor == sel.anchor
+}
+
+test "typed runs undo and redo together, restore the selection and break on navigation" {
+    let b = code_open("abcd", "file.txt", 5)
+    b.range = ui.FieldSelection { anchor: 3, caret: 1 }
+    for char in ["x", "y", "z"] {
+        let sel = b.range
+        code_replace(mut b, sel, char.clone(), .Typing, 10)
+    }
+    assert b.doc.text() == "axyzd"
+    code_replay(mut b, false)
+    assert b.doc.text() == "abcd" && b.range.anchor == 3 && b.range.caret == 1
+    code_replay(mut b, true)
+    assert b.doc.text() == "axyzd" && b.range.empty() && b.range.caret == 4
+    code_move(mut b, 4, false)
+    code_replace(mut b, code_caret(4), "1", .Typing, 11)
+    code_replace(mut b, code_caret(5), "2", .Typing, 800_000_000)
+    code_replay(mut b, false)
+    assert b.doc.text() == "axyz1d"
+    code_replay(mut b, false)
+    assert b.doc.text() == "axyzd"
+    code_delete(mut b, .Grapheme, false, 2_000_000_000)
+    code_delete(mut b, .Grapheme, false, 2_010_000_000)
+    assert b.doc.text() == "axd" && b.redo.is_empty()
+    code_replay(mut b, false)
+    assert b.doc.text() == "axyzd"
+}
+
+test "history evictions retain matching selection metadata" {
+    let b = code_open("", "file.md", 1)
+    for i in 0..550 {
+        code_replace(mut b, code_caret(i), "x")
+        assert b.undo.len() == b.doc.undo_len() && b.undo.len() <= 512
+    }
+    for _ in 0..512 {
+        code_replay(mut b, false)
+        assert b.range.caret == b.doc.len()
+    }
+    assert b.range.caret == 38 && b.undo.is_empty()
+    code_replay(mut b, false)
+    assert b.range.caret == 38 && b.doc.len() == 38
+    for _ in 0..512 { code_replay(mut b, true) }
+    assert b.range.caret == 550 && b.doc.len() == 550
+}
+
+test "full replacement updates line ending style and mixed text stays exact" {
+    let b = code_open("alpha\n", "file.txt", 8)
+    code_replace(mut b, ui.FieldSelection { caret: 6 }, "one\r\ntwo")
+    assert b.crlf && !b.mixed
+    code_break(mut b)
+    assert b.doc.text() == "one\r\ntwo\r\n"
+    code_replace(mut b, code_caret(0), "mix\n")
+    assert b.mixed && b.doc.text() == "mix\none\r\ntwo\r\n"
+    code_replay(mut b, false)
+    assert b.crlf && !b.mixed && b.doc.text() == "one\r\ntwo\r\n"
+}
+
+test "visible tab expansion maps Unicode selections and clipped columns in both directions" {
+    let b = code_open("X\tY\t界\t👩🏾‍💻\tZ\n", "file.txt", 3)
+    let f = code_frame(b, 520.0, 240.0, 8.0)
+    let row = b.rows[0]
+    let text = b.doc.text()
+    for left in 0..row.columns {
+        f.left = left
+        let part = code_slice(b, row, f)
+        let i = part.start
+        while i <= part.end {
+            let display = code_byte(part, i)
+            assert display <= part.value.len()
+            assert code_source_byte(part, display) == i
+            if i == part.end { break }
+            i = text.next_grapheme(i)
+        }
+    }
+    let doc = code_open("a".repeat(8000), "wide.md", 4)
+    doc.left = 7000
+    doc.range = ui.FieldSelection { anchor: 1688, caret: 1692 }
+    let view = code_frame(doc, 420.0, 290.0, 8.4)
+    assert view.left <= 1688 && 1692 < view.left + view.cols
+}
+
+priv fn code_test_draw(b: CodeBuffer, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    v.col("frame", ui.Box { h: .Fill }) { mut v => code_view(b, mut v, 0, 600.0, 260.0) }
+    // Fail if any local search gesture reaches the app-wide shortcut.
+    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Code { serial: 0, edit: .Escape })
+    v.key(.Char { ch: 'g' }, ui.Mods { cmd: true }, .Code { serial: 0, edit: .Escape })
+    v.key(.F { n: 3 }, ui.Mods {}, .Code { serial: 0, edit: .Escape })
+}
+
+priv fn code_test_on(mut b: CodeBuffer, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { ui.WindowHost } {
+    if msg is .Code { serial, edit } {
+        assert serial == b.serial
+        code_dispatch(mut b, 0, edit.clone(), mut cmds, ui.key("frame"))
+    }
+    cmds
+}
+
+test "native scene keeps uncommitted IME text out of source and local Find owns its keyboard shortcuts" {
+    provide { ui.WindowHost } {
+        let b = code_open("first\nfirst\nthird", "sample.md", 19)
+        let w = ui.Scene.open<Msg>(128, 600.0, 260.0)
+        let shell = ui.Window.headless(.Dark)
+        let id = code_id(ui.key("frame"))
+        let query = code_query_id(ui.key("frame"))
+        w.prefer(.Instant)
+        let _ = w.step_with(b, mut shell, ui.OutlineText {}, code_test_draw)
+        w.input_with(mut b, .Focus { id }, code_test_draw, code_test_on)
+        assert w.focused() == id
+        w.input_with(mut b, .Preedit { text: "ni", cursor_end: 2 }, code_test_draw, code_test_on)
+        w.input_with(mut b, .Key { key: .Enter }, code_test_draw, code_test_on)
+        assert b.doc.rev() == 0 && b.mark == "ni"
+        w.input_with(mut b, .Preedit { text: "" }, code_test_draw, code_test_on)
+        w.input_with(mut b, .Commit { text: "你好", composed: true }, code_test_draw, code_test_on)
+        assert b.doc.text() == "你好first\nfirst\nthird" && b.mark.is_empty()
+        let _ = w.step_with(b, mut shell, ui.OutlineText {}, code_test_draw)
+        let cmd = ui.Mods { cmd: true }
+        w.input_with(mut b, .Key { key: .Char { ch: 'f' }, mods: cmd }, code_test_draw, code_test_on)
+        let _ = w.step_with(b, mut shell, ui.OutlineText {}, code_test_draw)
+        assert b.finding && w.focused() == query
+        w.input_with(mut b, .Commit { text: "first" }, code_test_draw, code_test_on)
+        let _ = w.step_with(b, mut shell, ui.OutlineText {}, code_test_draw)
+        assert b.query.value == "first" && b.range.start() == 6
+        w.input_with(mut b, .Key { key: .Char { ch: 'g' }, mods: cmd }, code_test_draw, code_test_on)
+        assert b.range.start() == b.rows[1].start
+        w.input_with(mut b, .Key { key: .Escape }, code_test_draw, code_test_on)
+        let _ = w.step_with(b, mut shell, ui.OutlineText {}, code_test_draw)
+        assert !b.finding && w.focused() == id
+        w.input_with(mut b, .Key { key: .F { n: 3 } }, code_test_draw, code_test_on)
+        assert b.range.start() == 6
+        w.input_with(mut b, .Commit { text: "only" }, code_test_draw, code_test_on)
+        assert b.doc.text() == "你好only\nfirst\nthird"
+    }
+}
+
+test "sparse column checkpoints survive joins, new lines, undo and changes in syntax" {
+    let value = "a界\t👩🏾‍💻".repeat(1200)
+    let b = code_open("head\n$value\nsecond\n$value\nend", "file.rs", 7)
+    assert b.stops.len() > 10 && b.stops.len() < b.doc.len() / 512
+    for stop in b.stops {
+        let row = b.rows[code_index(b.rows, stop.at)]
+        assert code_pos(b, row, stop.col) == stop.at
+        assert code_cols(b, row, stop.at) == stop.col
+    }
+    code_replace(mut b, code_caret(2), "\nnew\n")
+    code_expect_index(b, "file.rs")
+    let first = b.rows[3].start
+    let last = b.rows[5].start
+    code_replace(mut b, ui.FieldSelection { anchor: first, caret: last }, "")
+    code_expect_index(b, "file.rs")
+    code_replay(mut b, false)
+    code_expect_index(b, "file.rs")
+    code_replace(mut b, code_caret(0), "/*")
+    code_expect_index(b, "file.rs")
+}
