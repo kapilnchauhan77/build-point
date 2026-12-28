@@ -47,7 +47,8 @@ priv fn apply_catalog(mut s: State, move r: wire.Response) {
         if !s.catalog.threads.is_empty() {
             let project = s.catalog.threads[0].project
             let id = s.catalog.threads[0].id
-            switch_to(mut s, project, id)
+            if s.page == .Join { select_thread(mut s, project, id) }
+            else { switch_to(mut s, project, id) }
         } else if !s.catalog.projects.is_empty() {
             s.project = s.catalog.projects[0].id
         }
@@ -149,6 +150,9 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             s.reload = true
             s.next_poll = 0
         } else if guest(s) && r.denied {
+            // Classify before erasing the guest session. Never retain the link.
+            s.join_failure = if s.thread != 0 { .None }
+                else if s.remote == "here" { .Local } else { .Remote }
             leave(mut s)
             s.ended = true
             s.reload = false
@@ -290,6 +294,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
         },
         "grant" => {
             if s.page != .Share || s.thread != q.thread || r.grants.len() != 1 { return false }
+            s.invite_page = 0
             s.issued = r.grants[0].clone()
             s.code = move r.token
             s.notice = ""
@@ -297,8 +302,8 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             s.next_poll = 0
         },
         "revoke" => {
-            clear_invite(mut s)
-            s.notice = "Access revoked."
+            if s.issued.id == q.grant { clear_invite(mut s) }
+            s.notice = "Access revoked for invite #${q.grant}."
             s.next_poll = 0
         },
         "retry" | "cancel" => {

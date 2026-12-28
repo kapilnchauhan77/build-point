@@ -21,6 +21,10 @@ priv fn search_id() -> ui.Id {
 }
 
 priv fn focus_entry(s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.page == .Share {
+        cmds.focus(if s.code.is_empty() { invite_card(s).child("person") } else { invite_primary(s) })
+        return
+    }
     if s.page == .Messages { cmds.focus(search_messages_id()); return }
     if s.page == .Files { cmds.focus(file_search_id()); return }
     let name = match s.page {

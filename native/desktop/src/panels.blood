@@ -48,8 +48,13 @@ priv fn entry(s: State, mut v: ui.View<Msg>) {
                 let spec = field(mut v)
                 v.field("invite-link", "buildpoint://host/…", s.link, spec, |move text| .Link(move text))
                 v.on_key(.Enter, ui.Mods {}, .Join)
-                let known = if s.trusted.is_empty() { "This computer" } else { std.text.join(s.trusted, ", ") }
-                help(mut v, "via", "Trusted SSH peers   ·   ${short(known, 47)}")
+                if s.trusted.is_empty() {
+                    help(mut v, "via", "Local links open only in the workspace that created them.")
+                    help(mut v, "peers", "To join another computer, set it up as a trusted SSH peer first.")
+                } else {
+                    let known = std.text.join(s.trusted, ", ")
+                    help(mut v, "via", "Trusted SSH peers   ·   ${short(known, 47)}")
+                }
                 v.row("cta", row()) { mut v =>
                     action(mut v, "connect", "Join thread", .Fixed(130.0), .Join, .Primary, 38.0)
                     if !s.trusted.is_empty() {
@@ -93,54 +98,6 @@ priv fn entry(s: State, mut v: ui.View<Msg>) {
                 preview(s, mut v)
             },
             _ => {},
-        }
-    }
-}
-
-priv fn sharing(s: State, mut v: ui.View<Msg>) {
-    let style = card(mut v)
-    v.col("sharing", ui.Box { style, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v =>
-        title(mut v, "heading", short(thread_name(s, s.thread), 45), 18.0)
-        help(mut v, "note", "Anyone with this invite gets this thread’s history and future messages.")
-        let spec = field(mut v)
-        v.field("person", "Guest display name", s.name, spec, |move text| .Name(move text))
-        v.row("role", row()) { mut v =>
-            let access = if s.contributor { "Contributor" } else { "Viewer" }
-            action(mut v, "role", access, .Fixed(121.0), .ToggleRole, .Active)
-            let desc = if s.contributor { "Can read and post." } else { "Read only. Click to allow posting." }
-            help(mut v, "hint", desc)
-            gap(mut v, "spaces")
-            action(mut v, "duration", if s.long_lived { "7 days" } else { "24 hours" }, .Fixed(102.0), .ToggleDuration, .Quiet)
-        }
-        if s.contributor {
-            let agents = if s.offline { "Review + Navigator allowed" } else { "Allow Review + Navigator" }
-            v.row("agents", row()) { mut v =>
-                action(mut v, "toggle", agents, .Fixed(222.0), .ToggleOffline, if s.offline { .Active } else { .Quiet })
-                help(mut v, "note", "Local checks only.")
-            }
-        }
-        v.row("invite", row()) { mut v =>
-            action(mut v, "grant", "Create invite", .Fixed(130.0), .Invite, .Primary, 38.0)
-            if s.code != "" {
-                action(mut v, "copy", "Copy link", .Fixed(114.0), .CopyLink, .Active, 38.0)
-                action(mut v, "phone", "Copy mobile code", .Fixed(155.0), .CopyCode, .Quiet, 38.0)
-            }
-        }
-        if s.code != "" {
-            let granted = if s.issued.agents.is_empty() { "" } else { " · local agents" }
-            label(mut v, "issued", "Ready for ${short(s.issued.name, 23)} · ${s.issued.role}$granted", 13.0, PRIMARY)
-            help(mut v, "secret", "Copy before leaving. The secret cannot be recovered later.")
-        }
-    }
-    kicker(mut v, "active", "ACTIVE INVITES")
-    if s.snapshot.grants.is_empty() { help(mut v, "empty", "No one else has access.") }
-    for g in s.snapshot.grants {
-        v.row("grant-${g.id}", row(8.0)) { mut v =>
-            label(mut v, "name", short(g.name, 23), 14.0, TEXT, ui.FACE_MEDIUM)
-            let scope = if g.agents.is_empty() { g.role.clone() } else { "${g.role} · local agents" }
-            label(mut v, "role", scope, 13.0, MUTED)
-            gap(mut v, "space")
-            action(mut v, "revoke", "Revoke", .Fixed(88.0), .Revoke(g.id), .Danger, 30.0)
         }
     }
 }

@@ -32,7 +32,7 @@ priv enum Msg {
     Link { text: str },
     Agent { name: str },
     ToggleWrite, ToggleRole, ToggleOffline, ToggleDuration,
-    CreateProject, CreateThread, Invite, Join, Leave, Send, CopyLink, CopyCode,
+    CreateProject, CreateThread, Invite, NewInvite, FocusInvite, InvitePage { page: u64 }, Join, Leave, Send, CopyLink, CopyCode,
     Revoke { id: u64 }, Share { id: u64, project: u64 },
     Retry { id: u64 }, Cancel { id: u64 }, Refresh, Wake, Back, CloseNotice,
     ScrollHistory { anchor: HistoryAnchor }, CopyPart { id: u64, start: u64, end: u64 }, Latest, Detail { id: u64 }, CopyText { id: u64 }, LaunchBrowser, CaptureBrowser,
@@ -79,6 +79,8 @@ priv struct State {
     link: str = ""
     code: str = ""
     issued: wire.Grant = wire.Grant {}
+    invite_page: u64 = 0
+    join_failure: JoinFailure = .None
     copied: bool = false
     copy_now: str = ""
     draft: str = ""
@@ -217,6 +219,7 @@ priv fn forget_code(mut s: State) {
 
 priv fn clear_invite(mut s: State) {
     forget_code(mut s)
+    s.invite_page = 0
     s.name = ""
     s.contributor = false
     s.offline = false
@@ -458,8 +461,7 @@ priv fn post(mut s: State) {
 }
 
 priv fn share(mut s: State) {
-    if s.thread == 0 || guest(s) { return }
-    forget_code(mut s)
+    if s.page != .Share || s.thread == 0 || guest(s) || !s.code.is_empty() { return }
     if s.name.trim().is_empty() { s.notice = "Give this person a display name."; return }
     let agents: Vec<str> = []
     if s.offline && s.contributor { agents = ["review", "navigator"] }
@@ -503,7 +505,15 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if msg is .RequestExit && !file_dirty(s) && !saving_file(s) { cmds.quit(); return }
     if s.ended {
-        if msg is .ReturnLocal { s.ended = false; s.reload = true; s.notice = ""; s.next_poll = 0 }
+        let retry = msg is .Show { page } && page == .Join && s.join_failure != .None
+        if retry || msg is .ReturnLocal {
+            s.ended = false
+            s.join_failure = .None
+            s.reload = true
+            s.notice = ""
+            s.next_poll = 0
+            if retry { show(mut s, .Join); focus_entry(s, mut cmds) }
+        }
         return
     }
     match move msg {
@@ -682,8 +692,9 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.nav.collapsed = 0
         },
         .Share { id, project } => if !locked(s) && !guest(s) {
-            switch_to(mut s, project, id)
+            if s.thread != id || s.project != project { switch_to(mut s, project, id) }
             show(mut s, .Share)
+            focus_entry(s, mut cmds)
         },
         .Project { id } => if !locked(s) && !guest(s) {
             let thread_id = 0u64
@@ -698,7 +709,17 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CreateThread => if !locked(s) && !guest(s) {
             s.pending = wire.Request { op: "thread", project: s.project, title: s.title.trim() }
         },
-        .Invite => if !locked(s) { share(mut s) },
+        .Invite => if !locked(s) && !guest(s) && s.page == .Share {
+            share(mut s)
+            if s.name.trim().is_empty() { focus_entry(s, mut cmds) }
+            else { cmds.focus(invite_primary(s)) }
+        },
+        .FocusInvite => if s.page == .Share { cmds.focus(invite_primary(s)) },
+        .NewInvite => if s.page == .Share && !guest(s) && !locked(s) && !s.code.is_empty() {
+            clear_invite(mut s)
+            focus_entry(s, mut cmds)
+        },
+        .InvitePage { page } => if s.page == .Share && !guest(s) { s.invite_page = page },
         .Revoke { id } => if !locked(s) && !guest(s) {
             s.pending = wire.Request { op: "revoke", thread: s.thread, grant: id }
         },

@@ -1,0 +1,135 @@
+namespace studio
+
+@derive(Copy, Eq)
+priv enum JoinFailure { None, Local, Remote }
+
+priv fn invitation_denied(reason: JoinFailure, mut v: ui.View<Msg>) {
+    if reason == .None {
+        title(mut v, "title", "Access ended", 23.0)
+        help(mut v, "detail", "This invitation has expired, was revoked, or is no longer valid.")
+    } else {
+        title(mut v, "title", "Couldn’t join this thread", 23.0)
+        if reason == .Local {
+            help(mut v, "detail", "This link targets the current workspace. It may belong to another one or have expired.")
+            help(mut v, "fix", "For another computer, ask the host for a new link with a trusted SSH alias.")
+        } else {
+            help(mut v, "detail", "The host didn’t accept this invitation. Ask for a fresh link.")
+        }
+        action(mut v, "again", "Try another link", .Fixed(221.0), .Show(.Join), .Primary, 40.0)
+    }
+    action(mut v, "local", "Return to my workspace", .Fixed(221.0), .ReturnLocal,
+        if reason == .None { .Primary } else { .Quiet }, 40.0)
+}
+
+priv fn invite_card(s: State) -> ui.Id {
+    chat_id().child("panel-${heading(s)}").child("sharing")
+}
+
+// The primary target survives the asynchronous transition from Create to Copy.
+priv fn invite_primary(s: State) -> ui.Id { invite_card(s).child("actions").child("primary") }
+
+priv fn invite_scope(s: State) -> str {
+    if s.me == "here" { "Desktop link for this workspace only" } else { "Desktop link via SSH  ·  ${s.me}" }
+}
+
+priv fn invite_role(g: wire.Grant) -> str {
+    if g.role == "viewer" { "Viewer" }
+    else if g.agents.is_empty() { "Contributor" }
+    else if g.agents.contains("review") && g.agents.contains("navigator") { "Contributor  ·  Review + Navigator" }
+    else if g.agents.contains("navigator") { "Contributor  ·  Navigator" }
+    else { "Contributor  ·  Review" }
+}
+
+priv fn invite_expiry(g: wire.Grant) -> str {
+    let date = local_stamp(Calendar {}, g.expires, true)
+    if date.is_empty() { "Expiry unavailable" } else { "Expires $date UTC" }
+}
+
+priv fn invite_details(mut v: ui.View<Msg>, g: wire.Grant) {
+    v.col("details", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+        v.row("person", row()) { mut v =>
+            label(mut v, "id", "#${g.id}", 13.0, PRIMARY)
+            let name = fitted(mut v, g.name, 180.0, 14.0, ui.FACE_MEDIUM)
+            label(mut v, "name", name, 14.0, TEXT, ui.FACE_MEDIUM)
+            label(mut v, "role", invite_role(g), 13.0, MUTED)
+        }
+        label(mut v, "expires", invite_expiry(g), 12.5, MUTED)
+    }
+}
+
+priv fn invite_form(s: State, mut v: ui.View<Msg>) {
+    let spec = field(mut v)
+    v.field("person", "Guest display name", s.name, spec, |move text| .Name(move text))
+    v.on_key(.Enter, ui.Mods {}, .FocusInvite)
+    v.row("role", row()) { mut v =>
+        let access = if s.contributor { "Contributor" } else { "Viewer" }
+        action(mut v, "role", access, .Fixed(121.0), .ToggleRole, .Active)
+        help(mut v, "hint", if s.contributor { "Can read and post." } else { "Read only. Switch to allow posting." })
+        gap(mut v, "space")
+        label(mut v, "expiry", "Expires in", 13.0, MUTED)
+        action(mut v, "duration", if s.long_lived { "7 days" } else { "24 hours" }, .Fixed(94.0), .ToggleDuration, .Quiet)
+    }
+    if s.contributor {
+        let agents = if s.offline { "Review + Navigator allowed" } else { "Allow Review + Navigator" }
+        v.row("agents", row()) { mut v =>
+            action(mut v, "toggle", agents, .Fixed(222.0), .ToggleOffline, if s.offline { .Active } else { .Quiet })
+            help(mut v, "note", "Local checks only.")
+        }
+    }
+    v.row("actions", row()) { mut v =>
+        action(mut v, "primary", "Create invite", .Fixed(146.0), .Invite, .Primary, 38.0)
+    }
+}
+
+priv fn invite_ready(s: State, mut v: ui.View<Msg>) {
+    invite_details(mut v, s.issued)
+    v.row("actions", row()) { mut v =>
+        let copy = if s.me == "here" { "Copy local link" } else { "Copy link" }
+        action(mut v, "primary", copy, .Fixed(146.0), .CopyLink, .Primary, 38.0)
+        action(mut v, "phone", "Copy mobile code", .Fixed(155.0), .CopyCode, .Quiet, 38.0)
+        gap(mut v, "space")
+        action(mut v, "new", "New invite", .Fixed(119.0), .NewInvite, .Quiet, 38.0)
+    }
+    help(mut v, "secret", "Copy before leaving or starting a new invite. This code cannot be recovered.")
+}
+
+priv fn active_invites(s: State, mut v: ui.View<Msg>) {
+    let n = s.snapshot.grants.len()
+    // Keep every action in the keyboard focus order, including at minimum height.
+    let size = if v.height() < 685.0 { 2u64 } else { 3u64 }
+    let last = if n == 0 { 0u64 } else { (n - 1) / size }
+    let page = std.num.min(last, s.invite_page)
+    v.row("list", row()) { mut v =>
+        kicker(mut v, "active", "ACTIVE INVITES  ·  $n")
+        if last > 0 {
+            gap(mut v, "gap")
+            if page > 0 { action(mut v, "prev", "Previous", .Fixed(82.0), .InvitePage(page - 1), .Plain, 30.0) }
+            help(mut v, "range", "${page + 1} of ${last + 1}")
+            if page < last { action(mut v, "next", "Next", .Fixed(68.0), .InvitePage(page + 1), .Plain, 30.0) }
+        }
+    }
+    if n == 0 { help(mut v, "empty", "No other active invitations.") }
+    for i in page * size..std.num.min(n, (page + 1) * size) {
+        let g = s.snapshot.grants[i]
+        v.row("grant-${g.id}", row(8.0)) { mut v =>
+            invite_details(mut v, g)
+            action(mut v, "revoke", "Revoke", .Fixed(88.0), .Revoke(g.id), .Danger, 30.0)
+            v.describe_click_label("Revoke invite #${g.id} for ${g.name}")
+        }
+    }
+}
+
+priv fn sharing(s: State, mut v: ui.View<Msg>) {
+    let style = card(mut v)
+    v.col("sharing", ui.Box { style, gap: 9.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        let name = fitted(mut v, thread_name(s, s.thread), 554.0, 18.0, ui.FACE_SEMIBOLD)
+        title(mut v, "heading", name, 18.0)
+        help(mut v, "note", "Anyone with this invite gets this thread’s history and future messages.")
+        label(mut v, "scope", invite_scope(s), 13.5, if s.me == "here" { WARNING } else { PRIMARY }, ui.FACE_MEDIUM)
+        if s.me == "here" { help(mut v, "setup", "To share across computers, set up trusted SSH peers first.") }
+        else { help(mut v, "setup", "The guest must trust this SSH alias on their computer.") }
+        if s.code.is_empty() { invite_form(s, mut v) }
+        else { invite_ready(s, mut v) }
+    }
+    active_invites(s, mut v)
+}

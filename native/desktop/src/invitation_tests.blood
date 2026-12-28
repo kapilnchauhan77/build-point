@@ -1,0 +1,69 @@
+namespace studio
+
+test "an issued link survives repeated create and unrelated revocation until a deliberate new invite" {
+    let s = State { thread: 3, page: .Share, name: "Sam", contributor: true, offline: true, long_lived: true }
+    let g = wire.Grant { id: 21, name: "Sam", role: "contributor", agents: ["review", "navigator"], expires: 86400000 }
+    event(mut s, .Invite)
+    let q = next_request(mut s, 1)
+    assert q.op == "grant" && q.thread == 3 && q.role == "contributor" && q.ttl == 604800 && q.agents == g.agents
+    assert receive(mut s, q, wire.Response { ok: true, grants: [g.clone()], token: "sample" }, 2)
+    event(mut s, .Invite)
+    assert s.pending.op.is_empty() && s.issued.id == 21
+    event(mut s, .CopyLink)
+    assert s.copy_now == "buildpoint://here/sample"
+    assert invite_scope(s) == "Desktop link for this workspace only"
+    assert invite_expiry(g) == "Expires 2 Jan 1970, 00:00 UTC"
+    assert invite_role(g) == "Contributor  ·  Review + Navigator"
+    assert invite_role(wire.Grant { role: "contributor", agents: ["navigator"] }) == "Contributor  ·  Navigator"
+    assert receive(mut s, wire.Request { op: "revoke", grant: 9 }, wire.Response { ok: true }, 3)
+    assert s.code == "sample" && s.issued.id == 21
+    event(mut s, .NewInvite)
+    assert s.name == "" && s.issued.id == 0 && s.code == "" && s.copy_now == ""
+    assert !s.contributor && !s.offline && !s.long_lived
+    event(mut s, .Invite)
+    assert s.pending.op.is_empty()
+    event(mut s, .Name("Sam"))
+    event(mut s, .Invite)
+    assert s.pending.role == "viewer" && s.pending.ttl == 86400 && s.pending.agents.is_empty()
+}
+
+test "initial guest denial clears private state and retries only on an explicit choice" {
+    for remote in ["here", "team-host"] {
+        let s = State { token: "sample", remote: remote.clone(), link: "redacted", reload: false }
+        let q = wire.Request { op: "read", token: "sample" }
+        assert receive(mut s, q, wire.Response { denied: true }, 1)
+        assert s.ended && s.token.is_empty() && s.remote.is_empty() && s.link.is_empty()
+        if remote == "here" { assert s.join_failure == .Local }
+        else { assert s.join_failure == .Remote }
+        event(mut s, .Show(.Accounts))
+        assert s.ended && next_request(mut s, 2).op.is_empty()
+        event(mut s, .Show(.Join))
+        assert !s.ended && s.page == .Join && s.join_failure == .None && s.link.is_empty()
+        event(mut s, .Link("fresh"))
+        let list = next_request(mut s, 3)
+        assert list.op == "list" && list.token.is_empty()
+        let resp = wire.Response { ok: true, threads: [wire.Thread { id: 3, project: 2 }] }
+        assert receive(mut s, list, move resp, 4)
+        assert s.page == .Join && s.link == "fresh" && s.thread == 3
+    }
+}
+
+test "active revocation cannot resume a guest or retry implicitly" {
+    let s = State { token: "sample", remote: "here", thread: 2, live: true, draft: "example" }
+    let q = wire.Request { op: "read", token: "sample", thread: 2 }
+    assert receive(mut s, q, wire.Response { denied: true }, 1)
+    event(mut s, .Show(.Join))
+    assert s.ended && s.join_failure == .None && s.draft.is_empty() && s.token.is_empty()
+    assert next_request(mut s, 2).op.is_empty()
+    event(mut s, .ReturnLocal)
+    assert !s.ended && next_request(mut s, 3).op == "list"
+}
+
+test "desktop link uses the configured host without disclosing the code in scope" {
+    let s = State { page: .Share, me: "team-host", thread: 3, code: "sample" }
+    assert invite_scope(s) == "Desktop link via SSH  ·  team-host"
+    event(mut s, .CopyLink)
+    assert s.copy_now == "buildpoint://team-host/sample"
+    event(mut s, .Back)
+    assert s.code.is_empty() && s.copy_now.is_empty()
+}

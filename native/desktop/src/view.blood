@@ -156,9 +156,7 @@ priv fn draw(_win: ui.app.Main, s: State, mut v: ui.View<Msg>) needs { ui.Window
     if s.ended {
         v.col("ended", ui.Box { h: .Fill, style: canvas, gap: 16.0, justify: .Center, align: .Center }) { mut v =>
             logo(mut v)
-            title(mut v, "title", "Access ended", 23.0)
-            help(mut v, "detail", "This invitation has expired, was revoked, or is no longer valid.")
-            action(mut v, "local", "Return to my workspace", .Fixed(221.0), .ReturnLocal, .Primary, 40.0)
+            invitation_denied(s.join_failure, mut v)
         }
         return
     }
