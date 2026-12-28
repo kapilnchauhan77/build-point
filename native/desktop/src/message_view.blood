@@ -91,7 +91,7 @@ priv fn paint_paragraph(mut v: ui.View<Msg>, p: Paragraph, body: str, mark: Pass
             if !mark.range.empty() { highlight_run(mut v, fragment, mark, body, metrics, offset, p.line_h) }
             let _ = v.paint_text(fragment.value, ui.PaintText {
                 at: ui.Rect.new(x, fragment.y, fragment.width + 11.0, p.line_h),
-                font: ui.Font.sized(fragment.pt, fragment.face), color: rgb(fragment.color),
+                font: ui.Font.sized(fragment.pt, message_face(fragment.value, fragment.face)), color: rgb(fragment.color),
             })
         }
     }

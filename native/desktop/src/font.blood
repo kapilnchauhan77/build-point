@@ -1,0 +1,35 @@
+namespace studio
+
+// The Linux shaper uses a single fallback face for missing glyphs. Supply a
+// predictable text and code family there. macOS handles fallback in CoreText.
+priv const POINT_TEXT: u8 = 17u8
+priv const POINT_MONO: u8 = 18u8
+priv const POINT_CJK: u8 = 19u8
+priv const POINT_CJK_MONO: u8 = 20u8
+
+priv fn text_face() -> u8 { if std.os.macos() { ui.FACE_REGULAR } else { POINT_TEXT } }
+priv fn code_face() -> u8 { if std.os.macos() { ui.FACE_MONO } else { POINT_MONO } }
+
+priv fn east_asian(text: str) -> bool {
+    if std.os.macos() || std.text.is_ascii(text) { return false }
+    // The UTF-8 lead bytes cover CJK punctuation, kana, ideographs and Hangul.
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 0xe3 && b <= 0xed { return true }
+    }
+    false
+}
+
+priv fn prompt_face(text: str) -> u8 {
+    if east_asian(text) { POINT_CJK } else { text_face() }
+}
+
+priv fn source_face(text: str) -> u8 {
+    if east_asian(text) { POINT_CJK_MONO } else { code_face() }
+}
+
+priv fn message_face(text: str, face: u8) -> u8 {
+    if face == ui.FACE_MONO { return source_face(text) }
+    if face == ui.FACE_REGULAR || !std.text.is_ascii(text) { return prompt_face(text) }
+    face
+}

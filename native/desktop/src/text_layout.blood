@@ -20,8 +20,8 @@ priv fn letter_widths(mut v: ui.View<Msg>, face: u8) -> Vec<f32> {
 }
 
 priv fn text_widths(mut v: ui.View<Msg>) -> TextWidths {
-    let mono = v.measure_text("0000000000", ui.Font.sized(13.5, ui.FACE_MONO)) / 10.0
-    TextWidths { body: letter_widths(mut v, ui.FACE_REGULAR), strong: letter_widths(mut v, ui.FACE_SEMIBOLD),
+    let mono = v.measure_text("0000000000", ui.Font.sized(13.5, code_face())) / 10.0
+    TextWidths { body: letter_widths(mut v, text_face()), strong: letter_widths(mut v, ui.FACE_SEMIBOLD),
         mono: std.num.max(5.0, mono) }
 }
 

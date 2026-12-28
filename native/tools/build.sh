@@ -81,6 +81,9 @@ build() {
 if [[ $host == linux-* ]]; then
   bash "$tools/linux-ui.sh" --stage "$target" "$compiler" build --frozen --release studio.main -o "$target/build-point"
   payload+=(lib/libwgpu_native.so licenses/wgpu-native-LICENSE.MIT)
+  cp assets/point-{mono,text}.ttf "$target/"
+  cp assets/Point-Fonts-LICENSE "$target/licenses/"
+  payload+=(point-mono.ttf point-text.ttf licenses/Point-Fonts-LICENSE)
 else
   build studio.main build-point
   icons="$stage/BuildPoint.iconset"

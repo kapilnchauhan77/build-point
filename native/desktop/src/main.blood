@@ -249,6 +249,12 @@ priv fn run(move s: State) -> u8 needs { ui.WindowHost, Machine } {
         std.path.join(s.bin, "../Resources")
     } else { s.bin.clone() }
     r.font(ui.FACE_USER, std.path.join(assets, "lucide.ttf"))
+    if !std.os.macos() {
+        r.font(POINT_TEXT, std.path.join(assets, "point-text.ttf"))
+        r.font(POINT_MONO, std.path.join(assets, "point-mono.ttf"))
+        r.font(POINT_CJK, "Noto Sans CJK SC")
+        r.font(POINT_CJK_MONO, "Noto Sans Mono CJK SC")
+    }
     let reconnect_at = 0u64
     loop {
         let now = std.sys.Clock.now()

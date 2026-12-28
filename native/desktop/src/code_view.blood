@@ -140,7 +140,6 @@ priv fn code_scrollbars(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame) {
 // the current visible slice. Syntax and selection are painted once beneath
 // it. Other visible rows have no retained controls.
 priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame) needs { ui.WindowHost } {
-    let font = ui.Font.sized(CODE_SIZE, ui.FACE_MONO)
     let line_font = ui.Font.sized(12.0, ui.FACE_MONO)
     line_font.align = .Right
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 13.0, 0.0, 1.0, f.height),
@@ -165,6 +164,7 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame) 
                 font: line_font, color: rgb(if i == f.active { PRIMARY } else { SUBTLE }) })
         }
         let part = code_slice(b, row, f)
+        let font = ui.Font.sized(CODE_SIZE, source_face(part.value))
         if !marked || i != f.active {
             code_highlight(mut v, b, f, row, part, y, font)
             code_paint_row(mut v, b, f, row, part, y, font, mut spans)
@@ -178,7 +178,9 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame) 
     }
     code_scrollbars(mut v, b, f)
     let width = f.width - f.gutter - CODE_EDGE
-    let mono = ui.FieldFont { size: CODE_SIZE, face: ui.FACE_MONO }
+    let face = if east_asian(b.mark) { POINT_CJK_MONO } else { source_face(input.value) }
+    let font = ui.Font.sized(CODE_SIZE, face)
+    let mono = ui.FieldFont { size: CODE_SIZE, face }
     if marked {
         input.preedit(b.mark, b.clause, b.clause)
         let span = input.marked
@@ -259,7 +261,7 @@ priv fn code_view(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, hei
         let sheet = height - if b.finding { 73.0 } else { 31.0 }
         if sheet < 44.0 || width < 225.0 { label(mut v, "compact", "Enlarge editor to continue.", 12.0, MUTED); return }
         if b.finding { code_find_bar(b, mut v, host, width) }
-        let font = ui.Font.sized(CODE_SIZE, ui.FACE_MONO)
+        let font = ui.Font.sized(CODE_SIZE, code_face())
         let cell = std.num.max(1.0, v.measure_text("0000000000", font) / 10.0)
         let f = code_frame(b, width, sheet, cell)
         v.col("sheet", ui.Box { h: .Fixed(sheet) }) { mut v => code_sheet(b, mut v, host, f) }

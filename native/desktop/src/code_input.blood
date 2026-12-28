@@ -134,7 +134,7 @@ priv fn code_pointer(mut b: CodeBuffer, f: CodeFrame, e: ui.InputEvent, clicks: 
     } else {
         let part = code_slice(b, row, f)
         let input = ui.TextField { value: part.value.clone() }
-        input.layout(host, ui.FieldFont { size: CODE_SIZE, face: ui.FACE_MONO }, f.width - f.gutter - CODE_EDGE)
+        input.layout(host, ui.FieldFont { size: CODE_SIZE, face: source_face(input.value) }, f.width - f.gutter - CODE_EDGE)
         code_source_byte(part, input.hit(e.x - f.gutter))
     }
     if clicks == 2 {

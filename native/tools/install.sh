@@ -29,7 +29,9 @@ esac
 apps=(build-point build-point-{core,worker,browser,accessory,mobile,autopilot,extensions,profiles,project})
 data=(VERSION PLATFORM build-point.svg lucide.ttf licenses/Lucide-LICENSE licenses/Build-Point-LICENSE
       licenses/Blood-{LICENSE,UNICODE-LICENSE.txt,THIRD-PARTY-NOTICES.md})
-if [[ $host == linux-* ]]; then data+=(lib/libwgpu_native.so licenses/wgpu-native-LICENSE.MIT)
+if [[ $host == linux-* ]]; then
+  data+=(lib/libwgpu_native.so licenses/wgpu-native-LICENSE.MIT)
+  data+=(point-mono.ttf point-text.ttf licenses/Point-Fonts-LICENSE)
 else data+=(build-point.icns)
 fi
 manifest() {
