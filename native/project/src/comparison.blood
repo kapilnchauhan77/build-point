@@ -1,0 +1,91 @@
+namespace viewer
+
+priv struct Comparison {
+    old: str
+    new: str
+    edits: Vec<diff.Edit>
+    stats: diff.Stats
+}
+
+// A revision is either an object in the fixed store, a fresh read of the
+// selected work file with a matching ID, or the empty side of an add/delete.
+priv fn contents(root: std.os.DirFd, mut store: Store, rev: Revision, path: str, work: bool)
+    -> str needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { Issue } {
+    if rev.large { fail .Large }
+    let .Some(oid) = rev.oid else { return "" }
+    if work {
+        let data = selected_file(root, path, store.device)?
+        if git.Oid.hash_object(store.fmt, .Blob, data.bytes.view_of()) != oid { fail .Changed }
+        return inspect_bytes(data.bytes.view_of())?
+    }
+    let raw = object_data(root, mut store, oid, .Blob)?
+    if raw.len() > PREVIEW_BYTES { fail .Large }
+    inspect_bytes(raw.view_of())?
+}
+
+priv fn line_budget(text: str) fails { Issue } {
+    let count = 0u64
+    let at = 0u64
+    while at < text.len() {
+        count += 1
+        if count > 32_768 { fail .Limit }
+        at = std.bytes.find_byte(text, at, text.len(), '\n') + 1
+    }
+}
+
+priv fn compare(root: std.os.DirFd, mut store: Store, path: str, row: Versions, mode: str)
+    -> Comparison needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { Issue } {
+    let a = if mode == "unstaged" { row.index } else { row.head }
+    let b = if mode == "staged" { row.index } else { row.work }
+    let old = contents(root, mut store, a, path, false)?
+    let new = contents(root, mut store, b, path, mode != "staged")?
+    line_budget(old)?
+    line_budget(new)?
+    let edits = diff.diff_lines(old, new)
+    let stats = diff.stats(edits.view_of())
+    Comparison { old: move old, new: move new, edits: move edits, stats }
+}
+
+priv fn offsets(text: str) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    let at = 0u64
+    while at < text.len() {
+        starts.push(at)
+        at = std.bytes.find_byte(text, at, text.len(), '\n') + 1
+    }
+    move starts
+}
+
+priv fn emit_line(mut out: wire.ProjectResponse, page: Page, kind: str, a: u64, b: u64, text: str, at: u64) {
+    let end = std.bytes.find_byte(text, at, text.len(), '\n')
+    line_row(mut out, page, kind, a, b, text[at..end])
+    if end == text.len() {
+        line_row(mut out, page, "note", 0, 0, "\\ No newline at end of file")
+    }
+}
+
+priv fn unified(mut out: wire.ProjectResponse, page: Page, edit: Comparison) {
+    let left = offsets(edit.old)
+    let right = offsets(edit.new)
+    let hunks = diff.group_hunks(edit.edits.view_of(), 3)
+    for h in hunks {
+        let title = "@@ -${h.a_start},${h.a_count} +${h.b_start},${h.b_count} @@"
+        line_row(mut out, page, "hunk", 0, 0, title)
+        for e in h.edits {
+            if e.op == .Insert {
+                for n in e.b_start..e.b_start+e.b_len {
+                    emit_line(mut out, page, "add", 0, n+1, edit.new, right[n])
+                }
+            } else {
+                for i in 0..e.a_len {
+                    let n = e.a_start + i
+                    if e.op == .Delete {
+                        emit_line(mut out, page, "remove", n+1, 0, edit.old, left[n])
+                    } else {
+                        emit_line(mut out, page, "context", n+1, e.b_start+i+1, edit.old, left[n])
+                    }
+                }
+            }
+        }
+    }
+}

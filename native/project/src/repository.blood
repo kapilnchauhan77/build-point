@@ -1,0 +1,134 @@
+namespace viewer
+
+// Git is a binary format here. Only bounded buffers from descriptor-relative
+// reads enter its decoders. Never discover a repository by walking upward,
+// load config, process attributes or filters, launch a command or fetch data.
+@derive(Eq)
+priv struct Layout {
+    local: str
+    common: str
+}
+
+priv fn one_line(bytes: std.bytes.Bytes) -> str fails { Issue } {
+    let text = bytes.to_str() catch { _ => fail .Unsupported }
+    let n = text.len()
+    if n > 0 && text.byte(n - 1) == '\n' { n -= 1 }
+    if n > 0 && text.byte(n - 1) == '\r' { n -= 1 }
+    let line = text[0..n]
+    if unsafe_text(line, false) || line.is_empty() { fail .Unsupported }
+    line.clone()
+}
+
+priv fn local_metadata(path: str, project: point.RegisteredRoot) -> str fails { Issue } {
+    let p = if path.starts_with("${project.path}/") {
+        path[project.path.len()+1..path.len()].clone()
+    } else { path.clone() }
+    if p.len() > MAX_PATH { fail .External }
+    let parts = p.split("/")
+    if parts.len() > MAX_DEPTH { fail .External }
+    for name in parts { if !component(name) { fail .External } }
+    move p
+}
+
+// Only metadata physically within the registered root is eligible. A normal
+// linked checkout with its common dir outside the project falls back to files.
+// For internal worktrees recognize only a hidden metadata directory followed
+// by worktrees/<id>. Never pass a '..' component to the filesystem.
+priv fn layout(root: std.os.DirFd, project: point.RegisteredRoot) -> Layout
+    needs { std.os.Libc } fails { Issue } {
+    let device = project.device
+    let meta = metadata(root, ".git") catch { Issue.Missing => fail .NoGit, _ => fail .Unsupported }
+    if meta.dev != device { fail .External }
+    if meta.kind == .Dir { return Layout { local: ".git", common: ".git" } }
+    if !regular(meta, device) { fail .External }
+    let data = read_leaf(root, ".git", device, 4_096)?
+    let line = one_line(data.bytes)?
+    if !line.starts_with("gitdir: ") { fail .Unsupported }
+    let local = local_metadata(line[8..line.len()].clone(), project)?
+    let parts = local.split("/")
+    let n = parts.len()
+    if n == 0 { fail .External }
+    let linked = n >= 3 && parts[n-2] == "worktrees" && display_name(parts[n-1])
+    let base = if linked { n-3 } else { n-1 }
+    for i in 0..base { if !display_name(parts[i]) { fail .External } }
+    let name = parts[base]
+    if name != ".git" && name != ".gitdir" && name != ".git-common" && name != ".git-data" { fail .External }
+    if !linked { return Layout { local: local.clone(), common: move local } }
+    let end = local.len() - parts[n-1].len() - 11
+    let common = local[0..end].clone()
+    let marker = read_at(root, "$local/commondir", device, 4_096)?
+    let value = one_line(marker.bytes)?
+    if value != "../.." && value != "${project.path}/$common" { fail .External }
+    Layout { local: move local, common: move common }
+}
+
+@derive(Eq)
+priv struct Head {
+    branch: str
+    oid: Option<git.Oid>
+}
+
+priv fn direct(fmt: git.ObjectFormat, raw: [u8]) -> git.Oid fails { Issue } {
+    let target = git.refs.parse_loose_ref(fmt, raw) catch { _ => fail .Unsupported }
+    let .Direct { oid } = target else { fail .Unsupported }
+    if oid.is_zero() { fail .Unsupported }
+    oid
+}
+
+priv fn resolve_head(root: std.os.DirFd, device: u64, dirs: Layout, fmt: git.ObjectFormat) -> Head
+    needs { std.os.Libc } fails { Issue } {
+    let data = read_at(root, "${dirs.local}/HEAD", device, 4_096)?
+    let target = git.refs.parse_loose_ref(fmt, data.bytes.view_of()) catch { _ => fail .Unsupported }
+    if target is .Direct { oid } {
+        if oid.is_zero() { fail .Unsupported }
+        return Head { branch: "Detached ${oid.short_hex(8)}", oid: .Some(oid) }
+    }
+    let .Symbolic { target: name } = target else { fail .Unsupported }
+    if !name.starts_with("refs/heads/") || !safe_path(name) || name.len() > 256 || sensitive(name) { fail .Unsupported }
+    let branch = name[11..name.len()].clone()
+    let path = "${dirs.common}/$name"
+    if present(root, path, device)? {
+        let loose = read_at(root, path, device, 4_096)?
+        return Head { branch, oid: .Some(direct(fmt, loose.bytes.view_of())?) }
+    }
+    let packed = "${dirs.common}/packed-refs"
+    if present(root, packed, device)? {
+        let raw = read_at(root, packed, device, 1_048_576)?
+        let refs = git.refs.parse_packed_refs(fmt, raw.bytes.view_of()) catch { _ => fail .Unsupported }
+        for item in refs {
+            if item.name != name { continue }
+            let .Direct { oid } = item.target else { fail .Unsupported }
+            if oid.is_zero() { fail .Unsupported }
+            return Head { branch, oid: .Some(oid) }
+        }
+    }
+    Head { branch, oid: .None }
+}
+
+priv fn guarded_index(root: std.os.DirFd, device: u64, dirs: Layout) -> (git.index.Index, Option<std.sys.Stat>)
+    needs { std.os.Libc } fails { Issue } {
+    let common = dirs.common
+    for dir in ["objects", "refs"] {
+        let info = lookup(root, "$common/$dir", device)?
+        if info.kind != .Dir || info.dev != device { fail .Unsupported }
+    }
+    for name in ["objects/info/alternates", "objects/info/http-alternates", "reftable", "commondir"] {
+        if present(root, "$common/$name", device)? { fail .Unsupported }
+    }
+    let path = "${dirs.local}/index"
+    if !present(root, path, device)? { return (git.index.Index.empty(), .None) }
+    let data = read_at(root, path, device, 4_194_304)?
+    if data.info.len < 12 || std.bytes.load_u32_be(data.bytes.view_of(), 8).to_u64() > MAX_FILES { fail .Limit }
+    let parsed = git.index.parse_with(data.bytes.view_of(), git.index.Options.all_with_oids()) catch { _ => fail .Unsupported }
+    if parsed.has_conflicts() || !parsed.is_sorted() || parsed.len() > MAX_FILES { fail .Unsupported }
+    (move parsed, .Some(data.info))
+}
+
+priv fn stable(root: std.os.DirFd, project: point.RegisteredRoot, dirs: Layout, fmt: git.ObjectFormat,
+               head: Head, index_info: Option<std.sys.Stat>) needs { std.os.Libc } fails { Issue } {
+    if layout(root, project)? != dirs || resolve_head(root, project.device, dirs, fmt)? != head { fail .Changed }
+    let path = "${dirs.local}/index"
+    if index_info is .Some(info) {
+        if lookup(root, path, project.device)? != info { fail .Changed }
+    } else if present(root, path, project.device)? { fail .Changed }
+}

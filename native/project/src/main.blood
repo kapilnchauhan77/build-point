@@ -1,0 +1,68 @@
+namespace viewer
+
+priv bundle Access = { std.sys.Env, std.sys.Fs, std.os.Libc, point.Native, std.sys.Clock }
+
+@derive(Copy, Eq)
+priv enum Issue { Invalid, Project, Denied, Changed, Large, Missing, Binary, Unsupported, Limit, NoGit, External }
+
+priv fn failure(issue: Issue) -> wire.ProjectResponse {
+    let error = match issue {
+        .Invalid => "Choose a supported project view.",
+        .Project => "Reopen the original registered project folder.",
+        .Denied => "This file is excluded from local previews.",
+        .Changed => "This file changed during the read. Refresh and try again.",
+        .Large => "This file exceeds the 512 KiB text preview limit.",
+        .Missing => "This item is no longer available.",
+        .Binary => "Binary files have no text preview.",
+        .Unsupported => "Git changes are unavailable for this repository. Project files remain available.",
+        .Limit => "This request exceeds the local review limit.",
+        .NoGit => "This project has no Git history.",
+        .External => "Git metadata is outside this project. Project files remain available.",
+    }
+    wire.ProjectResponse { error }
+}
+
+priv fn run(q: wire.ProjectRequest) -> wire.ProjectResponse needs { Access } fails { Issue } {
+    if q.project == 0 || q.query.len() > 256 || unsafe_text(q.query, false) { fail .Invalid }
+    let .Some(project) = point.registered_root(point.workspace_home(), q.project) else { fail .Project }
+    let root = root_fd(project)?
+    defer std.os.DirFd.close_quiet(move root)
+    let opened = descriptor(root)?
+    if q.op == "read" || q.op == "diff" {
+        if !safe_path(q.path) { fail .Denied }
+    } else if !q.path.is_empty() { fail .Invalid }
+    let out = match q.op {
+        "tree" => listing(root, project.device, q)?,
+        "status" => git_view(root, project, q)?,
+        "diff" => git_view(root, project, q)?,
+        "read" => {
+            let data = selected_file(root, q.path, project.device)?
+            preview(inspect_bytes(data.bytes.view_of())?, page_for(q))
+        },
+        _ => fail .Invalid,
+    }
+    if descriptor(root)? != opened { fail .Changed }
+    let verified = root_fd(project)?
+    std.os.DirFd.close_quiet(move verified)
+    move out
+}
+
+priv fn request() -> wire.ProjectResponse needs { Access, std.sys.Stdio } fails { Issue } {
+    if std.sys.Env.arg(0).is_some() { fail .Invalid }
+    let bytes = std.sys.Stdio.read_all_bytes(16_384) catch { _ => fail .Invalid }
+    let text = bytes.to_str() catch { _ => fail .Invalid }
+    let q = std.json.decode<wire.ProjectRequest>(text) catch { _ => fail .Invalid }
+    run(q)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, point.Native } {
+        let result = request() catch { e => failure(e) }
+        let body = std.json.encode(result)
+        if body.len() >= 4_194_304 { body = std.json.encode(failure(.Limit)) }
+        std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$body\n").view_of()) catch {
+            std.sys.IoError { .. } => return 1,
+        }
+        0
+    }
+}

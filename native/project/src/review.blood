@@ -1,0 +1,110 @@
+namespace viewer
+
+priv fn change(path: str, row: Versions, previous: str) -> wire.ProjectFile {
+    let renamed = !previous.is_empty()
+    let staged = row.head != row.index || row.staged_move
+    let unstaged = row.index != row.work || (renamed && !row.staged_move)
+    let status = if renamed { "renamed" }
+        else if !exists(row.head) { if exists(row.index) { "added" } else { "untracked" } }
+        else if !exists(row.work) { "deleted" }
+        else { "modified" }
+    wire.ProjectFile { path: path.clone(), previous: previous.clone(), status, staged, unstaged }
+}
+
+priv fn changes(root: std.os.DirFd, mut store: Store, head: Head, snap: Snapshot, page: Page)
+    -> wire.ProjectResponse needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { Issue } {
+    let out = wire.ProjectResponse { ok: true, git: true, branch: head.branch.clone(), partial: snap.partial }
+    let keys = snap.items.keys()
+    keys.sort()
+    let counted = 0u64
+    for path in keys {
+        let .Some(row) = snap.items.get_cloned_str(path) else { fail .Changed }
+        if row.blocked { continue }
+        let previous = snap.previous.get_cloned_str(path) ?? ""
+        let file = change(path, row, previous)
+        if !file.staged && !file.unstaged && previous.is_empty() { continue }
+        if counted >= 512 || std.sys.Clock.now() - store.started > 2_500_000_000 {
+            file.skipped = true
+            out.partial = true
+        } else {
+            counted += 1
+            match try compare(root, mut store, path, row, "combined") {
+                .Ok(edit) => {
+                    file.added = edit.stats.added
+                    file.removed = edit.stats.deleted
+                },
+                .Err(.Binary) => file.binary = true,
+                .Err(.Changed) => fail .Changed,
+                .Err(_) => { file.skipped = true; out.partial = true },
+            }
+        }
+        file_row(mut out, page, move file)
+    }
+    if out.partial { out.note = "Some files or line counts are unavailable within local review limits." }
+    move out
+}
+
+priv fn patch(root: std.os.DirFd, mut store: Store, head: Head, snap: Snapshot, q: wire.ProjectRequest)
+    -> wire.ProjectResponse needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { Issue } {
+    let .Some(row) = snap.items.get_cloned_str(q.path) else { fail .Missing }
+    if row.blocked { fail .Denied }
+    let previous = snap.previous.get_cloned_str(q.path) ?? ""
+    let file = change(q.path, row, previous)
+    let out = wire.ProjectResponse { ok: true, git: true, branch: head.branch.clone() }
+    match try compare(root, mut store, q.path, row, q.mode) {
+        .Ok(edit) => {
+            file.added = edit.stats.added
+            file.removed = edit.stats.deleted
+            out.added = file.added
+            out.removed = file.removed
+            unified(mut out, page_for(q), edit)
+            if out.total == 0 {
+                out.note = if !previous.is_empty() { "Renamed file. No text changes in this comparison." }
+                    else { "No text changes in this comparison." }
+            }
+        },
+        .Err(.Binary) => {
+            file.binary = true
+            out.note = "Binary file. No text comparison is available."
+        },
+        .Err(e) => fail e,
+    }
+    out.files.push(move file)
+    move out
+}
+
+priv fn review(root: std.os.DirFd, project: point.RegisteredRoot, q: wire.ProjectRequest)
+    -> wire.ProjectResponse needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { Issue } {
+    let dirs = layout(root, project)?
+    let (index, info) = guarded_index(root, project.device, dirs)?
+    let head = resolve_head(root, project.device, dirs, index.object)?
+    if head.oid.is_some() && index.version == 0 { fail .Unsupported }
+    let store = store_for(dirs, project.device, index.object)
+    let snap = Snapshot {}
+    index_entries(index, mut snap)?
+    head_entries(root, mut store, head, mut snap)?
+    if q.op == "status" || needs_walk(root, store, mut snap, q.path)? {
+        work_entries(root, store, mut snap)?
+        pair_moves(mut snap, true)
+        pair_moves(mut snap, false)
+    }
+    let out = if q.op == "status" {
+        changes(root, mut store, head, snap, page_for(q))?
+    } else {
+        patch(root, mut store, head, snap, q)?
+    }
+    stable(root, project, dirs, index.object, head, info)?
+    move out
+}
+
+priv fn git_view(root: std.os.DirFd, project: point.RegisteredRoot, q: wire.ProjectRequest)
+    -> wire.ProjectResponse needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { Issue } {
+    if q.mode != "combined" && (q.op != "diff" || (q.mode != "staged" && q.mode != "unstaged")) { fail .Invalid }
+    review(root, project, q) catch {
+        issue => {
+            if q.op == "diff" || issue == .Changed { fail issue }
+            let reason = if issue == .NoGit || issue == .External { issue } else { Issue.Unsupported }
+            wire.ProjectResponse { ok: true, partial: reason != .NoGit, note: failure(reason).error }
+        },
+    }
+}

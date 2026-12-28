@@ -1,0 +1,56 @@
+namespace viewer
+
+priv struct Page {
+    start: u64
+    limit: u64
+    query: str
+}
+
+priv fn page_for(q: wire.ProjectRequest) -> Page {
+    Page {
+        start: if q.start == 0 { 1 } else { q.start },
+        limit: if q.limit == 0 { 200 } else if q.limit > 500 { 500 } else { q.limit },
+        query: std.text.lower(q.query),
+    }
+}
+
+priv fn file_row(mut out: wire.ProjectResponse, page: Page, move file: wire.ProjectFile) {
+    if !page.query.is_empty() && !std.text.lower(file.path).contains(page.query) &&
+       !std.text.lower(file.previous).contains(page.query) { return }
+    out.total += 1
+    out.added += file.added
+    out.removed += file.removed
+    if out.total < page.start { return }
+    if out.files.len() < page.limit { out.files.push(move file) }
+    else if out.next == 0 { out.next = out.total }
+}
+
+priv fn line_row(mut out: wire.ProjectResponse, page: Page, kind: str, old: u64, new: u64, raw: str) {
+    out.total += 1
+    if out.total < page.start { return }
+    if out.lines.len() >= page.limit {
+        if out.next == 0 { out.next = out.total }
+        return
+    }
+    let end = if raw.ends_with("\r") { raw.len() - 1 } else { raw.len() }
+    let text = if end > 2_048 {
+        out.partial = true
+        out.note = "Long lines are clipped at 2 KiB."
+        let cut = std.text.floor_char_boundary(raw, 2_048)
+        "${raw[0..cut]}…"
+    } else { raw[0..end].clone() }
+    out.lines.push(wire.ProjectLine { kind: kind.clone(), old, new, text: move text })
+}
+
+priv fn preview(text: str, page: Page) -> wire.ProjectResponse {
+    let out = wire.ProjectResponse { ok: true }
+    let at = 0u64
+    let num = 1u64
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        line_row(mut out, page, "text", 0, num, text[at..end])
+        num += 1
+        at = end + 1
+    }
+    move out
+}

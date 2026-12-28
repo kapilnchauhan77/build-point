@@ -26,7 +26,7 @@ esac
 
 # Verify only the expected files. Never execute a manifest, trust a pathname
 # from it or glob in the smoke programs.
-apps=(build-point build-point-{core,worker,browser,accessory,mobile,autopilot,extensions,profiles})
+apps=(build-point build-point-{core,worker,browser,accessory,mobile,autopilot,extensions,profiles,project})
 data=(VERSION PLATFORM build-point.svg lucide.ttf licenses/Lucide-LICENSE licenses/Build-Point-LICENSE
       licenses/Blood-{LICENSE,UNICODE-LICENSE.txt,THIRD-PARTY-NOTICES.md})
 if [[ $host == linux-* ]]; then data+=(lib/libwgpu_native.so licenses/wgpu-native-LICENSE.MIT)

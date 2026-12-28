@@ -1,0 +1,68 @@
+# Local project review
+
+Build the sibling executable with `blood build viewer.main -o /path/to/build-point-project` in
+this directory. The pinned Blood packages provide pure Git format decoders,
+ignore matching and line comparison. There is no Git executable dependency.
+
+The owner desktop starts one process, writes one JSON request followed by LF
+and closes stdin. Read one JSON response on stdout. The executable takes no
+arguments. The full contract is in `../wire/src/project.blood`. No operation is
+added to the core, guest, agent or remote dispatch tables.
+
+| Operation | Required inputs | Result |
+| --- | --- | --- |
+| status | project | Current branch, changes and net line totals against HEAD |
+| tree | project | Sorted visible project-relative file paths |
+| read | project, path | Selected text with 1-based source lines |
+| diff | project, path | Unified hunks and numbered lines for one change |
+
+The project ID is resolved against the existing private owner registry in
+read-only mode. An arbitrary root, executable or token is never accepted.
+Use the destination path for renames. Diff mode defaults to combined (HEAD
+against the working copy). Staged compares HEAD against the index. Unstaged
+compares the index against the working copy. Modes use lowercase on the wire.
+Only unambiguous identical blobs are paired as renames. A later edit of a
+staged rename still compares against its old path. Other moves may appear as
+separate additions and deletions. Raw file bytes are compared without filters,
+text conversion or line-ending normalization. Binary changes have no line
+counts. An edit reversed in the working copy may have zero combined changes
+and separate nonempty staged and unstaged patches.
+
+Use a literal case-insensitive query on tree or status. Start and next are
+1-based positions in the filtered result. Start zero selects the first item,
+next zero ends the result. The default page is 200 items and the maximum is
+500. A patch page counts hunk headers and notes. A zero source number means
+that side has no line. The UI supplies the leading plus or minus from kind.
+If git is false, show the note and keep file browsing available. A partial
+result or skipped count means some data was unavailable within the limits.
+Excluded private paths never contribute to the displayed totals.
+
+## Boundaries and limits
+
+- Reopen the canonical registered root one component at a time, match its
+  device and inode, and use descriptor-relative no-follow access below it.
+  Reject links, special files, other devices and nested repositories. On
+  Linux require statx mount-root detection below the root, including for
+  same-device bind mounts. Recheck opened file identity and rooted ancestry.
+- Hide dot paths, credential stores and common key/database names. Evaluate
+  only bounded local .gitignore bytes. Screen all selected bytes for control
+  characters and common credential patterns before returning any line.
+  This conservative screen can exclude ordinary text. It cannot recognize
+  every possible confidential value. Keep results local to the owner.
+- Read only the fixed Git metadata needed to decode HEAD, refs, index, trees
+  and blobs. Never evaluate repository settings, hooks, attributes, helpers,
+  text converters, filters, alternates or remote configuration. A linked
+  worktree may use a standard worktrees/<id> path inside a hidden metadata
+  directory within the same registered root. External locations, conflicts,
+  unsupported layouts and malformed snapshots fall back to file browsing.
+- Previews accept up to 512 KiB of UTF-8 text. Each rendered line is capped
+  at 2 KiB, each diff side at 32,768 lines. A walk visits up to 40,000
+  entries and 16,384 visible files, to depth 32. Bounds on elapsed time,
+  packed data (32 MiB), individual objects (1 MiB), worktree hashing
+  (32 MiB) and counted changes (512) keep a request finite. Snapshots are
+  read-only point-in-time observations. Refresh to reflect later changes.
+
+Run `blood test -k viewer.` here. For end-to-end coverage, pass the two local binaries to
+`python3 -IB test/integration.py /path/to/build-point-core /path/to/build-point-project`.
+The fixture uses a fresh temporary home and constructs synthetic Git-format
+buffers directly. It needs no network, Git command, existing profile or checkout.

@@ -1,0 +1,130 @@
+namespace viewer
+
+priv const MAX_ENTRIES: u64 = 40_000
+priv const MAX_FILES: u64 = 16_384
+
+priv fn join(prefix: str, name: str) -> str {
+    if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
+}
+
+priv fn present(dir: std.os.DirFd, path: str, device: u64) -> bool needs { std.os.Libc } fails { Issue } {
+    match try lookup(dir, path, device) {
+        .Ok(_) => true,
+        .Err(.Missing) => false,
+        .Err(e) => fail e,
+    }
+}
+
+// Supply only locally validated rule bytes. Never let a walker discover
+// parent directories, global ignore paths or nested repositories.
+priv fn rules(dir: std.os.DirFd, prefix: str, device: u64, mut ig: walk.Ignore)
+    needs { std.os.Libc } fails { Issue } {
+    if !prefix.is_empty() && present(dir, ".git", device)? { fail .Denied }
+    if present(dir, "HEAD", device)? && present(dir, "objects", device)? &&
+       (present(dir, "refs", device)? || present(dir, "config", device)?) { fail .Denied }
+    if !present(dir, ".gitignore", device)? { return }
+    let data = read_leaf(dir, ".gitignore", device, 32_768) catch { _ => fail .Unsupported }
+    let text = data.bytes.to_str() catch { _ => fail .Unsupported }
+    if unsafe_text(text, true) { fail .Unsupported }
+    ig.add_bytes_tiered(prefix, .UnderRoot, data.bytes.view_of(), .Gitignore)
+}
+
+// Apply the same path gates to direct selection as to browsing. Checking
+// ignore rules alone would let a typed path escape through a nested repo.
+priv fn selectable(dir: std.os.DirFd, path: str, device: u64, mut ig: walk.Ignore, at: u64 = 0)
+    needs { std.os.Libc } fails { Issue } {
+    let prefix = if at == 0 { "" } else { path[0..at-1] }
+    rules(dir, prefix, device, mut ig)?
+    let end = std.bytes.find_byte(path, at, path.len(), '/')
+    let last = end == path.len()
+    if ig.ignored(path[0..end], if last { .File } else { .Dir }) { fail .Denied }
+    if last { return }
+    let child = directory(dir, path[at..end], device)?
+    defer std.os.DirFd.close_quiet(move child)
+    selectable(child, path, device, mut ig, end + 1)?
+}
+
+priv fn selected_file(root: std.os.DirFd, path: str, device: u64) -> Data
+    needs { std.os.Libc } fails { Issue } {
+    if !safe_path(path) { fail .Denied }
+    let start = walk.Ignore.empty()
+    selectable(root, path, device, mut start)?
+    let data = read_at(root, path, device, PREVIEW_BYTES)?
+    let end = walk.Ignore.empty()
+    selectable(root, path, device, mut end)?
+    if lookup(root, path, device)? != data.info { fail .Changed }
+    move data
+}
+
+priv struct Scan {
+    paths: Vec<str> = []
+    visited: u64 = 0
+    name_bytes: u64 = 0
+    partial: bool = false
+    full: bool = false
+    started: u64
+}
+
+priv fn descend(dir: std.os.DirFd, device: u64, prefix: str, depth: u64, mut ig: walk.Ignore, mut scan: Scan)
+    needs { std.os.Libc, std.sys.Clock } fails { Issue } {
+    let mark = ig.mark()
+    defer ig.rewind(mark)
+    rules(dir, prefix, device, mut ig) catch {
+        Issue.Denied => { if prefix.is_empty() { scan.partial = true }; return },
+        _ => { scan.partial = true; return },
+    }
+    let cursor = std.os.DirCursor.new()
+    let buf = std.bytes.Bytes.new()
+    loop {
+        if scan.full { return }
+        let found = cursor.next(dir, mut buf, 16_384) catch { _ => fail .Changed }
+        let .Some(raw) = found else { break }
+        scan.visited += 1
+        if scan.visited > MAX_ENTRIES || scan.paths.len() >= MAX_FILES || scan.name_bytes > 4_194_304 ||
+            (scan.visited % 128 == 0 && std.sys.Clock.now() - scan.started > 1_000_000_000) {
+            scan.full = true
+            scan.partial = true
+            return
+        }
+        let .Ok(name) = try buf.to_str_range(raw.name_off, raw.name_off + raw.name_len) else { continue }
+        if !display_name(name) { continue }
+        let path = join(prefix, name)
+        if path.len() > MAX_PATH { scan.partial = true; continue }
+        let .Ok(before) = try metadata(dir, name) else { scan.partial = true; continue }
+        if before.dev != device { continue }
+        if before.kind == .Dir {
+            if ig.ignored(path, .Dir) { continue }
+            if depth + 1 >= MAX_DEPTH { scan.partial = true; continue }
+            let .Ok(child) = try directory(dir, name, device) else { scan.partial = true; continue }
+            defer std.os.DirFd.close_quiet(move child)
+            if descriptor(child)? != before { fail .Changed }
+            descend(child, device, path, depth + 1, mut ig, mut scan)?
+            if metadata(dir, name)? != before { fail .Changed }
+        } else if regular(before, device) && !ig.ignored(path, .File) {
+            scan.name_bytes += path.len()
+            scan.paths.push(move path)
+        }
+    }
+}
+
+priv fn files(root: std.os.DirFd, device: u64) -> Scan needs { std.os.Libc, std.sys.Clock } fails { Issue } {
+    let scan = Scan { started: std.sys.Clock.now() }
+    let ig = walk.Ignore.empty()
+    let dir = directory(root, "", device)?
+    defer std.os.DirFd.close_quiet(move dir)
+    descend(dir, device, "", 0, mut ig, mut scan)?
+    scan.paths.sort()
+    move scan
+}
+
+priv fn listing(root: std.os.DirFd, device: u64, q: wire.ProjectRequest) -> wire.ProjectResponse
+    needs { std.os.Libc, std.sys.Clock } fails { Issue } {
+    let scan = files(root, device)?
+    let response = wire.ProjectResponse { ok: true, partial: scan.partial }
+    if scan.partial { response.note = "Some project entries are unavailable within local review limits." }
+    let page = page_for(q)
+    for path in scan.paths {
+        file_row(mut response, page, wire.ProjectFile { path: path.clone(), status: "file" })
+    }
+    move response
+}

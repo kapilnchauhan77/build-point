@@ -1,0 +1,134 @@
+namespace viewer
+
+priv fn unsafe_text(value: str, multiline: bool) -> bool {
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b < 32 {
+            if multiline && (b == '\n' || b == '\t' || (b == '\r' && i + 1 < value.len() && value.byte(i + 1) == '\n')) { continue }
+            return true
+        }
+        if b == 127 || (b == 0xc2 && i + 1 < value.len() && value.byte(i+1) <= 0x9f) { return true }
+        if b == 0xe2 && i + 2 < value.len() {
+            let c = value.byte(i + 1)
+            let d = value.byte(i + 2)
+            if (c == 0x80 && ((d >= 0xaa && d <= 0xae) || d == 0xa8 || d == 0xa9 || (d >= 0x8b && d <= 0x8f))) ||
+                (c == 0x81 && d >= 0xa6 && d <= 0xa9) { return true }
+        }
+    }
+    false
+}
+
+priv fn component(name: str) -> bool {
+    !name.is_empty() && name.len() <= 255 && name != "." && name != ".." &&
+    !name.contains("�") && !name.contains("/") && !name.contains("\\") && !unsafe_text(name, false)
+}
+
+// An owner can register a hidden source root. Git administration directories
+// and well-known credential stores remain private even if registered directly.
+priv fn public_root(path: str) -> bool {
+    let parts = path.split("/")
+    for name in parts {
+        if name.is_empty() { continue }
+        let lower = std.text.lower(name)
+        if lower == ".git" || lower == ".gitdir" || lower == ".git-common" || lower == ".git-data" ||
+            lower == ".ssh" || lower == ".gnupg" || lower == ".kube" || lower == ".aws" ||
+            lower == ".docker" || lower == ".azure" || lower == ".password-store" ||
+            lower == "gcloud" || lower == "credentials" || lower == "secrets" ||
+            lower == ".env" || lower.starts_with(".env.") { return false }
+    }
+    true
+}
+
+priv fn token_marker(text: str) -> bool {
+    for marker in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "glpat-", "github_pat_", "xoxb-", "xoxp-",
+                   "AIza", "AKIA", "ASIA", "sk-live-", "sk-proj-", "sk-ant-", "sk_live_", "rk_live_"] {
+        if text.contains(marker) { return true }
+    }
+    if text.contains("sk-") || text.contains("hf_") {
+        let i = 0u64
+        while i + 11 < text.len() {
+            let a = text.byte(i)
+            let b = text.byte(i+1)
+            let c = text.byte(i+2)
+            if ((a == 's' && b == 'k' && c == '-') || (a == 'h' && b == 'f' && c == '_')) &&
+                (i == 0 || !std.text.is_ascii_alnum(text.byte(i-1))) { return true }
+            i += 1
+        }
+    }
+    false
+}
+
+// Apply this before listing, opening or comparing any project path, including
+// names supplied by a Git tree or index. Metadata uses a separate fixed grammar.
+priv fn display_name(name: str) -> bool {
+    if !component(name) || name.starts_with(".") || name.contains(":") || token_marker(name) { return false }
+    let lower = std.text.lower(name)
+    if lower == "node_modules" || lower == "__pycache__" || lower == "vendor" ||
+        lower.starts_with("id_rsa") || lower.starts_with("id_dsa") || lower.starts_with("id_ed") ||
+        lower.starts_with("id_ecdsa") || lower == "authorized_keys" || lower == "known_hosts" ||
+        lower == "env" || lower.starts_with("env.") || lower.contains(".env") ||
+        lower == "auth.json" || lower == "kubeconfig" || lower == "netrc" || lower == "npmrc" ||
+        lower == "cookies" || lower.starts_with("cookies.") || lower == "keyring" || lower == "secrets" ||
+        lower == "keys" || lower == "private" || lower == "keychain" ||
+        lower.contains("password") || lower.contains("passwd") || lower.contains("credential") ||
+        lower.contains("secret") || lower.contains("private_key") || lower.contains("private-key") ||
+        lower.contains("access_token") || lower.contains("access-token") || lower.contains("apikey") ||
+        lower.contains("api-key") || lower.contains("api_key") || lower.contains("privatekey") ||
+        lower == "token" || lower.starts_with("token.") || lower.starts_with("tokens.") ||
+        lower.contains("service_account") || lower.contains("service-account") ||
+        lower.contains("serviceaccount") || lower.starts_with("terraform.tfvars") ||
+        lower.contains(".tfstate") || lower.contains(".sops.") { return false }
+    for suffix in [".key", ".pem", ".p8", ".p12", ".pfx", ".jks", ".crt", ".der", ".kdbx", ".gpg",
+                   ".keystore", ".sqlite3", ".sqlite", ".db", ".db-wal", ".db-shm", ".log", ".ovpn", ".asc", ".mobileprovision"] {
+        if lower.ends_with(suffix) { return false }
+    }
+    true
+}
+
+priv fn safe_path(path: str) -> bool {
+    if path.is_empty() || path.len() > MAX_PATH { return false }
+    let parts = path.split("/")
+    if parts.len() > MAX_DEPTH { return false }
+    for name in parts { if !display_name(name) { return false } }
+    true
+}
+
+// A second gate for ordinary-looking filenames. Inspect the entire bounded
+// text (both sides of a patch), even when a page requests just one line.
+// This covers common credentials, not arbitrary confidential source text.
+priv fn sensitive(text: str) -> bool {
+    let compact = std.text.Builder.new()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 128 || b <= 32 || b == '"' || b == 39 || b == '_' || b == '-' { continue }
+        compact.push_byte(std.text.ascii_lower(b))
+    }
+    let lower = compact.finish()
+    for marker in ["privatekey", "secretkey", "authorization:", "bearerey",
+                   "githubpat", "sklive", "skproj", "xoxb", "xoxp", "awssecretaccesskey",
+                   "awsaccesskeyid", "refreshtoken", "clientsecret", "accesstoken", "authtoken",
+                   "apikey=", "apikey:", "password=", "password:", "passwd=", "passwd:",
+                   "secret=", "secret:", "token=", "token:", "databaseurl=", "cookie:", "bearer=", "clientkeydata:", "signingkey="] {
+        if lower.contains(marker) { return true }
+    }
+    if token_marker(text) || text.contains("Bearer ") || text.contains("bearer ") { return true }
+    if text.contains("://") && text.contains("@") {
+        let p = 0u64
+        while p + 3 < text.len() {
+            if text.byte(p) != ':' || text.byte(p + 1) != '/' || text.byte(p + 2) != '/' { p += 1; continue }
+            p += 3
+            while p < text.len() && text.byte(p) != '/' && text.byte(p) > 32 {
+                if text.byte(p) == '@' { return true }
+                p += 1
+            }
+        }
+    }
+    false
+}
+
+priv fn inspect_bytes(raw: [u8]) -> str fails { Issue } {
+    let text = std.bytes.to_str(raw) catch { _ => fail .Binary }
+    if unsafe_text(text, true) { fail .Binary }
+    if sensitive(text) { fail .Denied }
+    move text
+}

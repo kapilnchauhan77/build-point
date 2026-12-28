@@ -1,0 +1,190 @@
+namespace viewer
+
+@derive(Copy, Eq)
+priv struct Revision {
+    oid: Option<git.Oid> = .None
+    executable: bool = false
+    large: bool = false
+}
+
+priv fn exists(rev: Revision) -> bool { rev.oid.is_some() || rev.large }
+
+@derive(Copy)
+priv struct Versions {
+    head: Revision = Revision {}
+    index: Revision = Revision {}
+    work: Revision = Revision {}
+    index_size: u64 = 0
+    staged_move: bool = false
+    blocked: bool = false
+}
+
+priv struct Snapshot {
+    items: std.Map<str, Versions> = std.Map.new()
+    previous: std.Map<str, str> = std.Map.new()
+    partial: bool = false
+}
+
+priv fn valid_mode(mode: u32) -> bool { mode == 0o100644u32 || mode == 0o100755u32 }
+
+priv fn index_entries(ix: git.index.Index, mut snap: Snapshot) fails { Issue } {
+    for i in 0..ix.len() {
+        let .Some(entry) = ix.entry(i) else { fail .Unsupported }
+        let .Ok(path) = try std.bytes.to_str(entry.path(ix)) else { snap.partial = true; continue }
+        if !safe_path(path) { continue }
+        if snap.items.contains_str(path) { fail .Unsupported }
+        if !valid_mode(entry.mode) || entry.skip_worktree() || entry.intent_to_add() {
+            snap.items.insert(move path, Versions { blocked: true })
+            snap.partial = true
+            continue
+        }
+        let .Some(oid) = ix.entry_oid(i) else { fail .Unsupported }
+        if oid.is_zero() { fail .Unsupported }
+        let index = Revision { oid: .Some(oid), executable: entry.mode == 0o100755u32 }
+        snap.items.insert(move path, Versions { index, index_size: entry.size.to_u64() })
+    }
+}
+
+priv fn tree_entries(root: std.os.DirFd, mut store: Store, oid: git.Oid, prefix: str, depth: u64, mut snap: Snapshot)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { Issue } {
+    if depth >= MAX_DEPTH { fail .Limit }
+    let raw = object_data(root, mut store, oid, .Tree)?
+    let tree = git.object.parse_tree(store.fmt, raw.view_of()) catch { _ => fail .Unsupported }
+    for entry in tree.entries {
+        store.visited += 1
+        if store.visited > MAX_ENTRIES { fail .Limit }
+        if !display_name(entry.name) { continue }
+        let path = join(prefix, entry.name)
+        if path.len() > MAX_PATH { fail .Limit }
+        if entry.is_dir() {
+            tree_entries(root, mut store, entry.oid, path, depth + 1, mut snap)?
+            continue
+        }
+        let row = snap.items.get_cloned_str(path) ?? Versions {}
+        if exists(row.head) { fail .Unsupported }
+        if !valid_mode(entry.mode) {
+            row.blocked = true
+            snap.partial = true
+        } else {
+            row.head = Revision { oid: .Some(entry.oid), executable: entry.is_executable() }
+        }
+        snap.items.insert(move path, row)
+    }
+}
+
+priv fn head_entries(root: std.os.DirFd, mut store: Store, head: Head, mut snap: Snapshot)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { Issue } {
+    let .Some(oid) = head.oid else { return }
+    let raw = object_data(root, mut store, oid, .Commit)?
+    let commit = git.object.parse_commit(store.fmt, raw.view_of()) catch { _ => fail .Unsupported }
+    tree_entries(root, mut store, commit.tree, "", 0, mut snap)?
+}
+
+// Avoid a full worktree scan for ordinary selected patches. Only a possible
+// rename requires proving which source disappeared and whether a duplicate
+// destination makes that match ambiguous.
+priv fn needs_walk(root: std.os.DirFd, store: Store, mut snap: Snapshot, path: str)
+    -> bool needs { std.os.Libc } fails { Issue } {
+    let row = snap.items.get_cloned_str(path) ?? Versions {}
+    if row.blocked { fail .Denied }
+    match try selected_file(root, path, store.device) {
+        .Ok(data) => {
+            let oid = git.Oid.hash_object(store.fmt, .Blob, data.bytes.view_of())
+            row.work = Revision { oid: .Some(oid), executable: (data.info.mode & 0o100) != 0 }
+        },
+        .Err(.Missing) => { if !exists(row.head) && !exists(row.index) { fail .Missing } },
+        .Err(.Large) => row.work = Revision { large: true },
+        .Err(e) => fail e,
+    }
+    snap.items.insert_str_view(path, row)
+    if exists(row.head) { return false }
+    let staged = exists(row.index)
+    let dst = if staged { row.index } else { row.work }
+    if dst.oid.is_none() { return false }
+    for source in snap.items.keys_view() {
+        let .Some(src) = snap.items.get_cloned_str(source) else { continue }
+        if src.blocked || !exists(src.head) || exists(src.index) == staged { continue }
+        let rev = if staged { src.head } else { src.index }
+        if rev.oid == dst.oid && !present(root, source, store.device)? { return true }
+    }
+    false
+}
+
+priv fn work_entries(root: std.os.DirFd, store: Store, mut snap: Snapshot)
+    needs { std.os.Libc, std.sys.Clock } fails { Issue } {
+    let scan = files(root, store.device)?
+    if scan.partial { snap.partial = true }
+    let budget = MAX_SNAPSHOT_BYTES
+    for path in scan.paths {
+        let row = snap.items.get_cloned_str(path) ?? Versions {}
+        if row.blocked || exists(row.work) { continue }
+        if std.sys.Clock.now() - store.started > 2_000_000_000 { snap.partial = true; break }
+        let info = lookup(root, path, store.device)?
+        if !regular(info, store.device) { fail .Changed }
+        let executable = (info.mode & 0o100) != 0
+        if info.len > PREVIEW_BYTES || info.len > budget {
+            // A file outside the read budget must not look like a deletion.
+            // A different size still establishes an unstaged change.
+            if exists(row.index) && info.len == row.index_size && row.index.executable == executable {
+                row.blocked = true
+            } else {
+                row.work = Revision { large: true, executable }
+            }
+            snap.partial = true
+        } else {
+            let data = read_at(root, path, store.device, PREVIEW_BYTES)?
+            if data.info != info { fail .Changed }
+            budget -= data.info.len
+            let oid = git.Oid.hash_object(store.fmt, .Blob, data.bytes.view_of())
+            row.work = Revision { oid: .Some(oid), executable }
+        }
+        snap.items.insert_str_view(path, row)
+    }
+
+    // An omitted path could be an ignored file, a special file or an
+    // unvisited entry beyond the walk budget. Only ENOENT means deletion.
+    for path in snap.items.keys() {
+        let .Some(row) = snap.items.get_cloned_str(path) else { fail .Changed }
+        if row.blocked || exists(row.work) { continue }
+        if (try present(root, path, store.device)) is .Ok(false) { continue }
+        row.blocked = true
+        snap.partial = true
+        snap.items.insert_str_view(path, row)
+    }
+}
+
+priv fn candidate(mut keys: std.Map<git.Oid, str>, oid: git.Oid, path: str) {
+    // A duplicated content ID does not establish which copy moved.
+    if keys.contains(oid) { keys.insert(oid, "") }
+    else { keys.insert(oid, path.clone()) }
+}
+
+priv fn pair_moves(mut snap: Snapshot, staged: bool) {
+    let removed: std.Map<git.Oid, str> = std.Map.new()
+    let added: std.Map<git.Oid, str> = std.Map.new()
+    for path in snap.items.keys_view() {
+        let .Some(row) = snap.items.get_cloned_str(path) else { continue }
+        if row.blocked || snap.previous.contains_str(path) { continue }
+        if !exists(row.work) && exists(row.head) && exists(row.index) != staged {
+            let src = if staged { row.head } else { row.index }
+            if src.oid is .Some(oid) { candidate(mut removed, oid, path) }
+        } else if !exists(row.head) && exists(row.index) == staged {
+            let dst = if staged { row.index } else { row.work }
+            if dst.oid is .Some(oid) { candidate(mut added, oid, path) }
+        }
+    }
+    for oid in removed.keys_view() {
+        let .Some(from) = removed.get_cloned(oid) else { continue }
+        let .Some(to) = added.get_cloned(oid) else { continue }
+        if from.is_empty() || to.is_empty() { continue }
+        let .Some(src) = snap.items.get_cloned_str(from) else { continue }
+        let .Some(dst) = snap.items.get_cloned_str(to) else { continue }
+        dst.head = src.head
+        dst.staged_move = staged
+        if !staged { dst.index = src.index }
+        src.blocked = true
+        snap.items.insert_str_view(from, src)
+        snap.items.insert_str_view(to, dst)
+        snap.previous.insert(move to, move from)
+    }
+}

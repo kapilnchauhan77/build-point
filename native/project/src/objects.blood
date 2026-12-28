@@ -1,0 +1,102 @@
+namespace viewer
+
+priv const MAX_OBJECT_BYTES: u64 = 1_048_576
+priv const MAX_PACK_BYTES: u64 = 33_554_432
+priv const MAX_SNAPSHOT_BYTES: u64 = 33_554_432
+
+priv struct Store {
+    path: str
+    device: u64
+    fmt: git.ObjectFormat
+    packs: git.pack.Set
+    ready: bool = false
+    unavailable: bool = false
+    scratch: std.compress.deflate.InflateScratch
+    decoded: u64 = 0
+    visited: u64 = 0
+    started: u64
+}
+
+priv fn store_for(dirs: Layout, device: u64, fmt: git.ObjectFormat) -> Store needs { std.sys.Clock } {
+    let packs = git.pack.Set.empty(fmt)
+    packs.max_object_bytes = MAX_OBJECT_BYTES
+    packs.max_delta_depth = 50
+    Store {
+        path: "${dirs.common}/objects", device, fmt, packs: move packs,
+        scratch: std.compress.deflate.InflateScratch.new(), started: std.sys.Clock.now(),
+    }
+}
+
+priv fn pack_matches(id: git.Oid, index: [u8], pack: [u8]) -> bool {
+    let width = id.raw_len()
+    if pack.len < 12 + width || pack.len > MAX_PACK_BYTES || index.len < 1_032 + 2 * width { return false }
+    let tail = pack.len - width
+    if !std.bytes.eq(pack[tail..pack.len], index[index.len-2*width..index.len-width]) { return false }
+    let .Some(sum) = git.Oid.try_from_bytes(id.format(), pack[tail..pack.len]) else { return false }
+    if sum != id { return false }
+    let body = pack[0..tail]
+    if id.format() == .Sha256 {
+        git.Oid.from_sha256(std.crypto.sha256(body)) == id
+    } else {
+        git.Oid.from_sha1(std.crypto.sha1(body)) == id
+    }
+}
+
+// Only add verified buffers. Never give the pack reader a disk path, a
+// promisor remote, or the ability to choose an alternate object directory.
+priv fn load_packs(root: std.os.DirFd, mut store: Store) needs { std.os.Libc } fails { Issue } {
+    let path = "${store.path}/pack"
+    let dir = directory(root, path, store.device)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let cursor = std.os.DirCursor.new()
+    let buf = std.bytes.Bytes.new()
+    let total = 0u64
+    let visited = 0u64
+    loop {
+        let found = cursor.next(dir, mut buf, 16_384) catch { _ => fail .Changed }
+        let .Some(raw) = found else { break }
+        visited += 1
+        if visited > 256 { fail .Limit }
+        let .Ok(name) = try buf.to_str_range(raw.name_off, raw.name_off + raw.name_len) else { continue }
+        if name.ends_with(".promisor") { fail .Unsupported }
+        if !name.starts_with("pack-") || !name.ends_with(".idx") { continue }
+        if name.len() != 9 + store.fmt.hex_len() || store.packs.pack_count() >= 16 { fail .Limit }
+        let id = git.Oid.parse(name[5..name.len()-4]) catch { _ => fail .Unsupported }
+        if id.format() != store.fmt || name != "pack-${id.to_hex()}.idx" { fail .Unsupported }
+        let index = read_at(root, "$path/$name", store.device, 4_194_304)?
+        total += index.info.len
+        if total >= MAX_PACK_BYTES { fail .Limit }
+        let pack = read_at(root, "$path/pack-${id.to_hex()}.pack", store.device, MAX_PACK_BYTES - total)?
+        total += pack.info.len
+        if !pack_matches(id, index.bytes.view_of(), pack.bytes.view_of()) { fail .Unsupported }
+        store.packs.add_memory(index.bytes.view_of(), pack.bytes.view_of()) catch { _ => fail .Unsupported }
+    }
+    store.ready = true
+}
+
+priv fn object_data(root: std.os.DirFd, mut store: Store, oid: git.Oid, kind: git.ObjectKind)
+    -> Vec<u8> needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { Issue } {
+    if oid.format() != store.fmt || oid.is_zero() { fail .Unsupported }
+    if store.decoded >= MAX_SNAPSHOT_BYTES || std.sys.Clock.now() - store.started > 3_000_000_000 { fail .Limit }
+    let hex = oid.to_hex()
+    let path = "${store.path}/${hex[0..2]}/${hex[2..hex.len()]}"
+    let data = if present(root, path, store.device)? {
+        let raw = read_at(root, path, store.device, MAX_OBJECT_BYTES + 65_536)?
+        let obj = git.object.parse_loose_with_scratch(raw.bytes.view_of(), MAX_OBJECT_BYTES, mut store.scratch) catch { git.Error.ObjectTooLarge { .. } => fail .Large, _ => fail .Unsupported }
+        if obj.kind != kind { fail .Unsupported }
+        move obj.data
+    } else {
+        if store.unavailable { fail .Unsupported }
+        if !store.ready {
+            load_packs(root, mut store) catch {
+                e => { store.unavailable = true; fail e },
+            }
+        }
+        let obj = store.packs.read(oid) catch { git.Error.ObjectTooLarge { .. } => fail .Large, _ => fail .Unsupported }
+        if obj.kind != kind { fail .Unsupported }
+        move obj.data
+    }
+    store.decoded += data.len()
+    if git.Oid.hash_object(store.fmt, kind, data.view_of()) != oid { fail .Unsupported }
+    move data
+}

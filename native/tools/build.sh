@@ -69,7 +69,7 @@ cp "$repo/LICENSE" "$target/licenses/Build-Point-LICENSE"
 for doc in LICENSE UNICODE-LICENSE.txt THIRD-PARTY-NOTICES.md; do
   cp "$sdk/$doc" "$target/licenses/Blood-$doc"
 done
-payload=(build-point build-point-{core,worker,browser,accessory,mobile,autopilot,extensions,profiles}
+payload=(build-point build-point-{core,worker,browser,accessory,mobile,autopilot,extensions,profiles,project}
          VERSION PLATFORM build-point.svg lucide.ttf licenses/Lucide-LICENSE licenses/Build-Point-LICENSE
          licenses/Blood-{LICENSE,UNICODE-LICENSE.txt,THIRD-PARTY-NOTICES.md})
 
@@ -100,6 +100,7 @@ fi
 [[ $("$target/build-point" --version) == "Build Point Native $(<VERSION)" ]] ||
   fail "native/VERSION does not match the desktop executable"
 build point.main build-point-core
+build viewer.main build-point-project
 for app in worker browser accessory mobile autopilot extensions profiles; do
   build "$app.main" "build-point-$app"
 done

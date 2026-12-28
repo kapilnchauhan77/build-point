@@ -1,0 +1,81 @@
+namespace viewer
+
+test "Project paths reject traversal, hidden stores, controls and ambiguous names" {
+    assert safe_path("src/naïve - step 1.txt")
+    assert safe_path("--help")
+    for name in ["", ".", "..", "/etc/passwd", "a/../b", "a//b", "src/.", "name/", "src\\nested",
+                 "src/.git/HEAD", ".env", "app/.env.test", "prod.credentials.json", "id_ed25519.pub",
+                 "my-key.pem", "tokens.json", "src/\nunsafe", "src/\0bad", "drive:name"] {
+        assert !safe_path(name)
+    }
+    assert !public_root("/example/.git/worktrees/test")
+    assert !public_root("/example/.ssh")
+    assert public_root("/example/.cache/ordinary")
+}
+
+test "Project previews screen credentials across an entire candidate file" {
+    assert !sensitive("a task-runner and a plain line")
+    for value in ["password = \"value\"", "AWS_SECRET_ACCESS_KEY=value", "aPi-Key: value",
+                  "\"refresh_token\": \"value\"", "Authorization: Bearer value",
+                  "postgres://user:value@host", "-----BEGIN PRIVATE KEY-----"] {
+        assert sensitive(value)
+    }
+    assert (try inspect_bytes(b"a\x00b")) is .Err(.Binary)
+    assert (try inspect_bytes(b"a\nToken = value\n")) is .Err(.Denied)
+    assert inspect_bytes(b"a\r\nb\n")? == "a\r\nb\n"
+}
+
+test "Project page offsets distinguish empty rows and final line endings" {
+    let page = page_for(wire.ProjectRequest { start: 2, limit: 2 })
+    let out = preview("a\r\n\nb\nc\n", page)
+    assert out.total == 4 && out.next == 4 && out.lines.len() == 2
+    assert out.lines[0].new == 2 && out.lines[0].text.is_empty()
+    assert out.lines[1].new == 3 && out.lines[1].text == "b"
+    let empty = preview("", page)
+    assert empty.total == 0 && empty.next == 0 && empty.lines.is_empty()
+    let huge = preview("only\n", page_for(wire.ProjectRequest { start: std.u64.MAX }))
+    assert huge.lines.is_empty() && huge.next == 0
+}
+
+test "Unified patch pages keep both coordinate systems across separate hunks" {
+    let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n"
+    let new = "A\nb\nc\nd\ne\nf\ng\nh\ni\nJ"
+    let edits = diff.diff_lines(old, new)
+    let stats = diff.stats(edits.view_of())
+    assert stats.added == 2 && stats.deleted == 2
+    let c = Comparison { old, new, edits: move edits, stats }
+    let out = wire.ProjectResponse {}
+    unified(mut out, page_for(wire.ProjectRequest {}), c)
+    assert out.lines[0].text == "@@ -1,4 +1,4 @@"
+    assert out.lines[1].kind == "remove" && out.lines[1].old == 1 && out.lines[1].new == 0
+    assert out.lines[2].kind == "add" && out.lines[2].old == 0 && out.lines[2].new == 1
+    assert out.lines[6].text == "@@ -7,4 +7,4 @@"
+    assert out.lines[10].old == 10 && out.lines[11].new == 10
+    assert out.lines[12].kind == "note"
+}
+
+test "Rename pairing keeps staged and unstaged flags and avoids ambiguous copies" {
+    let a = Revision { oid: .Some(git.Oid.hash_object(.Sha1, .Blob, b"before")) }
+    let b = Revision { oid: .Some(git.Oid.hash_object(.Sha1, .Blob, b"after")) }
+    let snap = Snapshot {}
+    snap.items.insert("old", Versions { head: a })
+    snap.items.insert("new", Versions { index: a, work: b })
+    pair_moves(mut snap, true)
+    let moved = change("new", snap.items.get("new")?, snap.previous.get("new")?)
+    assert moved.staged && moved.unstaged && moved.previous == "old" && moved.status == "renamed"
+    let copies = Snapshot {}
+    copies.items.insert("old", Versions { head: a, index: a })
+    copies.items.insert("one", Versions { work: a })
+    copies.items.insert("two", Versions { work: a })
+    pair_moves(mut copies, false)
+    assert copies.previous.len() == 0
+}
+
+test "Viewer requests have no root, token or command field" {
+    let q = std.json.decode<wire.ProjectRequest>("{\"op\":\"status\",\"project\":7}")?
+    assert q.mode == "combined" && q.project == 7
+    for extra in ["root", "token", "command"] {
+        let text = "{\"op\":\"tree\",\"project\":7,\"$extra\":\"untrusted\"}"
+        assert (try std.json.decode<wire.ProjectRequest>(text)).is_err()
+    }
+}

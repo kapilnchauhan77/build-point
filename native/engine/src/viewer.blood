@@ -1,0 +1,29 @@
+namespace point
+
+// In-process owner lookup for the local viewer only. There is deliberately
+// no wire operation for it. Read the existing private registry without
+// creating a profile, updating a schema or reserving a writer.
+pub struct RegisteredRoot {
+    pub path: str
+    pub device: u64
+    pub inode: u64
+}
+
+priv fn registry_root(home: str, id: u64) -> RegisteredRoot needs { Native, std.sys.Fs } fails { Issue } {
+    if id == 0 { fail .Missing }
+    let file = profile(home, true)?
+    let db = connect(file, true)?
+    defer disconnect(db)
+    if migrate(db, true)? != .Current { fail .Storage }
+    let row = one(db, "SELECT path,device,inode FROM projects WHERE id=?", ["$id"])?
+    let parent = std.path.parent(file) catch { _ => fail .Storage }
+    if row[0] == parent || row[0].starts_with("$parent/") || parent.starts_with("${row[0]}/") { fail .Denied }
+    RegisteredRoot { path: row[0].clone(), device: number(row[1])?, inode: number(row[2])? }
+}
+
+// The caller opens each component without following links and verifies the
+// opened descriptor against both registry identity fields.
+pub fn registered_root(home: str, id: u64) -> Option<RegisteredRoot> needs { Native, std.sys.Fs } {
+    let .Ok(root) = try registry_root(home, id) else { return .None }
+    .Some(move root)
+}

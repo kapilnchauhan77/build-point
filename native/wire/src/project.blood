@@ -1,0 +1,55 @@
+namespace wire
+
+// One local owner request per build-point-project process. Project IDs are
+// resolved through the private registry. Never send a filesystem root or token.
+// start is 1-based in the returned sequence. Zero selects the first page.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ProjectRequest {
+    pub op: str = ""             // status, tree, read or diff
+    pub project: u64 = 0
+    pub path: str = ""           // exact project-relative path for read or diff
+    pub query: str = ""          // literal path search for status or tree
+    pub start: u64 = 0
+    pub limit: u64 = 0
+    pub mode: str = "combined"  // combined, staged or unstaged for diff
+}
+
+@derive(std.Json)
+pub struct ProjectFile {
+    pub path: str = ""
+    pub previous: str = ""       // source of a rename
+    pub status: str = ""         // added, modified, deleted, renamed, untracked or file
+    pub staged: bool = false
+    pub unstaged: bool = false
+    pub binary: bool = false
+    pub skipped: bool = false    // counts unavailable within safe preview limits
+    pub added: u64 = 0
+    pub removed: u64 = 0
+}
+
+// A missing side has number zero. The UI supplies +/- markers by kind.
+// Hunk headers include the unified @@ ranges. Text excludes the line ending.
+@derive(std.Json)
+pub struct ProjectLine {
+    pub kind: str = ""           // text, hunk, context, add, remove or note
+    pub old: u64 = 0
+    pub new: u64 = 0
+    pub text: str = ""
+}
+
+@derive(std.Json)
+pub struct ProjectResponse {
+    pub ok: bool = false
+    pub error: str = ""
+    pub git: bool = false        // status/diff have a supported Git snapshot
+    pub branch: str = ""
+    pub partial: bool = false    // processing or safety limits, independent of paging
+    pub note: str = ""
+    pub total: u64 = 0           // total results before paging
+    pub next: u64 = 0            // next start, zero at end
+    pub added: u64 = 0
+    pub removed: u64 = 0
+    pub files: Vec<ProjectFile> = []
+    pub lines: Vec<ProjectLine> = []
+}

@@ -1,0 +1,135 @@
+namespace viewer
+
+priv const PREVIEW_BYTES: u64 = 524_288
+priv const MAX_PATH: u64 = 1_024
+priv const MAX_DEPTH: u64 = 32
+
+priv fn os_error(err: std.os.Errno) -> Issue {
+    if err.code == std.os.ENOENT { .Missing } else { .Denied }
+}
+
+priv fn descriptor(dir: std.os.DirFd) -> std.sys.Stat needs { std.os.Libc } fails { Issue } {
+    let raw = dir.fstatat(".", std.os.AT_SYMLINK_NOFOLLOW) catch { _ => fail .Changed }
+    std.sys.stat_meta(raw)
+}
+
+// A same-device bind mount can bypass an st_dev comparison. On Linux,
+// require the statx mount-root attribute for all entries beneath the root.
+// Ancestors used to open the registered root itself may cross filesystems.
+priv fn no_mount(dir: std.os.DirFd, name: str, info: std.sys.Stat) needs { std.os.Libc } fails { Issue } {
+    if !std.os.linux() { return }
+    let mount_root = 0x2000u64 // STATX_ATTR_MOUNT_ROOT
+    let leaf = std.bytes.Bytes.with_capacity(name.len() + 1)
+    leaf.push_str(name)
+    leaf.push_byte(0)
+    let st = std.os.zero_statx()
+    let mask = std.os.STATX_TYPE | std.os.STATX_INO
+    dir.statx_in(leaf, 0, name.len(), std.os.AT_SYMLINK_NOFOLLOW, mask, mut st) catch { _ => fail .Denied }
+    if (st.attributes_mask & mount_root) == 0 || (st.attributes & mount_root) != 0 { fail .Denied }
+    if (st.mask & std.os.STATX_INO) == 0 || st.ino != info.inode || st.dev() != info.dev { fail .Changed }
+}
+
+priv fn metadata(dir: std.os.DirFd, name: str, local: bool = true) -> std.sys.Stat needs { std.os.Libc } fails { Issue } {
+    if !component(name) { fail .Denied }
+    let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => fail os_error(e) }
+    let info = std.sys.stat_meta(raw)
+    if local { no_mount(dir, name, info)? }
+    info
+}
+
+// Descend one slash-free component per openat. O_NOFOLLOW on only the
+// final component would still follow a substituted parent directory.
+priv fn directory(parent: std.os.DirFd, path: str, device: u64, depth: u64 = 0)
+    -> std.os.DirFd needs { std.os.Libc } fails { Issue } {
+    if depth > 96 || path.len() > 4096 { fail .Denied }
+    if path.is_empty() {
+        return parent.open_dir_at_nofollow(".") catch { _ => fail .Denied }
+    }
+    let slash = std.bytes.find_byte(path, 0, path.len(), '/')
+    let name = path[0..slash]
+    let before = metadata(parent, name, device != 0)?
+    if before.kind != .Dir || before.inode == 0 || (device != 0 && before.dev != device) { fail .Denied }
+    let child = parent.open_dir_at_nofollow(name) catch { _ => fail .Changed }
+    errdefer std.os.DirFd.close_quiet(move child)
+    let opened = descriptor(child)?
+    if opened.inode != before.inode || opened.dev != before.dev { fail .Changed }
+    if slash == path.len() { return move child }
+    let next = directory(child, path[slash + 1..path.len()], device, depth + 1)?
+    std.os.DirFd.close_quiet(move child)
+    move next
+}
+
+priv fn root_fd(project: point.RegisteredRoot) -> std.os.DirFd needs { std.os.Libc } fails { Issue } {
+    let path = project.path
+    if project.inode == 0 || project.device == 0 || !path.starts_with("/") || path.ends_with("/") ||
+        path.contains("//") || path.len() > 4096 || !public_root(path) { fail .Project }
+    let base = std.os.DirFd.open_dir_nofollow("/") catch { _ => fail .Project }
+    defer std.os.DirFd.close_quiet(move base)
+    let root = directory(base, path[1..path.len()], 0) catch { _ => fail .Project }
+    errdefer std.os.DirFd.close_quiet(move root)
+    let actual = descriptor(root)?
+    if actual.dev != project.device || actual.inode != project.inode || root.is_linux_kernfs() { fail .Project }
+    move root
+}
+
+priv fn last_part(path: str) -> u64 {
+    let i = path.len()
+    while i > 0 && path.byte(i - 1) != '/' { i -= 1 }
+    i
+}
+
+priv fn lookup(base: std.os.DirFd, path: str, device: u64) -> std.sys.Stat
+    needs { std.os.Libc } fails { Issue } {
+    let at = last_part(path)
+    if at == 0 { return metadata(base, path)? }
+    if at == 1 { fail .Denied }
+    let parent = directory(base, path[0..at-1], device)?
+    defer std.os.DirFd.close_quiet(move parent)
+    metadata(parent, path[at..path.len()])?
+}
+
+priv fn regular(info: std.sys.Stat, device: u64) -> bool {
+    info.kind == .File && info.nlink == 1 && info.dev == device && info.inode != 0
+}
+
+priv struct Data {
+    info: std.sys.Stat
+    bytes: std.bytes.Bytes
+}
+
+priv fn read_leaf(dir: std.os.DirFd, name: str, device: u64, max: u64) -> Data
+    needs { std.os.Libc } fails { Issue } {
+    let before = metadata(dir, name)?
+    if !regular(before, device) { fail .Denied }
+    if before.len > max { fail .Large }
+    let opts = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let file = dir.open_at_bytes(name, opts, 0) catch { _ => fail .Changed }
+    defer std.os.close_quiet(move file)
+    let start = file.fstat() catch { _ => fail .Changed }
+    if std.sys.stat_meta(start) != before { fail .Changed }
+    let data = std.bytes.Bytes.zeroed(before.len)
+    let pos = 0u64
+    while pos < before.len {
+        let chunk = data.slice_mut(pos, before.len)
+        let got = file.read(mut chunk) catch { _ => fail .Changed }
+        if got == 0 { fail .Changed }
+        pos += got
+    }
+    let end = file.fstat() catch { _ => fail .Changed }
+    if std.sys.stat_meta(end) != before || metadata(dir, name)? != before { fail .Changed }
+    Data { info: before, bytes: move data }
+}
+
+// No caller passes absolute paths. Rewalk from the pinned root after the
+// read so a renamed parent cannot silently substitute the selected file.
+priv fn read_at(base: std.os.DirFd, path: str, device: u64, max: u64) -> Data
+    needs { std.os.Libc } fails { Issue } {
+    let at = last_part(path)
+    if at == 0 { return read_leaf(base, path, device, max)? }
+    if at == 1 { fail .Denied }
+    let parent = directory(base, path[0..at-1], device)?
+    defer std.os.DirFd.close_quiet(move parent)
+    let out = read_leaf(parent, path[at..path.len()], device, max)?
+    if lookup(base, path, device)? != out.info { fail .Changed }
+    move out
+}
