@@ -1,5 +1,31 @@
 namespace point
 
+// Create the destination, provider identities and private draft in one owner
+// transaction. A handoff never copies history, grant tokens or CLI sessions
+// and cannot start work. A failed draft leaves no empty thread behind.
+priv fn fork_draft(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
+    if q.project == 0 || q.draft_version != 0 || !q.token.is_empty() || !q.client.is_empty() || q.write ||
+        !q.session.is_empty() || !q.agent.is_empty() || !q.account.is_empty() { fail .Invalid }
+    if q.body.trim().is_empty() || q.body.len() > wire.PROMPT_LIMIT || q.body.contains("\0") { fail .Body }
+    if q.thread != 0 {
+        require_open(db, q.thread)?
+        let _ = one(db, "SELECT id FROM threads WHERE id=? AND project=?", ["${q.thread}", "${q.project}"])?
+    }
+    let selected = targets(q, Principal { thread: q.thread })?
+    let dest = thread(db, q, now)?
+    let note = wire.Request { project: q.project, thread: dest.thread, body: q.body.clone(), agents: move selected,
+        claude_account: q.claude_account.clone(), codex_account: q.codex_account.clone() }
+    for provider in ["claude", "codex"] {
+        let name = if provider == "claude" { q.claude_account.clone() } else { q.codex_account.clone() }
+        if name.is_empty() { continue }
+        let _ = select_login(db, wire.Request { project: q.project, thread: dest.thread,
+            agent: provider.clone(), account: move name })?
+    }
+    let created = save_private_draft(db, note)?
+    if !created.ok { fail .Storage }
+    created
+}
+
 // An optional owner-only extension. An older desktop can still open this
 // profile. No table is installed or queried on a guest connection.
 priv fn has_private_drafts(db: u64) -> bool needs { Native } fails { Issue } {

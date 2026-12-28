@@ -1,0 +1,60 @@
+namespace point
+
+test "a fresh thread receives only the selected private draft and provider accounts, never a job" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-fork")?
+        defer tmp.close_quiet()
+        let home = tmp.join("private/profile")?
+        let dir = tmp.join("project")?
+        std.sys.Fs.create_dir(dir)?
+        let original = setup_test(home, dir, false)
+        let project = request(wire.Request { op: "list" }, home, false).projects[0].id
+        let note = wire.Request { op: "save_draft", project, thread: original, body: "Keep this prompt." }
+        assert request(note, home, false).ok
+        let body = "src/queue.ts, line 15\n```ts\nreturn wake(π);\n```\n"
+        let q = wire.Request { op: "fork_draft", project, thread: original, title: "Follow up on the queue",
+            body: body.clone(), agents: ["codex", "claude"], claude_account: "work", codex_account: "backup" }
+        let made = request(q, home, false)
+        assert made.ok && made.thread != original && made.project == project && made.draft_version == 1
+        assert made.draft_body.is_empty() && made.jobs.is_empty()
+        let read = wire.Request { op: "read", thread: made.thread }
+        let normal = request(read, home, false)
+        assert normal.draft_body.is_empty() && normal.lines.is_empty() && normal.grants.is_empty() && normal.jobs.is_empty()
+        read.resume_draft = true
+        let restored = request(read, home, false)
+        assert restored.ok && restored.draft_body == body && restored.draft_agents == q.agents
+        assert !restored.draft_changed && restored.claude_account == "work" && restored.codex_account == "backup"
+        read.thread = original
+        let kept = request(read, home, false)
+        assert kept.draft_body == "Keep this prompt." && kept.codex_account.is_empty() && kept.claude_account.is_empty()
+        assert request(wire.Request { op: "fleet" }, home, false).jobs.is_empty()
+    }
+}
+
+test "invalid or guest handoffs do not create a thread" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-fork-reject")?
+        defer tmp.close_quiet()
+        let home = tmp.join("private/profile")?
+        let dir = tmp.join("project")?
+        std.sys.Fs.create_dir(dir)?
+        let original = setup_test(home, dir, false)
+        let list = wire.Request { op: "list" }
+        let before = request(list, home, false)
+        let q = wire.Request { op: "fork_draft", project: before.projects[0].id, thread: original,
+            title: "No destination", body: "quote", agents: ["codex"] }
+        assert !request(q, home, true).ok
+        q.claude_account = "incorrect"
+        assert !request(q, home, false).ok
+        q.claude_account = ""
+        q.body = "a".repeat(wire.PROMPT_LIMIT + 1)
+        assert !request(q, home, false).ok
+        q.body = "quote"
+        q.thread += 1000
+        assert !request(q, home, false).ok
+        q.thread = original
+        q.token = "guest"
+        assert !request(q, home, false).ok
+        assert request(list, home, false).threads.len() == before.threads.len()
+    }
+}
