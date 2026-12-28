@@ -1,0 +1,12 @@
+# Build output, isolated toolchains and local replay state
+/.tools/
+/.work/
+/dist/
+/node_modules/
+**/target/
+**/.blood/
+/blood/audit.jsonl
+*.log
+.DS_Store
+.env
+.env.*
