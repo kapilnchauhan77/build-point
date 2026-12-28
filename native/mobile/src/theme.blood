@@ -82,5 +82,13 @@ priv fn theme() -> str {
     .button.stop{background:#ffab99;color:#370d04}
     .discard{text-align:center;margin:-12px 0 24px}
     @media(max-width:390px){.agents{grid-template-columns:1fr}}
+    @media(max-width:279px){
+      main{padding-inline:12px}
+      header,nav{flex-wrap:wrap}
+      .brand{gap:6px;font-size:1rem}
+      .tasks{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;padding:12px}
+      .tasks span{grid-column:1;margin-left:0}
+      .tasks b{grid-area:1/2/3/3}
+    }
     """
 }
