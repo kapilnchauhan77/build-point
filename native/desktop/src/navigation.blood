@@ -171,6 +171,9 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     if review_page(s) { review_shortcuts(s, mut v) }
     else if s.page == .Reader {
         v.key(.Char('w'), ui.Mods { cmd: true, shift: true }, .WrapSource(s.serial))
+        if !guest(s) && !s.reader.buffer.range.empty() {
+            v.key(.Char('n'), ui.Mods { cmd: true, shift: true }, .ForkSource(s.serial))
+        }
         if !s.reader.buffer.read_only { v.key(.Char('s'), mods, .SaveFile(s.serial)) }
         if s.reader.buffer.finding || s.reader.buffer.locating {
             v.key(.Escape, ui.Mods {}, .Code { serial: s.serial, edit: .Escape })

@@ -1,0 +1,127 @@
+namespace studio
+
+// Only the owner can create a thread. Nothing here publishes a message or
+// submits a job. Account and recipient choices are local to this new draft.
+priv struct Handoff {
+    project: u64 = 0
+    source: u64 = 0
+    label: str = ""
+    body: str = ""
+    agents: Vec<str> = []
+    claude: str = ""
+    codex: str = ""
+}
+
+priv fn preparing(s: State) -> bool {
+    s.page == .Thread && !guest(s) && !s.ended && s.project != 0 &&
+        s.handoff.project == s.project && s.handoff.source == s.thread && !s.handoff.body.is_empty()
+}
+
+priv fn prepare_excerpt(mut s: State, label: Excerpt, body: str, mut cmds: ui.Cmds<Msg>) {
+    if guest(s) || s.ended || s.project == 0 || locked(s) || s.deferred_archive || body.trim().is_empty() { return }
+    let draft = format_excerpt(label, body)
+    if draft.len() > wire.PROMPT_LIMIT {
+        s.notice = "That selection won’t fit. Select fewer lines."
+        return
+    }
+    let heading_text = "${label.source}, ${label.where}"
+    let title = short(heading_text.replace("\t", " ").replace("\n", " ").replace("\r", " "), 132)
+    let c = if s.loading_logins { "" } else { s.claude.clone() }
+    let x = if s.loading_logins { "" } else { s.codex.clone() }
+    show(mut s, .Thread)
+    s.handoff = Handoff { project: s.project, source: s.thread, label: move heading_text,
+        body: move draft, claude: move c, codex: move x }
+    s.title = move title
+    focus_entry(s, mut cmds)
+}
+
+priv fn fork_source(mut s: State, serial: u64, mut cmds: ui.Cmds<Msg>) {
+    if s.page != .Reader || !reader_allowed(s, serial) || file_dirty(s) || saving_file(s) { return }
+    let .Some(pick) = code_pick(s.reader.buffer) else { return }
+    let where = code_location(s.reader, pick.first, pick.last)
+    let lang = if s.reader.language == "Code" { "" } else { s.reader.language.clone() }
+    let label = Excerpt { source: s.reader.source.clone(), where, lang }
+    prepare_excerpt(mut s, label, pick.text, mut cmds)
+}
+
+priv fn cycle_login(s: State, provider_id: str, current: str) -> str {
+    let next = current.is_empty()
+    for value in s.accounts {
+        let .Ok(parts) = try value.split_once("/") else { continue }
+        if parts.before != provider_id { continue }
+        if next { return parts.after.clone() }
+        if parts.after == current { next = true }
+    }
+    ""
+}
+
+priv fn handoff_login(mut s: State, name: str) {
+    if !preparing(s) || locked(s) || !s.handoff.agents.contains(name) { return }
+    if name == "claude" { s.handoff.claude = cycle_login(s, name, s.handoff.claude) }
+    else if name == "codex" { s.handoff.codex = cycle_login(s, name, s.handoff.codex) }
+}
+
+priv fn create_thread(mut s: State) {
+    if s.page != .Thread || guest(s) || locked(s) || s.ended || s.project == 0 { return }
+    if s.title.trim().is_empty() { s.notice = "Give the thread a name."; return }
+    let q = wire.Request { op: "thread", project: s.project, title: s.title.trim() }
+    if !s.handoff.body.is_empty() {
+        if !preparing(s) { return }
+        q.op = "fork_draft"
+        q.thread = s.thread
+        q.body = s.handoff.body.clone()
+        q.agents = s.handoff.agents.clone()
+        if q.agents.contains("claude") { q.claude_account = s.handoff.claude.clone() }
+        if q.agents.contains("codex") { q.codex_account = s.handoff.codex.clone() }
+        for name in q.agents {
+            let account = if name == "codex" { q.codex_account.clone() }
+                else if name == "claude" { q.claude_account.clone() } else { "" }
+            if missing_cli(s, name) || (!account.is_empty() && !s.accounts.contains("$name/$account")) {
+                s.notice = "Pick an available ${agent_label(name)} login or deselect it."
+                return
+            }
+        }
+    }
+    s.pending = move q
+}
+
+priv fn created_handoff(mut s: State, q: wire.Request, r: wire.Response) -> bool {
+    if !preparing(s) || q.thread != s.thread || q.project != s.project || q.body != s.handoff.body ||
+        q.project != r.project || r.thread == q.thread || r.thread == 0 || r.draft_version != 1 ||
+        !q.token.is_empty() || draft_index(s, r.thread) < s.local_notes.len() { return false }
+    switch_to(mut s, r.project, r.thread)
+    s.claude = q.claude_account.clone()
+    s.codex = q.codex_account.clone()
+    s.loading_logins = false
+    s.refresh_logins = !s.claude.is_empty() || !s.codex.is_empty()
+    restore_saved(mut s, wire.Response { project: r.project, thread: r.thread,
+        draft_body: q.body.clone(), draft_agents: q.agents.clone(), draft_version: r.draft_version,
+        claude_account: q.claude_account.clone(), codex_account: q.codex_account.clone() })
+    s.reload = true
+    s.expanded_draft = true
+    true
+}
+
+priv fn new_login(s: State, mut v: ui.View<Msg>, provider_id: str, account: str) {
+    if !s.handoff.agents.contains(provider_id) { return }
+    let alias = if account.is_empty() { "Default" } else { "@$account" }
+    let label = fitted(mut v, alias, 124.0, 13.0, ui.FACE_MEDIUM)
+    command_button(mut v, provider_id, "user-round", "${agent_label(provider_id)}   $label",
+        .HandoffLogin(provider_id.clone()), .Plain, .Hug, 29.0, true)
+}
+
+priv fn handoff_view(s: State, mut v: ui.View<Msg>) {
+    let info = fitted(mut v, s.handoff.label, 490.0, 13.0, ui.FACE_MONO)
+    label(mut v, "from", info, 13.0, PRIMARY, ui.FACE_MONO)
+    help(mut v, "private", "Only your selection goes into the new draft. Nothing sends until you review it.")
+    v.row("recipients", row(5.0)) { mut v =>
+        agent_choices(s, mut v)
+    }
+    if s.handoff.agents.contains("claude") || s.handoff.agents.contains("codex") {
+        v.row("identity", row(8.0)) { mut v =>
+            new_login(s, mut v, "claude", s.handoff.claude)
+            new_login(s, mut v, "codex", s.handoff.codex)
+        }
+        help(mut v, "accounts", "Choose an account above to cycle through saved logins.")
+    }
+}

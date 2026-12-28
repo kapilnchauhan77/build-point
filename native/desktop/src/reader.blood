@@ -98,11 +98,15 @@ priv struct Excerpt {
     lang: str = ""
 }
 
-priv fn insert_excerpt(mut s: State, label: Excerpt, body: str) {
-    let prefix = if s.draft.is_empty() || s.draft.ends_with("\n") { "" } else { "\n" }
+priv fn format_excerpt(label: Excerpt, body: str) -> str {
     let suffix = if body.ends_with("\n") { "" } else { "\n" }
     let fence = fence_for(body)
-    let insert = "$prefix${label.source}, ${label.where}\n$fence${label.lang}\n$body$suffix$fence\n"
+    "${label.source}, ${label.where}\n$fence${label.lang}\n$body$suffix$fence\n"
+}
+
+priv fn insert_excerpt(mut s: State, label: Excerpt, body: str) {
+    let prefix = if s.draft.is_empty() || s.draft.ends_with("\n") { "" } else { "\n" }
+    let insert = "$prefix${format_excerpt(label, body)}"
     if s.draft.len() + insert.len() > wire.PROMPT_LIMIT {
         s.notice = "That selection won’t fit in your draft. Choose fewer lines."
         return
@@ -138,12 +142,22 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
             if can_post(s) && width > 740.0 { label(mut v, "hint", "Select text to add it to your draft", 13.0, SUBTLE) }
         }
         gap(mut v, "gap")
-        command_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
-            if b.finding { .Active } else { .Quiet }, .Hug, 32.0)
-        command_button(mut v, "wrap", "wrap-text", "Wrap", .WrapSource(s.serial),
-            if s.reader.wrapping { .Active } else { .Quiet }, .Hug, 32.0)
-        command_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" },
-            .CopySource(s.serial), .Plain, .Hug, 32.0, true)
+        let fork = selected && !guest(s) && s.project != 0 && !s.deferred_archive
+        if fork && width < 810.0 {
+            icon_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
+                if b.finding { .Active } else { .Quiet })
+            icon_button(mut v, "wrap", "wrap-text", "Wrap long lines", .WrapSource(s.serial),
+                if s.reader.wrapping { .Active } else { .Quiet })
+            icon_button(mut v, "copy", "copy", "Copy selection", .CopySource(s.serial), .Plain)
+        } else {
+            command_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
+                if b.finding { .Active } else { .Quiet }, .Hug, 32.0)
+            command_button(mut v, "wrap", "wrap-text", "Wrap", .WrapSource(s.serial),
+                if s.reader.wrapping { .Active } else { .Quiet }, .Hug, 32.0)
+            command_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" },
+                .CopySource(s.serial), .Plain, .Hug, 32.0, true)
+        }
+        if fork { command_button(mut v, "fork", "square-pen", "New thread", .ForkSource(s.serial), .Plain, .Hug, 32.0, true) }
         if can_post(s) && selected {
             command_button(mut v, "quote", "quote", "Add to draft", .QuoteCode(s.serial), .Primary, .Hug, 32.0)
         }

@@ -10,7 +10,7 @@ priv fn agent_icon(name: str) -> str {
 
 priv fn chip(s: State, mut v: ui.View<Msg>, name: str, _w: f32 = 0.0) {
     if !can_run(s, name) { return }
-    let active = s.targets.contains(name)
+    let active = if preparing(s) { s.handoff.agents.contains(name) } else { s.targets.contains(name) }
     let missing = missing_cli(s, name)
     let tone: Tone = if active { .Active } else { .Quiet }
     let style = button_style(mut v, tone)

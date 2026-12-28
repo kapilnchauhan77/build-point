@@ -12,6 +12,7 @@ priv enum Msg {
     Context { action: ContextAction }
     Code { serial: u64, edit: CodeEdit },
     WrapSource { serial: u64 },
+    ForkSource { serial: u64 }, HandoffLogin { name: str },
     ReadSource { id: u64, start: u64, end: u64 }, QuoteCode { serial: u64 }, CopySource { serial: u64 },
     FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
     Highlight { mark: Passage }, ClearMark, EndMark, QuoteMark, CopyMark,
@@ -57,6 +58,7 @@ priv struct State {
     context_version: u64 = 0
     reader: Reader = Reader {}
     review: TextReview = TextReview {}
+    handoff: Handoff = Handoff {}
     serial: u64 = 0
     local_notes: Vec<DeskDraft> = []
     copy_until: u64 = 0
@@ -233,6 +235,7 @@ priv fn show(mut s: State, page: Page) {
     if page == .Files && (guest(s) || s.ended || s.project == 0) { return }
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
+        s.handoff = Handoff {}
         if review_page(s) { s.review = TextReview {} }
         close_context(mut s)
         if s.page == .Messages || (s.messages.busy && s.page == .Chat) { forget_messages(mut s) }
@@ -320,6 +323,7 @@ priv fn restore_draft(mut s: State) {
 
 priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
+        s.handoff = Handoff {}
         s.review = TextReview {}
         close_context(mut s)
         forget_messages(mut s)
@@ -537,6 +541,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.page == .Reader { cmds.focus(code_id(reader_parent(s))) }
         },
         .QuoteCode { serial } => quote_code(mut s, serial),
+        .ForkSource { serial } => fork_source(mut s, serial, mut cmds),
+        .HandoffLogin { name } => handoff_login(mut s, name),
         .WrapSource { serial } => if s.page == .Reader && reader_allowed(s, serial) {
             s.reader.wrapping = !s.reader.wrapping
             s.reader.buffer.left = 0
@@ -605,6 +611,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Expand { id } => if !guest(s) { expand_project(mut s, id) },
         .NewThread { project } => if !guest(s) && !locked(s) {
+            if preparing(s) { s.handoff = Handoff {}; s.title = "" }
             if project == 0 { show(mut s, .Project) }
             else {
                 if s.project != project { switch_to(mut s, project, 0) }
@@ -684,7 +691,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .InspectLink { id, index } => inspect_link(mut s, id, index),
         .InspectSources { id } => inspect_link(mut s, id, 0, true),
         .CopyDraft => if (s.page == .Preview || s.page == .Chat) && can_post(s) { s.copy_now = s.draft.clone() },
-        .Agent { name } => if can_run(s, name) {
+        .Agent { name } => if preparing(s) && can_run(s, name) {
+            if locked(s) { return }
+            if missing_cli(s, name) && !s.handoff.agents.contains(name) {
+                s.notice = "${agent_label(name)} CLI missing. Use Check CLIs in Accounts."
+            } else { toggle(mut s.handoff.agents, name); s.notice = "" }
+        } else if can_run(s, name) {
             if missing_cli(s, name) && !s.targets.contains(name) {
                 s.notice = "${agent_label(name)} CLI not found. Install it, then refresh Accounts."
             } else { toggle(mut s.targets, name); s.client = "" }
@@ -718,9 +730,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CreateProject => if !locked(s) && !guest(s) {
             s.pending = wire.Request { op: "project", title: s.title.trim(), path: s.path.trim(), write: s.writable }
         },
-        .CreateThread => if !locked(s) && !guest(s) {
-            s.pending = wire.Request { op: "thread", project: s.project, title: s.title.trim() }
-        },
+        .CreateThread => create_thread(mut s),
         .Invite => if !locked(s) && !guest(s) && s.page == .Share {
             share(mut s)
             if s.name.trim().is_empty() { focus_entry(s, mut cmds) }

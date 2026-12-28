@@ -1,0 +1,66 @@
+namespace studio
+
+test "a file selection can seed a fresh private thread without changing the draft, agent or account in the old one" {
+    let s = sample_file(true)
+    s.draft = "original prompt"
+    s.targets = ["navigator"]
+    s.accounts = ["codex/team", "codex/tests", "claude/profile"]
+    s.codex = "team"
+    s.claude = "profile"
+    s.reader.buffer.range = ui.FieldSelection { anchor: 5, caret: 0 }
+    let serial = s.serial
+    event(mut s, .ForkSource(serial))
+    assert preparing(s) && s.title == "src/large.ts, line 1" && s.handoff.agents.is_empty()
+    event(mut s, .Agent("codex"))
+    event(mut s, .HandoffLogin("codex"))
+    event(mut s, .Agent("claude"))
+    assert s.codex == "team" && s.handoff.codex == "tests" && s.targets == ["navigator"]
+    event(mut s, .Title("Investigate recovery"))
+    event(mut s, .CreateThread)
+    let q = next_request(mut s, 0)
+    assert q.project == 8 && q.thread == 4 && q.op == "fork_draft"
+    assert q.body == "src/large.ts, line 1\n```TypeScript\nhello\n```\n"
+    assert q.agents == ["codex", "claude"] && q.codex_account == "tests" && q.claude_account == "profile"
+    assert q.title == "Investigate recovery" && q.client.is_empty() && !q.write
+    assert receive(mut s, q, wire.Response { ok: true, thread: 9, project: 8, draft_version: 1 }, 100)
+    assert s.page == .Chat && s.thread == 9 && s.draft == q.body && s.targets == q.agents
+    assert s.expanded_draft && s.claude == "profile" && s.codex == "tests" && s.pending.op.is_empty()
+    assert s.handoff.body.is_empty() && s.local_notes.len() == 1 && s.local_notes[0].due == 0
+    switch_to(mut s, 8, 4)
+    assert s.draft == "original prompt" && s.targets == ["navigator"] && s.codex == "team"
+    event(mut s, .ForkSource(serial))
+    assert s.page == .Chat && s.pending.op.is_empty()
+}
+
+test "leaving the preparation form discards only the temporary selection" {
+    let s = sample_file(true)
+    s.reader.buffer.range = ui.FieldSelection { anchor: 0, caret: 5 }
+    s.draft = "First"
+    event(mut s, .ForkSource(s.serial))
+    event(mut s, .Agent("review"))
+    event(mut s, .Back)
+    assert s.page == .Chat && s.handoff.body.is_empty() && s.draft == "First" && s.targets.is_empty()
+    event(mut s, .CreateThread)
+    assert s.pending.op.is_empty()
+    event(mut s, .NewThread(8))
+    event(mut s, .Title("Plain thread"))
+    event(mut s, .CreateThread)
+    assert s.pending.op == "thread" && s.pending.body.is_empty() && s.pending.agents.is_empty()
+}
+
+test "guest readers and unavailable provider aliases cannot be used for handoff" {
+    let s = sample_file(false)
+    s.reader.buffer.range = ui.FieldSelection { anchor: 0, caret: 4 }
+    s.token = "guest"
+    event(mut s, .ForkSource(s.serial))
+    assert !preparing(s)
+    s.token = ""
+    s.claude = "removed"
+    event(mut s, .ForkSource(s.serial))
+    event(mut s, .Agent("claude"))
+    event(mut s, .CreateThread)
+    assert s.pending.op.is_empty() && s.notice.contains("login")
+    event(mut s, .HandoffLogin("claude"))
+    event(mut s, .CreateThread)
+    assert s.pending.op == "fork_draft" && s.pending.claude_account.is_empty()
+}

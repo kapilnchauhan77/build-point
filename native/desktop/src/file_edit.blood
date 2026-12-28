@@ -20,7 +20,7 @@ priv fn saving_file(s: State) -> bool {
 priv fn navigates_away(msg: Msg) -> bool {
     if msg is .Browse { action } { return action is .Compare | .ViewFile }
     msg is .RequestExit | .Back | .Show | .NewThread | .Cycle | .Open | .Project | .Share | .SearchProject |
-        .Detail | .Join | .Leave | .QuoteCode | .Archive | .InspectLink | .InspectSources | .SearchMessages
+        .Detail | .Join | .Leave | .QuoteCode | .ForkSource | .Archive | .InspectLink | .InspectSources | .SearchMessages
 }
 
 priv fn begin_edit(mut s: State, serial: u64, mut cmds: ui.Cmds<Msg>) {
@@ -97,7 +97,7 @@ priv fn discard_edits(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.reader.just_saved = false
     s.notice = ""
     // A selection from discarded changes no longer identifies saved lines.
-    if s.resume_after is .Some(.QuoteCode { .. }) {
+    if s.resume_after is .Some(.QuoteCode { .. }) || s.resume_after is .Some(.ForkSource { .. }) {
         s.resume_after = .None
         s.notice = "Changes discarded. Select the saved lines to add to your draft."
         return

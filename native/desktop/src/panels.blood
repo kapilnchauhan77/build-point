@@ -34,12 +34,16 @@ priv fn entry(s: State, mut v: ui.View<Msg>) {
             },
             .Thread => {
                 title(mut v, "head", short(project_name(s, s.project), 44), 19.0)
-                help(mut v, "hint", "A thread keeps its messages, participants and agent sessions together.")
+                if !preparing(s) { help(mut v, "hint", "A thread keeps its messages, participants and agent sessions together.") }
                 let spec = field(mut v)
                 v.field("topic", "Name this thread", s.title, spec, |move text| .Title(move text))
                 v.on_key(.Enter, ui.Mods {}, .CreateThread)
+                if preparing(s) { handoff_view(s, mut v) }
                 v.row("cta", row()) { mut v =>
-                    action(mut v, "create", "Create thread", .Fixed(145.0), .CreateThread, .Primary, 38.0)
+                    if preparing(s) {
+                        action(mut v, "create", "Create with draft", .Fixed(158.0), .CreateThread, .Primary, 38.0)
+                        action(mut v, "cancel", "Cancel", .Fixed(92.0), .Back, .Quiet, 38.0)
+                    } else { action(mut v, "create", "Create thread", .Fixed(145.0), .CreateThread, .Primary, 38.0) }
                 }
             },
             .Join => {

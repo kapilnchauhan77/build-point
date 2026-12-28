@@ -212,6 +212,10 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             switch_to(mut s, r.project, r.thread)
             s.reload = true
         },
+        "fork_draft" => {
+            s.reload = true
+            if !created_handoff(mut s, q, r) { s.notice = "Reopen the new thread to review the saved draft." }
+        },
         "select_login" => {
             if guest(s) || q.thread != s.thread || q.project != s.project ||
                 r.thread != q.thread || r.project != q.project { return false }
