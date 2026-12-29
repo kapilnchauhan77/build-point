@@ -32,6 +32,8 @@ Long drafts grow as you type. To correct one occurrence, expand the prompt and u
 
 Open a thread and focus the prompt. Enter sends by default. Shift+Enter adds a line. To write longer requests, click **Enter to send** below the prompt. Enter now adds a line and Ctrl+Enter sends. Click the shortcut again to switch back. This preference persists for the local owner. In **Expand**, Enter always adds a line. Use Command in place of Ctrl on macOS. Check the recipients in **Preview** before sending.
 
+To undo a phrase, press Ctrl+Z. Ctrl+Shift+Z brings it back. Adjacent typing, including spaces, forms one step for up to 64 characters. A pause longer than 750 ms, moving the cursor, pasting or starting a new line starts a separate edit. If you select a heading and type over it, undo can restore the original heading in one step.
+
 Everyone in a shared thread can see what you send, even when no agent is selected. As the owner, choose **Private thread** or press Ctrl+Shift+N to start a separate thread in the same project. Enter a name and choose any agents again. If you have an unsent draft, the new thread gets a copy. The original stays unsent in the shared composer. No guests, message history or running jobs carry over.
 
 **Working on two tasks with the same agent?** Select the agent, type the second prompt and choose **Parallel** or press Ctrl+Shift+R. Confirm the title, recipients and accounts, then choose **Create with draft**. Check the copy and press Ctrl+Enter to send it. The new thread has its own provider sessions and no guests. Agents in that thread always have read-only access, even in projects where Codex can edit. The original draft stays unsent. Use **Fleet & tasks** to monitor or cancel either job. Concurrent readers can run together. A project write waits for readers and blocks later readers. Messages to the same agent and login in one thread still run in order.
@@ -45,6 +47,8 @@ Select text in a reply or open a code block in the reader. **Add to draft** carr
 If you already have a line number, press Ctrl+J and type `src/main.py:96` in **Files**. Press Enter to open the matching file. Add a column with `:96:5` or select a range with `:96-105`. If several files match, pick the one you mean. In an open file, choose **Go to line** in the footer or press Ctrl+G.
 
 **Writing with a file open?** Choose **Thread** in a project file to return to your draft. Click the filename near the thread title to go back to the selection. A narrow window shows a file icon. Ctrl+Shift+L switches both ways. The window keeps one position for this thread. Build Point reads the file again each time. If the content changed, it opens at the start for review. Save or discard unsaved edits before switching.
+
+To check a fix in a trusted writable project, choose **Checks** above the file. Review and run your command. Click the filename by **Project checks** to reopen the same lines. **Back to check** restores the output and its selection. Each new run still needs approval.
 
 Paste a phrase into **Find** to search across line breaks and tabs in a thread, expanded draft or file. The search field shows line breaks as `\n` and tabs as `\t`. Pasting the two literal characters `\n` instead searches for those characters. Search across all threads takes a single line.
 
@@ -64,7 +68,7 @@ To ask another agent about specific lines, select them in the reader or a comple
 
 In **Files → Changes**, choose **Review together** to compare related changes in one read-only document. A file filter limits the review to matching paths. Select lines across files and choose **Add to draft** to include the filenames and signed changes. Use **Full diff** on a file to inspect all of its changes or preview an undo. **Thread** returns directly to the original draft. The back arrow returns to the file list.
 
-After running a local check, choose **Review rerun** to confirm the command and folder again. You can compare three neighboring results at once. Open any of the six most recent runs to search or quote its output. See [local checks](native/check/README.md) for when results are cleared.
+After running a local check, choose **Review rerun** to confirm the command and folder again. **Recent checks** shows up to six completed runs from this thread, even if you edited the command. Select a run number to find it in the log. Press Escape to get back to your original output. See [local checks](native/check/README.md) for quoting and retention.
 
 | Shortcut on Linux | Action |
 | --- | --- |
@@ -82,9 +86,10 @@ After running a local check, choose **Review rerun** to confirm the command and 
 | Ctrl+Shift+N | Start a private thread from a shared prompt, selected source or selected check output |
 | Ctrl+Shift+P in a project file | Pick a second file or close the snapshot |
 | Ctrl+Shift+I with two selections | Add both cited excerpts to the draft |
-| Ctrl+Shift+L | Switch between a thread’s draft and its most recent project file |
+| Ctrl+Shift+L | Switch between a thread’s draft and its last project file, or return to that file from a completed check |
 | Ctrl+Shift+D in Changes | Review the matching files together |
 | Ctrl+Shift+J | Switch from project files to Checks, or from a completed check to Changes |
+| Ctrl+Shift+H in Checks | Show or hide recent checks for this thread |
 | Ctrl+R on a completed check or an empty check in the same project | Review the last command and give fresh approval before running |
 | Ctrl+Shift+W | Toggle line wrapping in the reader or file editor |
 | Ctrl+Shift+U | Preview undoing a single unstaged change in a diff |

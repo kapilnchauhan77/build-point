@@ -1,6 +1,6 @@
 namespace studio
 
-priv const APP_VERSION: str = "Build Point Native 0.6.0-preview.9"
+priv const APP_VERSION: str = "Build Point Native 0.6.0-preview.10"
 
 priv fn windows(s: State, mut shell: ui.app.Shell<ui.app.Main, Msg>) {
     shell.window_with(ui.app.MAIN, "Build Point Native", ui.app.WindowSpec {
