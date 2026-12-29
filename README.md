@@ -66,7 +66,9 @@ When space allows, two earlier short runs appear side by side above the current 
 
 Paste a phrase into **Find** to search across line breaks and tabs in a thread, expanded draft or file. The search field shows line breaks as `\n` and tabs as `\t`. Pasting the two literal characters `\n` instead searches for those characters. Search across all threads takes a single line.
 
-Thread search starts in the newest matching message. Look for the current match in amber and neighboring matches in teal. Within a message, whole identifiers come first, from the last occurrence up. For example, `P2` comes before the substring in `P20`. All substring matches are still eligible. The search retains up to 512 results. Choose **Search older** to look beyond the loaded messages. A failed search in the file reader clears the highlighted selection.
+Thread search starts in the newest matching message. **1** marks the oldest retained match. Build Point centers the amber match where space allows and highlights neighboring matches in teal. A match beyond a long message's preview opens a short excerpt. Choose **Read full** for the complete message.
+
+Press Enter for the next result or Shift+Enter to go back. Within a message, whole identifiers come first, from the last occurrence up. For example, `P2` comes before the substring in `P20`, so the numbers can jump. The search retains up to 512 results. Choose **Search older** to look beyond the loaded messages. A failed search in the file reader clears the highlighted selection.
 
 When local projects share a name, look for a folder hint or project number. Press Ctrl+K and type part of the folder name to narrow the list.
 
@@ -84,7 +86,7 @@ To ask another agent about specific lines, select them in the reader or a comple
 
 In **Files → Changes**, choose **Review together** to compare related changes in one read-only document. A file filter limits the review to matching paths. Select lines across files and choose **Add to draft** to include the filenames and signed changes. Use **Full diff** on a file to inspect all of its changes or preview an undo. **Thread** returns directly to the original draft. The back arrow returns to the file list.
 
-After running a local check, choose **Review rerun** to confirm the command and folder again. **Recent checks** shows up to six completed runs from this thread, even if you edited the command. Select a run number to find it in the log. Press Escape to get back to your original output. See [local checks](native/check/README.md) for quoting and retention.
+After running a local check, choose **Review rerun** to see the command and folder again. If space allows, the review shows up to two previous results from this thread. Check the arguments, then click **Run check**. For a repeat run you can press Ctrl+R in the review to focus **Run check**, then press Space to approve. **Recent checks** shows up to six completed runs from this thread, even if you edited the command. Select a run number to find it in the log. Press Escape to return to your original output. See [local checks](native/check/README.md) for quoting and retention.
 
 | Shortcut on Linux | Action |
 | --- | --- |
@@ -150,7 +152,7 @@ In **Join shared thread**, choose **Check access** to test SSH before joining. W
 | [Accounts](native/profiles/README.md) | Separate Claude and Codex sign-ins per agent. The app saves references to existing provider folders. |
 | Threads | Viewers can read and see the number of active tasks. Contributors can also post and run permitted offline scans. The owner reviews a guest's exact message before dispatching it to an external provider. |
 | Fleet | Inspect local tasks and check a configured SSH peer. Active counts include work beyond the 80 visible rows. Running and queued tasks take priority over finished work. |
-| [Mobile](native/mobile/README.md) | Pair an owner phone with a one-use code to approve work, watch tasks and cancel jobs. Try the flow in a private mobile window on the host. Give guests separate invitations. |
+| [Mobile](native/mobile/README.md) | Pair an owner phone with a one-use code to approve work, watch tasks and cancel jobs. Type below an answer, review your exact question and paired login, then send it read-only. Give guests separate invitations. |
 | [Project checks](native/check/README.md) | In a trusted writable project, preview a command, inspect its arguments and run it as the local owner. Commands can modify files and use the network. Guests and agents have no access to this control. |
 | [Event bots](native/autopilot/README.md) | Watch Git and task changes, post context, optionally queue offline scans. |
 | [Skills and plugins](native/extensions/README.md) | Preview skill text and manually run trusted local executables. |
