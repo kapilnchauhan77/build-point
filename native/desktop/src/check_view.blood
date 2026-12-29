@@ -15,6 +15,10 @@ priv fn check_shortcuts(s: State, mut v: ui.View<Msg>) {
     if s.check.phase == .Finished && check_current(s, s.serial) {
         v.key(.Char('j'), ui.Mods { cmd: true, shift: true }, check_cmd(s, .Changes))
         if !history_open(s) { v.key(.Char('r'), primary_mod(), check_cmd(s, .Repeat)) }
+    } else if can_focus_run(s) {
+        // Repeating the shortcut can only move focus. Execution still
+        // requires a separate click or Space on the current Run button.
+        v.key(.Char('r'), primary_mod(), check_cmd(s, .FocusRun))
     } else if !history_open(s) && offer_command(s) {
         v.key(.Char('r'), primary_mod(), check_cmd(s, .ReviewLast))
     }
@@ -64,24 +68,35 @@ priv fn check_entry(s: State, mut v: ui.View<Msg>, width: f32) {
 
 priv fn check_ready_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32) needs { ui.WindowHost } {
     let compact = width < 560.0
+    let count = repeat_count(s)
+    let ready = check_can_run(s)
+    let sheet = height - if compact && ready { 185.0 } else { 157.0 }
     v.row("summary", ui.Box { h: .Fixed(34.0), align: .Center, gap: 8.0 }) { mut v =>
-        title(mut v, "title", "Review command", if compact { 16.0 } else { 18.0 })
+        title(mut v, "title", if count > 0 { "Review rerun" } else { "Review command" }, if compact { 16.0 } else { 18.0 })
         gap(mut v, "sp")
         let n = s.check.remaining
         let limit = check_limit(s.check.timeout_ms)
         let expires = if compact { "$limit limit  ·  Confirm in $n s" } else { "$limit limit   ·   Confirm within $n s" }
         label(mut v, "expires", expires, if compact { 12.0 } else { 13.0 }, MUTED)
     }
+    if count > 0 {
+        let room = sheet - repeat_plan_height(s, mut v, width)
+        sheet -= repeat_summaries(s, mut v, width, room, count)
+    }
     let trust = if compact { "Runs as you. Can change files and use the network." }
         else { "Runs as you. Project scripts can change files and use the network." }
     label(mut v, "trust", trust, if compact { 13.0 } else { 14.0 }, WARNING)
-    help(mut v, "details", if compact { "Check the folder and each quoted argument." }
-        else { "Check the working folder and every argument. Quotes show the exact boundaries." })
-    let ready = check_can_run(s)
-    let keys = "Click Run check or focus it and press Space."
+    if count > 0 {
+        label(mut v, "details", "Next run · Folder and quoted arguments", 13.5, TEXT, ui.FACE_SEMIBOLD)
+    } else {
+        help(mut v, "details", if compact { "Check the folder and each quoted argument." }
+            else { "Check the working folder and every argument. Quotes show the exact boundaries." })
+    }
+    let keys = if can_focus_run(s) { "${shortcut("R")} focuses Run check. Space runs it." }
+        else { "Click Run check or focus it and press Space." }
     // On a narrow tile, reserve a separate line for the keyboard hint.
     // Keep the full confirmation row below the scrollable argument list.
-    review_sheet(s, mut v, width, height - if compact && ready { 185.0 } else { 157.0 })
+    review_sheet(s, mut v, width, sheet)
     if compact && ready { label(mut v, "hint", keys, 12.5, MUTED) }
     v.row("confirm", row(10.0)) { mut v =>
         action(mut v, "edit", "Edit command", .Fixed(134.0), check_cmd(s, .Edit), .Plain, 38.0)
@@ -101,22 +116,28 @@ priv fn check_ready_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32)
     }
 }
 
-priv fn check_busy(s: State, mut v: ui.View<Msg>, width: f32) {
+priv fn check_busy(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
     let preparing = s.check.phase == .Preparing
     let stopping = s.check.phase == .Stopping
-    let phase = if preparing { "Preparing review…" } else if stopping { "Cancelling…" } else { "Running check" }
+    let phase = if preparing { "Preparing review…" } else if stopping { "Cancelling…" }
+        else if s.check.phase == .Starting { "Starting check…" } else { "Running check" }
     let elapsed = check_time(s.check.elapsed_ms)
     let budget = check_limit(s.check.timeout_ms)
     v.row("head", row(12.0)) { mut v =>
         title(mut v, "name", phase, 18.0)
-        if !preparing { label(mut v, "time", "$elapsed  /  $budget", 13.0, MUTED) }
+        if !preparing && width >= 465.0 { label(mut v, "time", "$elapsed  /  $budget", 13.0, MUTED) }
         gap(mut v, "gap")
         if !stopping {
             action(mut v, "stop", if preparing { "Cancel" } else { "Cancel check" }, .Fixed(134.0),
                 check_cmd(s, if preparing { .Edit } else { .Cancel }), .Danger, 36.0)
         }
     }
-    if preparing { help(mut v, "intro", "Checking the project and resolving the program. Nothing has run."); return }
+    if preparing {
+        let _ = repeat_summaries(s, mut v, width, height - 100.0, repeat_count(s))
+        help(mut v, "intro", "Resolving the program. This run still needs your approval.")
+        return
+    }
+    if width < 465.0 { label(mut v, "time", "$elapsed  /  $budget", 13.0, MUTED) }
     let used = std.num.min(1.0, s.check.elapsed_ms.to_f32() / s.check.timeout_ms.to_f32())
     let track = fill(mut v, EDGE, 2.0)
     v.row("time-bar", ui.Box { style: track, h: .Fixed(4.0) }) { mut v =>
@@ -260,7 +281,7 @@ priv fn check_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowH
             .Input => check_entry(s, mut v, width),
             .Ready => check_ready_view(s, mut v, width, height),
             .Finished => check_result(s, mut v, width, height),
-            _ => check_busy(s, mut v, width),
+            _ => check_busy(s, mut v, width, height),
         }
     }
 }

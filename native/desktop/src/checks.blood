@@ -8,7 +8,7 @@ priv enum CheckPhase { Input, Preparing, Ready, Starting, Running, Stopping, Fin
 
 priv enum CheckAction {
     Text { value: str }, Timeout, Preview, Edit, Repeat, Compare, Inspect { index: u64 }
-    Run, Cancel, Copy, Quote, Fork, Hint, Focus, Changes, Clear
+    Run, Cancel, Copy, Quote, Fork, Hint, Focus, FocusRun, Changes, Clear
     ReviewLast, ForgetLast, History, Jump { index: u64 }
 }
 
@@ -256,6 +256,9 @@ priv fn check_action(mut s: State, serial: u64, move action: CheckAction, mut cm
         },
         .Cancel => if phase == .Starting || phase == .Running { s.check.phase = .Stopping },
         .Focus => if check_text(s, serial) { review_focus(s, mut cmds) },
+        .FocusRun => if can_focus_run(s) {
+            cmds.focus(review_parent(s).child("confirm").child("run"))
+        },
         .Hint => if phase == .Ready { s.notice = "Click Run check or press Space while that button is focused." },
         .Copy => if phase == .Finished && check_text(s, serial) && !code_missed(s.review.buffer) {
             if code_pick(s.review.buffer) is .Some(pick) { s.copy_now = pick.text.clone() }

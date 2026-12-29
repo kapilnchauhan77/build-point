@@ -35,7 +35,16 @@ check** restores the completed result with its search and selection.
 Ctrl+Shift+J switches between the two views. Use Command on macOS.
 Returning does not run the command again. Choose **Review rerun** or press
 Ctrl+R on a finished check to review the command and directory again. You
-still need to choose **Run check**. Up to two summaries show the last
+still need to choose **Run check**.
+
+When you review the same command again, up to two earlier results from
+this thread appear above the new folder and arguments. Long argument
+lists take priority over earlier output. Check the plan, then click
+**Run check**. To use the keyboard, press Ctrl+R again to focus
+**Run check**, then press Space to confirm. The shortcut alone never
+starts a process.
+
+On completed checks, up to two summaries show the last
 lines of neighboring runs above the current result. Choose **See previous**,
 **See latest** or a run number to search or quote a different result.
 Changing the command or timeout begins a fresh comparison.

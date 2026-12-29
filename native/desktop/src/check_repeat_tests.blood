@@ -1,0 +1,213 @@
+namespace studio
+
+priv fn repeat_fixture() -> State {
+    let s = check_sample()
+    check_finish(mut s, wire.CheckResponse { state: "failed", elapsed_ms: 51,
+        output: "PASS dates\nFAIL orders / expected 9, got 8\n1 of 2 passed\n" })
+    event(mut s, check_cmd(s, .Repeat))
+    check_finish(mut s, wire.CheckResponse { state: "passed", elapsed_ms: 47,
+        output: "PASS dates\nPASS orders\n2 of 2 passed\n" })
+    event(mut s, check_cmd(s, .Inspect(0)))
+    s
+}
+
+test "repeat review separates quoted arguments from completed checks and never treats a repeated key as approval" {
+    provide { ui.WindowHost } {
+        for source in [false, true] {
+            let s = if source { file_check_sample(true, 1) } else { repeat_fixture() }
+            let old = s.serial
+            let w = ui.Scene.open<Msg>(4096, 941.0, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let initial = if source { reader_parent(s) } else { review_parent(s) }
+            w.input_with(mut s, .Focus { id: code_id(initial) }, check_window_test_draw, composer_test_on)
+            w.input_with(mut s, .Key { key: .Char('r'), mods: primary_mod() }, check_window_test_draw, composer_test_on)
+            assert s.check.phase == .Preparing && s.serial != old && repeat_count(s) == 2 && !history_open(s)
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let root = review_parent(s)
+            assert w.rect_of(root.child("prior")).is_some() && w.rect_of(root.child("confirm")).is_none()
+            let p = check_request(s, 100)
+            let args: Vec<str> = if source { ["/usr/bin/make", "test"] } else { ["/usr/bin/python3", "test.py", "two words", ""] }
+            let ready = wire.CheckResponse { ok: true, project: s.project, state: "ready", cwd: s.check.folder.clone(),
+                ticket: "c".repeat(32), timeout_ms: s.check.timeout_ms, argv: move args }
+            let exact = check_plan(ready)
+            assert check_reply(mut s, mut p, move ready, 300)
+            assert check_can_run(s) && !check_authorize(s, mut p, 310)
+            event(mut s, .Check { serial: old, action: .Run })
+            event(mut s, check_cmd(s, .Inspect(0)))
+            event(mut s, check_cmd(s, .History))
+            assert s.check.phase == .Ready && s.review.buffer.doc.text() == exact && p.displayed == exact
+            assert !p.displayed.contains("FAIL") && !p.displayed.contains(p.ticket)
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            w.input_with(mut s, .Focus { id: code_id(root) }, check_window_test_draw, composer_test_on)
+            let button = root.child("confirm").child("run")
+            for _ in 0..3 {
+                w.input_with(mut s, .Key { key: .Char('r'), mods: primary_mod() }, check_window_test_draw, composer_test_on)
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+                assert s.check.phase == .Ready && w.focused() == button && !check_authorize(s, mut p, 400)
+            }
+            for _ in 0..3 {
+                w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+                assert s.check.phase == .Ready && !s.notice.is_empty() && !check_authorize(s, mut p, 420)
+            }
+            w.input_with(mut s, .Key { key: .Space }, check_window_test_draw, composer_test_on)
+            assert s.check.phase == .Starting && repeat_count(s) == 0
+            assert check_authorize(s, mut p, 500) && !check_authorize(s, mut p, 501)
+            event(mut s, check_cmd(s, .Cancel))
+            assert s.check.phase == .Stopping && !can_focus_run(s)
+            check_finish(mut s, wire.CheckResponse { state: "cancelled", error: "Cancelled" })
+            assert s.check.status == "cancelled" && repeat_count(s) == 0 && s.check.runs[2].number == 0
+            assert s.copy_now.is_empty() && s.pending.op.is_empty()
+        }
+    }
+}
+
+test "repeat review pairs recent outputs while keeping plan and consent intact in short and narrow windows" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 592.0, 666.0, 941.0, 1140.0] {
+            let s = repeat_fixture()
+            event(mut s, check_cmd(s, .Repeat))
+            let _ = check_sample_plan(mut s)
+            let root = review_parent(s)
+            let height = if width < 900.0 { 605.0f32 } else { 700.0f32 }
+            let w = ui.Scene.open<Msg>(4096, width, height)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            for _ in 0..2 {
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+                let prior = root.child("prior")
+                let .Some(a) = w.rect_of(prior.child("previous")) else { assert false; return }
+                let .Some(b) = w.rect_of(prior.child("latest")) else { assert false; return }
+                let .Some(trust) = w.rect_of(root.child("trust")) else { assert false; return }
+                let .Some(doc) = w.rect_of(root.child("code").child("sheet")) else { assert false; return }
+                let .Some(run) = w.rect_of(root.child("confirm").child("run")) else { assert false; return }
+                let .Some(edit) = w.rect_of(root.child("confirm").child("edit")) else { assert false; return }
+                assert a.x >= 0.0 && b.right() <= width && (a.right() < b.x || a.bottom() < b.y)
+                assert b.bottom() < trust.y && trust.bottom() < doc.y && doc.bottom() < run.y
+                assert doc.h >= CODE_TOP + CODE_EDGE + CODE_LINE * 6.0 && run.bottom() <= height
+                assert edit.x >= 0.0 && edit.right() < run.x && run.right() <= width && run.h == 38.0
+                assert w.rect_of(prior.child("previous").child("open")).is_none()
+                if width == 941.0 {
+                    assert a.right() < b.x
+                    for key in ["previous", "latest"] {
+                        let item = prior.child(key)
+                        let .Some(heading) = w.rect_of(item.child("heading").child("status")) else { assert false; return }
+                        let marker = item.child("line-1").child("excerpt").child("result")
+                        let .Some(line) = w.rect_of(marker) else { assert false; return }
+                        assert heading.bottom() <= line.y && line.bottom() <= b.bottom()
+                    }
+                }
+                if width == 390.0 && !s.notice.is_empty() {
+                    assert a.bottom() < b.y
+                    let failure = prior.child("previous").child("line-0").child("excerpt").child("result")
+                    assert w.rect_of(failure).is_some()
+                }
+                let hint = if width < 592.0 { root.child("hint") } else { root.child("confirm").child("hint") }
+                let .Some(keys) = w.rect_of(hint) else { assert false; return }
+                assert keys.right() <= width && (keys.bottom() <= run.y || keys.right() <= run.x)
+                event(mut s, check_cmd(s, .Hint))
+                w.invalidate()
+            }
+        }
+    }
+}
+
+test "repeat review never draws old output across a changed command, thread, permission or invalid document" {
+    for i in 0..12 {
+        let s = repeat_fixture()
+        event(mut s, check_cmd(s, .Repeat))
+        let _ = check_sample_plan(mut s)
+        assert repeat_count(s) == 2 && can_focus_run(s)
+        if i == 0 { s.thread = 77 }
+        if i == 1 { s.me = "other" }
+        if i == 2 { s.token = "guest" }
+        if i == 3 { s.remote = "other" }
+        if i == 4 { s.catalog.projects[0].write = false }
+        if i == 5 { s.catalog.projects[0].path = "/elsewhere" }
+        if i == 6 { s.check.timeout_ms = 30_000 }
+        if i == 7 { s.check.command = "other" }
+        if i == 8 { s.serial += 1 }
+        if i == 9 { s.live = false }
+        if i == 10 { s.review.buffer.read_only = false }
+        if i == 11 { s.deferred_archive = true }
+        assert repeat_count(s) == 0 && !can_focus_run(s)
+    }
+    for timeout in [false, true] {
+        let s = repeat_fixture()
+        event(mut s, check_cmd(s, .Edit))
+        if timeout { event(mut s, check_cmd(s, .Timeout)) }
+        else { event(mut s, check_cmd(s, .Text("make verify"))) }
+        event(mut s, check_cmd(s, .Preview))
+        assert s.check.phase == .Preparing && s.check.runs.is_empty() && repeat_count(s) == 0
+    }
+}
+
+test "repeat review keeps the entire plan viewport for long arguments and drops focus shortcuts during search or expiry" {
+    provide { ui.WindowHost } {
+        let s = check_sample()
+        let payload = "a b ".repeat(280)
+        event(mut s, check_cmd(s, .Text("verify \"$payload\"")))
+        check_finish(mut s, wire.CheckResponse { state: "failed", output: "FAIL existing output\n" })
+        event(mut s, check_cmd(s, .Repeat))
+        let p = check_request(s, 100)
+        let ready = wire.CheckResponse { ok: true, project: 1, state: "ready", cwd: "/fixture/project",
+            ticket: "b".repeat(32), timeout_ms: s.check.timeout_ms, argv: ["/usr/bin/verify", payload.clone()] }
+        assert check_reply(mut s, mut p, move ready, 300) && repeat_count(s) == 1
+        let root = review_parent(s)
+        let w = ui.Scene.open<Msg>(4096, 390.0, 605.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+        let .Some(doc) = w.rect_of(root.child("code").child("sheet")) else { assert false; return }
+        assert doc.h >= 290.0 && w.rect_of(root.child("prior")).is_none()
+        assert s.review.buffer.doc.text().contains(payload) && s.review.buffer.doc.text() == p.displayed
+        s.review.buffer.finding = true
+        assert !can_focus_run(s) && !check_can_run(s)
+        s.review.buffer.finding = false
+        s.check.remaining = 0
+        event(mut s, check_cmd(s, .Run))
+        assert !can_focus_run(s) && s.check.phase == .Ready && !check_authorize(s, mut p, 500)
+    }
+}
+
+test "repeat review preserves a single prior diagnostic without obscuring cancel or live progress" {
+    provide { ui.WindowHost } {
+        let s = check_sample()
+        let detail = "wide diagnostic 測試 ".repeat(45)
+        check_finish(mut s, wire.CheckResponse { state: "failed", output: "FAIL $detail\n1 of 2 passed\n" })
+        event(mut s, check_cmd(s, .Repeat))
+        let p = check_sample_plan(mut s)
+        assert repeat_count(s) == 1
+        let w = ui.Scene.open<Msg>(4096, 390.0, 605.0)
+        let shell = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+        let root = review_parent(s)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+        let prior = root.child("prior")
+        let latest = prior.child("latest")
+        let .Some(card) = w.rect_of(latest) else { assert false; return }
+        let .Some(line) = w.rect_of(latest.child("line-0").child("excerpt")) else { assert false; return }
+        assert w.rect_of(prior.child("previous")).is_none() && line.right() <= card.right()
+        w.input_with(mut s, .Activate { id: root.child("confirm").child("run") }, check_window_test_draw, composer_test_on)
+        assert s.check.phase == .Starting && check_authorize(s, mut p, 500)
+        for stage in [CheckPhase.Starting, CheckPhase.Running] {
+            s.check.phase = stage
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let .Some(status) = w.rect_of(root.child("head").child("name")) else { assert false; return }
+            let .Some(stop) = w.rect_of(root.child("head").child("stop")) else { assert false; return }
+            assert status.right() < stop.x && stop.right() <= 390.0
+            assert w.rect_of(prior).is_none() && w.rect_of(root.child("confirm")).is_none()
+        }
+        w.input_with(mut s, .Activate { id: root.child("head").child("stop") }, check_window_test_draw, composer_test_on)
+        assert s.check.phase == .Stopping
+        check_finish(mut s, wire.CheckResponse { state: "cancelled", error: "Cancelled" })
+        w.invalidate()
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+        assert w.rect_of(review_parent(s).child("status").child("outcome")).is_some()
+        assert s.check.status == "cancelled" && s.check.history.entries.len() == 1
+    }
+}

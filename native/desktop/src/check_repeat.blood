@@ -1,0 +1,106 @@
+namespace studio
+
+// Display only the numbered runs retained by this thread. Project marks
+// alone cannot supply an excerpt, even for a matching command and folder.
+priv fn repeat_count(s: State) -> u64 {
+    let c = s.check
+    if !(c.phase is .Preparing | .Ready) || !s.live || !check_current(s, s.serial) ||
+        !same_project_command(s, c) || history_open(s) || (c.phase == .Ready && !check_text(s, s.serial)) { return 0 }
+    let marks = s.recent_command.marks
+    let count = std.num.min(2u64, std.num.min(marks.len(), c.runs.len()))
+    for i in 0..count {
+        let at = c.runs.len() - 1 - i
+        let run = c.runs[at]
+        if run.number == 0 || run_mark(run.status) != .Some(marks[marks.len() - 1 - i]) ||
+            (i > 0 && run.number + 1 != c.runs[at + 1].number) { return 0 }
+    }
+    count
+}
+
+priv fn can_focus_run(s: State) -> bool {
+    check_can_run(s) && !s.nav.drawer && s.resume_after.is_none() && repeat_count(s) > 0
+}
+
+// Old output must never evict an argument that would otherwise be visible.
+// Match the exact wrap width and bars used by the read-only review sheet.
+priv fn repeat_plan_height(s: State, mut v: ui.View<Msg>, width: f32) -> f32 {
+    let b = s.review.buffer
+    let cell = v.measure_text("0000000000", ui.Font.sized(CODE_SIZE, code_face())) / 10.0
+    let cols = review_columns(width, cell)
+    let lines = if s.review.wrap && b.longest > cols { review_rows(b, cols).lines.len() } else { b.rows.len() }
+    let bars: f32 = if b.finding || b.locating { 73.0 } else { 31.0 }
+    bars + CODE_TOP + CODE_EDGE + CODE_LINE * std.num.max(6u64, lines).to_f32()
+}
+
+priv const REPEAT_HEAD: f32 = 26.0
+priv const REPEAT_LINE: f32 = 20.0
+priv const REPEAT_GAP: f32 = 6.0
+
+// Noninteractive summaries sit outside both the authoritative document
+// and the confirmation row. They cannot change selection, focus or consent.
+priv fn repeat_summary(mut v: ui.View<Msg>, c: LocalCheck, index: u64, width: f32, rows: u64) {
+    let run = c.runs[index]
+    let key = if index + 1 == c.runs.len() { "latest" } else { "previous" }
+    let name = if index + 1 == c.runs.len() { "Latest result" } else { "Previous result" }
+    let status = check_outcome(run.status)
+    let caption = if run.truncated { "$name · $status · truncated" } else { "$name · $status" }
+    let height = REPEAT_HEAD + REPEAT_LINE * rows.to_f32()
+    let style = fill(mut v, PANEL, 8.0)
+    v.col(key, ui.Box { style, w: .Fixed(width), h: .Fixed(height), pad: ui.Insets.xy(10.0, 3.0) }) { mut v =>
+        v.row("heading", ui.Box { h: .Fixed(REPEAT_LINE), align: .Center, gap: 8.0 }) { mut v =>
+            let title = fitted(mut v, caption, width - 26.0, 12.5, ui.FACE_SEMIBOLD)
+            label(mut v, "status", title, 12.5, run_tone(run.status), ui.FACE_SEMIBOLD)
+            v.describe(0u8, caption)
+            if run.elapsed_ms > 0 && v.measure_text(caption, ui.Font.sized(12.5, ui.FACE_SEMIBOLD)) < width - 112.0 {
+                gap(mut v, "gap")
+                label(mut v, "time", check_time(run.elapsed_ms), 12.0, MUTED)
+            }
+        }
+        if run.tail.is_empty() {
+            label(mut v, "empty", "No text output", 13.0, MUTED)
+            return
+        }
+        let n = std.num.min(rows, run.tail.len())
+        let offset = check_excerpt_offset(run, n)
+        for i in 0..n {
+            let text = run.tail[offset + n - 1 - i].replace("\r", " ").replace("\t", " ")
+            let font = source_face(text)
+            let line = fitted(mut v, text, width - 28.0, 13.0, font)
+            v.row("line-$i", ui.Box { h: .Fixed(REPEAT_LINE), align: .Center }) { mut v =>
+                check_excerpt(mut v, line, font)
+            }
+        }
+    }
+}
+
+// Prefer two columns for short logs. A long diagnostic gets the full panel
+// width. Keep the last result alone if a small tile cannot hold both runs.
+priv fn repeat_summaries(s: State, mut v: ui.View<Msg>, width: f32, room: f32, count: u64) -> f32 {
+    if count == 0 || room < REPEAT_HEAD + REPEAT_LINE + 10.0 { return 0.0 }
+    let c = s.check
+    let last = c.runs.len() - 1
+    let column = (width - REPEAT_GAP) / 2.0
+    let paired = count == 2 && width >= 610.0 &&
+        compact_run(mut v, c.runs[last - 1], column) && compact_run(mut v, c.runs[last], column)
+    let two = count == 2 && (paired || room >= 2.0 * (REPEAT_HEAD + REPEAT_LINE) + REPEAT_GAP + 10.0)
+    let stacked = two && !paired
+    let per_run = if stacked { (room - 10.0 - REPEAT_GAP) / 2.0 } else { room - 10.0 }
+    let cap = std.num.min(4u64, ((per_run - REPEAT_HEAD) / REPEAT_LINE).to_u64())
+    let lines = std.num.max(1u64, c.runs[last].tail.len())
+    if two { lines = std.num.max(lines, c.runs[last - 1].tail.len()) }
+    let rows = std.num.min(cap, lines)
+    let height = REPEAT_HEAD + REPEAT_LINE * rows.to_f32()
+    if paired {
+        v.row("prior", ui.Box { h: .Fixed(height), gap: REPEAT_GAP }) { mut v =>
+            repeat_summary(mut v, c, last - 1, column, rows)
+            repeat_summary(mut v, c, last, column, rows)
+        }
+        return height + 10.0
+    }
+    let total = if stacked { height * 2.0 + REPEAT_GAP } else { height }
+    v.col("prior", ui.Box { h: .Fixed(total), gap: REPEAT_GAP }) { mut v =>
+        if stacked { repeat_summary(mut v, c, last - 1, width, rows) }
+        repeat_summary(mut v, c, last, width, rows)
+    }
+    total + 10.0
+}
