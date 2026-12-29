@@ -35,6 +35,10 @@ priv fn apply_catalog(mut s: State, move r: wire.Response) {
     let preferred = s.reopen
     s.reopen = Visit {}
     s.catalog = move r
+    if s.recent_file.serial != 0 && !file_visit_valid(s) {
+        s.recent_file = FileVisit {}
+        if s.files.recall { stop_browse(mut s) }
+    }
     if s.saved_check.is_some() && !can_resume_check(s) { forget_check(mut s) }
     if s.page == .Checks && !check_current(s, s.serial) { forget_check(mut s) }
     s.probe = true

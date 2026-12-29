@@ -8,6 +8,7 @@ priv enum Msg {
     Check { serial: u64, action: CheckAction }
     RequestExit, KeepEditing, DiscardFile, ResumeAfterSave
     BeginEdit { serial: u64 }, SaveFile { serial: u64 }
+    ResumeFile { serial: u64 }
     Browse { action: FileAction }, SearchProject
     SearchMessages { text: str }, Search { action: SearchAction }
     Context { action: ContextAction }
@@ -64,6 +65,7 @@ priv struct State {
     context: ContextMenu = ContextMenu {}
     context_version: u64 = 0
     reader: Reader = Reader {}
+    recent_file: FileVisit = FileVisit {}
     reference: Reader = Reader {}
     review: TextReview = TextReview {}
     handoff: Handoff = Handoff {}
@@ -259,6 +261,7 @@ priv fn show(mut s: State, page: Page) {
         if s.page == .Checks { leave_check(mut s) }
         close_context(mut s)
         if s.page == .Messages || (s.messages.busy && s.page == .Chat) { forget_messages(mut s) }
+        if s.page == .Reader { park_file(mut s) }
         if s.page == .Reader && s.deferred_archive { select_thread(mut s, s.project, 0) }
         if s.page == .Reader || s.page == .Files {
             stop_browse(mut s)
@@ -365,6 +368,7 @@ priv fn restore_draft(mut s: State, move last: RecentThread) {
 priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
         s.visit_pending = false
+        s.recent_file = FileVisit {}
         s.reference = Reader {}
         forget_check(mut s)
         s.handoff = Handoff {}
@@ -415,6 +419,7 @@ priv fn switch_to(mut s: State, project: u64, thread_id: u64, visit: bool = true
 // Another owner may archive a thread while this window is composing a
 // message, naming a new project, or waiting for a background read.
 priv fn close_archived(mut s: State) {
+    s.recent_file = FileVisit {}
     forget_check(mut s)
     if s.page == .Reader && s.reader.project != 0 {
         s.deferred_archive = true
@@ -428,6 +433,7 @@ priv fn close_archived(mut s: State) {
 }
 
 priv fn leave(mut s: State) {
+    s.recent_file = FileVisit {}
     close_context(mut s)
     forget_messages(mut s)
     // Erase the guest context before returning to local threads, even when
@@ -576,6 +582,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .RequestExit => {},
         .BeginEdit { serial } => begin_edit(mut s, serial, mut cmds),
         .SaveFile { serial } => save_file(mut s, serial),
+        .ResumeFile { serial } => reopen_source(mut s, serial),
         .KeepEditing => keep_editing(mut s, mut cmds),
         .DiscardFile => discard_edits(mut s, mut cmds),
         .ResumeAfterSave => resume_after_save(mut s, mut cmds),

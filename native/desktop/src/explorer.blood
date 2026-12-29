@@ -18,6 +18,7 @@ priv struct Explorer {
     queued: wire.ProjectRequest = wire.ProjectRequest {}
     waiting: bool = false
     refresh: bool = false
+    recall: bool = false
 }
 
 priv enum FileAction {
@@ -51,6 +52,7 @@ priv fn stop_browse(mut s: State) {
     s.files.queued = wire.ProjectRequest {}
     s.files.waiting = false
     s.files.prefer_other_file = false
+    s.files.recall = false
 }
 
 priv fn request_file(mut s: State, move q: wire.ProjectRequest) {
@@ -222,7 +224,13 @@ priv fn browse_reply(mut s: State, task: Task, raw: str) {
     }
     let q = s.files.queued.clone()
     let other = s.files.prefer_other_file && has_reference(s)
+    let recall = s.files.recall
     stop_browse(mut s)
+    if recall {
+        if !file_visit_valid(s) || q.op != "open" || q.path != s.recent_file.path ||
+            !active_visit(s.catalog, current_visit(s)) { return }
+        if !data.ok { s.recent_file = FileVisit {} }
+    }
     if !data.ok { s.resume_after = .None; s.notice = data.error.clone(); return }
     if q.op == "diff" && q.hunk > 0 { apply_undo_preview(mut s, q, move data); return }
     if q.op == "save" { saved_file(mut s, q, data); return }
@@ -247,5 +255,6 @@ priv fn browse_reply(mut s: State, task: Task, raw: str) {
             return
         }
         read_project(mut s, q, move data)
+        if recall { restore_file_position(mut s) }
     }
 }

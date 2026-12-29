@@ -1,0 +1,123 @@
+namespace studio
+
+priv fn visit_sample() -> State {
+    let s = sample_project(true)
+    s.me = "owner"
+    s.catalog.threads = [wire.Thread { id: 4, project: 8, title: "Retain the prompt" }]
+    s.snapshot = wire.Response { ok: true, project: 8, thread: 4 }
+    show(mut s, .Chat)
+    event(mut s, .Compose { thread: 4, edit: .Insert("Use the shared style guide.") })
+    s.editor.range = ui.FieldSelection { anchor: 8, caret: 14 }
+    s.expanded_draft = true
+    show(mut s, .Files)
+    let q = wire.ProjectRequest { op: "open", project: 8, path: "src/long-style-reference.tsv" }
+    let data = wire.ProjectResponse { ok: true, text: "row\tstyle\n2\tété\n3\tplain\n", writable: true,
+        version: "a".repeat(64) }
+    read_project(mut s, q, move data)
+    s.reader.buffer.range = ui.FieldSelection { anchor: 17, caret: 12 }
+    s.reader.buffer.first = 1
+    s.reader.buffer.manual = true
+    s.reader.top = 10
+    s.reader.wrapping = false
+    s
+}
+
+priv fn visit_reply(mut s: State, text: str, write: bool) {
+    let open = configure(s, "browse")
+    assert open.name == "project" && s.files.queued.op == "open" && s.files.recall
+    assert s.files.queued.path == "src/long-style-reference.tsv" && s.files.queued.text.is_none()
+    let data = wire.ProjectResponse { ok: true, text: text.clone(), writable: write, version: "b".repeat(64) }
+    browse_reply(mut s, open, std.json.encode(data))
+}
+
+test "return to source preserves the draft, citation and grid on a fresh authorized read" {
+    let s = visit_sample()
+    let content = s.reader.buffer.doc.to_str()
+    event(mut s, .Grid { serial: s.serial, action: .Show(true) })
+    assert grid_active(s)
+    let first = s.serial
+    event(mut s, .Show(.Chat))
+    assert can_return_file(s) && s.recent_file.line == 2 && s.reader.buffer.doc.len() == 0
+    assert s.draft == "Use the shared style guide." && s.expanded_draft && compose_range(s).start() == 8
+    event(mut s, .ResumeFile(first))
+    visit_reply(mut s, content, false)
+    assert grid_active(s) && s.serial != first && s.reader.buffer.range.anchor == 17
+    assert s.reader.top == 10 && s.reader.buffer.first == 1 && !s.reader.wrapping && s.reader.buffer.manual
+    event(mut s, .CopySource(s.serial))
+    assert s.copy_now == "été"
+    event(mut s, .Show(.Chat))
+    event(mut s, .ResumeFile(first))
+    assert s.page == .Chat && s.draft == "Use the shared style guide." && s.pending.op.is_empty()
+    assert compose_range(s).end() == 14 && s.aux.queued.is_empty()
+}
+
+test "a clean editor resumes only with fresh permission, never restoring offsets in changed files" {
+    for mode in 0..3 {
+        let s = visit_sample()
+        let text = s.reader.buffer.doc.to_str()
+        event(mut s, .BeginEdit(s.serial))
+        assert !s.reader.buffer.read_only && !file_dirty(s)
+        event(mut s, .Show(.Chat))
+        event(mut s, .ResumeFile(s.recent_file.serial))
+        if mode == 2 { text = "different file entirely" }
+        visit_reply(mut s, text, mode != 1)
+        assert s.page == .Reader && s.reader.buffer.read_only == (mode != 0) && !file_dirty(s)
+        assert s.reader.buffer.doc.text() == text && s.reader.buffer.undo.is_empty()
+        if mode == 2 {
+            assert s.notice.contains("changed") && s.reader.buffer.range.empty() && s.reader.top == 0
+        } else { assert s.reader.buffer.range.start() == 12 && s.reader.buffer.range.end() == 17 }
+    }
+}
+
+test "stale owner, folder, thread, guest and cancelled return visits cannot reopen a local source" {
+    for mode in 0..9 {
+        let s = visit_sample()
+        let old = s.serial
+        show(mut s, .Chat)
+        if mode < 6 {
+            if mode == 0 { s.me = "other" }
+            if mode == 1 { s.token = "guest" }
+            if mode == 2 { select_thread(mut s, 8, 9) }
+            if mode == 3 { s.remote = "elsewhere" }
+            if mode == 4 { s.nav.search = true }
+            if mode == 5 { s.editor.marked = "e" }
+            event(mut s, .ResumeFile(old))
+            assert s.page == .Chat && s.aux.queued.is_empty()
+        } else {
+            event(mut s, .ResumeFile(old))
+            let task = configure(s, "browse")
+            if mode == 6 { event(mut s, .Browse(.Filter("elsewhere"))) }
+            if mode == 7 { close_archived(mut s) }
+            if mode == 8 {
+                let changed = s.catalog.clone()
+                changed.projects[0].path = "/other"
+                apply_catalog(mut s, move changed)
+            }
+            browse_reply(mut s, task, std.json.encode(wire.ProjectResponse { ok: true, text: "stale" }))
+            assert !s.files.recall && s.page != .Reader && s.reader.buffer.doc.len() == 0
+            if mode != 6 { assert s.recent_file.serial == 0 }
+        }
+    }
+}
+
+test "the recent file, thread title and sharing actions coexist on a tiled display" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 941.0, 1280.0] {
+            let s = visit_sample()
+            show(mut s, .Chat)
+            let w = ui.Scene.open<Msg>(2048, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let header = ui.key("desktop").child("window").child("main").child("header")
+            let target = header.child("resume-file")
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let .Some(recent) = w.rect_of(target) else { assert false; return }
+            let .Some(find) = w.rect_of(header.child("lookup")) else { assert false; return }
+            let .Some(share) = w.rect_of(header.child("share")) else { assert false; return }
+            assert recent.x > 0.0 && recent.right() <= find.x && find.right() <= share.x && share.right() <= width
+            w.input_with(mut s, .Focus { id: target }, check_window_test_draw, composer_test_on)
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+            assert s.files.recall && s.page == .Files && s.pending.op.is_empty()
+        }
+    }
+}

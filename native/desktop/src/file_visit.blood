@@ -1,0 +1,112 @@
+namespace studio
+
+// Remember one position in the current local thread. Never retain the file
+// body, an edit history or write authority in the prompt. On each return the
+// ordinary project helper must open the file anew.
+priv struct FileVisit {
+    visit: Visit = Visit {}
+    owner: str = ""
+    folder: str = ""
+    serial: u64 = 0
+    path: str = ""
+    line: u64 = 0
+    content: str = ""
+    range: ui.FieldSelection = ui.FieldSelection {}
+    first: u64 = 0
+    left: u64 = 0
+    top: u64 = 0
+    manual: bool = false
+    trailing: bool = false
+    wrapping: bool = true
+    editing: bool = false
+    grid: bool = false
+    grid_left: u64 = 0
+}
+
+priv fn visit_content(b: CodeBuffer) -> str {
+    let bytes = std.bytes.of_str(b.doc.text())
+    std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+}
+
+priv fn file_visit_valid(s: State) -> bool {
+    let mark = s.recent_file
+    mark.serial != 0 && !mark.path.is_empty() && !s.ended && !guest(s) && s.remote.is_empty() &&
+        !s.deferred_archive && s.thread != 0 && mark.owner == s.me && current_visit(s) == mark.visit &&
+        !mark.folder.is_empty() && mark.folder == current_folder(s)
+}
+
+priv fn park_file(mut s: State) {
+    let r = s.reader
+    let b = r.buffer
+    if s.page != .Reader || !file_scope(s) || r.diff || r.message != 0 || r.shared || r.path.is_empty() ||
+        !can_post(s) || !s.remote.is_empty() || !reader_allowed(s, s.serial) || !b.supported ||
+        file_dirty(s) || saving_file(s) || !active_visit(s.catalog, current_visit(s)) { return }
+    let line = if b.manual && b.range.empty() { std.num.min(b.first + 1, b.rows.len()) }
+        else { code_index(b.rows, b.range.start()) + 1 }
+    s.recent_file = FileVisit { visit: current_visit(s), owner: s.me.clone(), folder: current_folder(s),
+        serial: s.serial, path: r.path.clone(), line, content: visit_content(b), range: b.range,
+        first: b.first, left: b.left, top: r.top, manual: b.manual, trailing: b.trailing, wrapping: r.wrapping,
+        editing: !b.read_only, grid: grid_active(s), grid_left: r.grid.left }
+}
+
+priv fn can_return_file(s: State) -> bool {
+    s.page == .Chat && file_visit_valid(s) && !s.lookup.open && !draft_finding(s) && !context_open(s)
+}
+
+priv fn reopen_source(mut s: State, serial: u64) {
+    if serial != s.recent_file.serial || !can_return_file(s) || locked(s) || s.nav.drawer || s.nav.search ||
+        !s.aux.peer.is_empty() || !s.aux.queued.is_empty() || !s.editor.marked.is_empty() ||
+        !active_visit(s.catalog, current_visit(s)) { return }
+    let path = s.recent_file.path.clone()
+    show(mut s, .Files)
+    request_file(mut s, wire.ProjectRequest { op: "open", project: s.project, path: move path })
+    if s.files.queued.op == "open" {
+        s.files.recall = true
+        s.files.refresh = true
+    }
+}
+
+priv fn restore_file_position(mut s: State) {
+    if s.page != .Reader || !file_visit_valid(s) || !reader_allowed(s, s.serial) || s.reader.diff ||
+        s.reader.path != s.recent_file.path || !s.reader.buffer.supported { return }
+    let mark = s.recent_file
+    let b = s.reader.buffer
+    if mark.content != visit_content(b) || mark.range.end() > b.doc.len() || mark.top > b.doc.len() {
+        s.notice = "File changed on disk. Review the latest copy."
+        s.recent_file = FileVisit {}
+        return
+    }
+    s.reader.buffer.range = mark.range
+    s.reader.buffer.first = mark.first
+    s.reader.buffer.left = mark.left
+    s.reader.buffer.manual = mark.manual
+    s.reader.buffer.trailing = mark.trailing
+    s.reader.top = mark.top
+    s.reader.wrapping = mark.wrapping
+    if mark.editing && file_authorized(s) {
+        s.reader.saved = s.reader.buffer.doc.to_str()
+        s.reader.buffer.read_only = false
+    } else if mark.grid && grid_available(s) {
+        if (try grid_parse(s.reader.buffer, grid_separator(s.reader.path))) is .Ok(table) {
+            s.reader.grid = table.clone()
+            s.reader.grid.left = mark.grid_left
+            s.reader.grid.origin = mark.range
+        }
+    }
+}
+
+priv fn file_visit_button(s: State, mut v: ui.View<Msg>, width: f32) {
+    let mark = s.recent_file
+    let tip = "Return to ${mark.path}:${mark.line} · ${shortcut("Shift+L")}"
+    let open = Msg.ResumeFile(mark.serial)
+    if width < 80.0 {
+        icon_button(mut v, "resume-file", "file-code", tip, move open, .Plain, 31.0)
+    } else {
+        let name = std.path.file_name(mark.path) ?? mark.path.clone()
+        let suffix = ":${mark.line}"
+        let digits = v.measure_text(suffix, ui.Font.sized(12.5, ui.FACE_SEMIBOLD))
+        let file = fitted(mut v, name, width - 55.0 - digits, 12.5, ui.FACE_SEMIBOLD)
+        command_button(mut v, "resume-file", "file-code", "$file$suffix", move open, .Plain, .Fixed(width - 8.0), 31.0, true)
+        v.describe(0u8, tip)
+    }
+}
