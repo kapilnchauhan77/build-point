@@ -28,7 +28,7 @@ Use a disposable project to try this preview. Keep backups of important work. Th
 
 ## Write a prompt and read code
 
-Long drafts grow as you type. To correct one occurrence, expand the prompt and use **Find**. Move to the occurrence you want and choose **Replace**. Type the replacement or leave it empty to delete the match. Click the action or press Tab then Enter. Check the highlighted change and use **Undo** or **Redo**. The editor stays open and nothing is sent.
+Long drafts grow as you type. To correct one occurrence, expand the prompt and use **Find**. Move to the occurrence you want and choose **Replace**. Type the replacement or leave it empty to delete the match. In windows at least 470 points tall, a preview shows the selected occurrence and the proposed change. An ellipsis marks a shortened excerpt. Click the action or press Tab then Enter. Check the highlighted change and use **Undo** or **Redo**. The editor stays open and nothing is sent.
 
 Open a thread and focus the prompt. Enter sends by default. Shift+Enter adds a line. To write longer requests, click **Enter to send** below the prompt. Enter now adds a line and Ctrl+Enter sends. Click the shortcut again to switch back. This preference persists for the local owner. In **Expand**, Enter always adds a line. Use Command in place of Ctrl on macOS. Check the recipients in **Preview** before sending.
 
@@ -47,6 +47,10 @@ If you already have a line number, press Ctrl+J and type `src/main.py:96` in **F
 **Writing with a file open?** Choose **Thread** in a project file to return to your draft. Click the filename near the thread title to go back to the selection. A narrow window shows a file icon. Ctrl+Shift+L switches both ways. The window keeps one position for this thread. Build Point reads the file again each time. If the content changed, it opens at the start for review. Save or discard unsaved edits before switching.
 
 Paste a phrase into **Find** to search across line breaks and tabs in a thread, expanded draft or file. The search field shows line breaks as `\n` and tabs as `\t`. Pasting the two literal characters `\n` instead searches for those characters. Search across all threads takes a single line.
+
+Thread search starts in the newest matching message. Within a message, whole identifiers come first, from the last occurrence up. For example, `P2` comes before the substring in `P20`. All substring matches are still eligible. The search retains up to 512 results. Choose **Search older** to look beyond the loaded messages. A failed search in the file reader clears the highlighted selection.
+
+In a split view, adding a selection from the pinned file to your draft makes Ctrl+Shift+L return to that file. In Git changes, a stronger highlight marks changed words, numbers and operators inside paired lines. Long or ambiguous edits keep their line colors. Copy and quote actions use the original patch text.
 
 For CSV and TSV files, choose **Grid** to line up columns. Select a cell or drag across a range. **Source** shows the same selection with its original delimiters. Copy preserves the source bytes. **Add to draft** includes the path and physical line numbers and uses the draft’s line endings. [Grid limits](native/project/README.md#reading-tables) explain when a file opens only as text.
 
@@ -81,7 +85,7 @@ After running a local check, choose **Review rerun** to confirm the command and 
 | Ctrl+Shift+L | Switch between a thread’s draft and its most recent project file |
 | Ctrl+Shift+D in Changes | Review the matching files together |
 | Ctrl+Shift+J | Switch from project files to Checks, or from a completed check to Changes |
-| Ctrl+R on a completed check | Review the same command for another run |
+| Ctrl+R on a completed check or an empty check in the same project | Review the last command and give fresh approval before running |
 | Ctrl+Shift+W | Toggle line wrapping in the reader or file editor |
 | Ctrl+Shift+U | Preview undoing a single unstaged change in a diff |
 | Ctrl+S | Save a file after choosing **Edit** |
