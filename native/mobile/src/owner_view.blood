@@ -143,14 +143,14 @@ priv fn choose(view: wire.Response, csrf: str, line: wire.Line, scope: Owner) ->
         """)
 }
 
-priv fn confirmation(view: wire.Response, csrf: str, pending: Pending, error: str = "") -> str {
+priv fn confirmation(view: wire.Response, csrf: str, scope: Owner, pending: Pending, error: str = "") -> str {
     let q = pending.request
     let token = """
         <input type="hidden" name="csrf" value="$csrf">
         <input type="hidden" name="action" value="${pending.id}">
         """
     if q.op == "post_read_only" {
-        return question_review(view, csrf, pending, token, error)
+        return question_review(view, csrf, scope, pending, token, error)
     }
     let content = "${bar(csrf)}${heading(view)}${flash(error)}"
     let submit = ""

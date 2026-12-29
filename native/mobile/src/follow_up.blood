@@ -27,12 +27,13 @@ priv fn can_follow(line: wire.Line) -> bool {
 
 priv fn answer_agent(view: wire.Response, id: u64) -> str {
     if view.role != "owner" || id == 0 { return "" }
+    let agent = ""
     for line in view.lines {
         if line.id != id { continue }
-        if can_follow(line) { return line.author.clone() }
-        break
+        if !agent.is_empty() || !can_follow(line) { return "" }
+        agent = line.author.clone()
     }
-    ""
+    agent
 }
 
 // A confirmed question must still match the paired account and, for a
@@ -40,7 +41,8 @@ priv fn answer_agent(view: wire.Response, id: u64) -> str {
 priv fn current_question(view: wire.Response, scope: Owner, pending: Pending) -> bool {
     let q = pending.request
     if q.op != "post_read_only" || q.write || q.agents.len() != 1 ||
-        view.role != "owner" || scope.thread == 0 || q.thread != scope.thread ||
+        !view.ok || view.archived || view.role != "owner" || scope.thread == 0 ||
+        scope.project == 0 || q.thread != scope.thread ||
         view.thread != scope.thread || view.project != scope.project { return false }
     let agent = q.agents[0]
     if pending.reply != 0 && answer_agent(view, pending.reply) != agent { return false }
@@ -175,38 +177,52 @@ priv fn question_form(csrf: str, draft: Form, error: str, scope: Owner, agent: s
         """
 }
 
-// Keep a stationary question in its composer layout. The review contains only
-// the frozen outgoing text. Editing consumes the review before restoring the
-// reply and draft. Neither the question nor its recipient is posted again.
-priv fn question_review(view: wire.Response, csrf: str, pending: Pending, token: str, error: str) -> str {
-    let q = pending.request
-    if view.role != "owner" || view.thread != q.thread || q.write || q.agents.len() != 1 ||
-        (q.agents[0] != "codex" && q.agents[0] != "claude") {
+// Resolve only the linked reply from the same owner read used to validate
+// the proposal. Keep it outside the question and every form. Nothing about
+// the answer goes in the pending request or back to the provider.
+priv fn review_reply(view: wire.Response, id: u64, name: str) -> str {
+    if id == 0 { return "" }
+    for line in view.lines {
+        if line.id != id { continue }
+        return """
+            <aside class="reply-context" tabindex="0" aria-label="$name reply #$id, for reference only">
+            <h2>Following up on reply #${id}.</h2>
+            <div dir="auto">${html(line.body)}</div></aside>
+            """
+    }
+    ""
+}
+
+priv fn question_review(view: wire.Response, csrf: str, scope: Owner, pending: Pending,
+                        token: str, error: str) -> str {
+    if pending.id.is_empty() || !current_question(view, scope, pending) {
         return frame("${bar(csrf)}${flash("Reopen the thread to review your question.")}")
     }
+    let q = pending.request
     let name = display_agent(q.agents[0])
     let account = assignment(q.agents[0], q.claude_account, q.codex_account, false)
-    let context = if pending.reply == 0 { "" } else { "Following up on reply #${pending.reply}. " }
     frame("""
         ${bar(csrf)}
         <section class="topic"><small>Paired owner · Thread #${view.thread}</small>
         <h1 dir="auto">${html(view.title)}</h1>
         <form method="post" action="/mobile/discard" class="discard">$token
         <button class="quiet" type="submit">Discard question</button></form></section>
+        ${review_reply(view, pending.reply, name)}
         <section class="review-dock" aria-labelledby="recipient">
         ${flash(error)}
         <h2 class="selection" id="recipient"><strong>Send to $name?</strong>
         <span>$account</span></h2>
-        <p>${context}Only your question is sent.</p>
+        <p>Only your question is sent.</p>
         <article class="review">
         <div class="by"><strong>You</strong><span>${q.body.len()} bytes</span>
         <form method="post" action="/mobile/revise" class="revisit">$token
         <button class="quiet" type="submit">Edit question</button></form></div>
         <div class="text" dir="auto">${html(q.body)}</div></article>
+        <div class="review-actions">
         <p id="sharing">Everyone in this thread can read your question. $name may receive project data.</p>
         <form method="post" action="/mobile/confirm" class="question-actions">$token
         <button class="button" name="confirm" value="1" type="submit"
-            aria-describedby="recipient sharing">Send read-only question</button></form>
+            aria-describedby="recipient sharing">Send read-only question</button></form></div>
         <p class="expiry">Review lasts up to 2 minutes while paired.</p>
         </section>
         """, false, 0, true)

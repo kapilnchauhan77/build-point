@@ -77,17 +77,28 @@ test "Mobile formatting has bounded markup and a complete escaped fallback" {
     assert reading_text("````\n```\n````\n**ok**").contains("<code>```\n</code></pre><p><strong>ok</strong></p>")
 }
 
-test "Mobile question review keeps the thread, destination and literal text together without replaying answers" {
-    let view = wire.Response { thread: 9, role: "owner", title: "Vine & Moss", lines: [
-        wire.Line { id: 91, kind: "assistant", author: "claude", body: "Earlier private reply" }] }
+test "Mobile question review separates the linked reply from the literal outgoing question" {
+    let owner = Owner { thread: 9, project: 2, write: true, claude: "blue & one", codex: "sage" }
+    let answer = "猫 <img src=x> & مرحبا\n</div></aside><form><script>oops</script>"
     for agent in ["codex", "claude"] {
+        let view = wire.Response { ok: true, project: 2, thread: 9, role: "owner", title: "Vine & Moss",
+            lines: [wire.Line { id: 90, kind: "user", body: "Earlier private reply" },
+                wire.Line { id: 91, kind: "assistant", author: agent.clone(), body: answer.clone() }] }
         let q = wire.Request { op: "post_read_only", thread: 9, agents: [agent.clone()],
-            body: "\n  <line> & **words**\n終 ", claude_account: "blue & one", codex_account: "sage" }
+            body: "\n  <line> & **words**\n終 " }
+        if agent == "claude" { q.claude_account = owner.claude.clone() }
+        else { q.codex_account = owner.codex.clone() }
         let pending = Pending { id: "frozen", reply: 91, request: move q }
         for error in ["", "Check & retry"] {
-            let page = confirmation(view, "fresh", pending, error)
+            let page = confirmation(view, "fresh", owner, pending, error)
             assert page.contains("class=\"review-dock\"") && page.contains("Paired owner · Thread #9")
             assert page.contains("Vine &amp; Moss") && page.contains("Following up on reply #91.")
+            let context = page.split_once("<aside class=\"reply-context\"")?.after.split_once("</aside>")?
+            assert context.before.contains("tabindex=\"0\"") && context.before.contains(html(answer))
+            assert !context.before.contains("**words**") && !context.after.contains(html(answer))
+            for forbidden in ["<img", "<script", "<form", "<input", "<button", "<a ", "<style"] {
+                assert !context.before.contains(forbidden)
+            }
             assert page.contains("Send to ${display_agent(agent)}?") && page.contains("Read only")
             assert page.contains("blue &amp; one") == (agent == "claude")
             assert page.contains("sage") == (agent == "codex")
@@ -113,12 +124,13 @@ test "Mobile read-only confirmation resolves the original answer even after new 
         op: "post_read_only", thread: 2, agents: ["codex"], codex_account: "paired", body: "Follow up" } }
     let session = Session { id: "id", csrf: "csrf", issued: 2, owner: owner.clone(), pending: pending.clone() }
     assert review_page_end(session, .Confirm, Form {}) == 5
-    let view = wire.Response { thread: 2, project: 7, role: "owner", lines: [
-        wire.Line { id: 4, kind: "assistant", author: "codex", body: "Visible only in the editor" },
+    let view = wire.Response { ok: true, thread: 2, project: 7, role: "owner", lines: [
+        wire.Line { id: 4, kind: "assistant", author: "codex", body: "Original answer" },
         wire.Line { id: 9, kind: "assistant", author: "codex", body: "Newer" }] }
     assert current_question(view, owner, pending)
-    let review = confirmation(view, "csrf", pending)
-    assert review.contains("Following up on reply #4") && !review.contains("Visible only in the editor")
+    let review = confirmation(view, "csrf", owner, pending)
+    assert review.contains("Following up on reply #4") && review.contains("Original answer")
+    assert !review.contains("Newer") && !review.contains("name=\"line\"")
     assert !review.contains("name=\"write\"") && !review.contains("http-equiv")
     view.lines[0].kind = "guest"
     assert !current_question(view, owner, pending)
@@ -189,4 +201,43 @@ test "the paired feed binds one stationary question to the newest supported repl
         view.thread = 6
         assert (try owner_feed(view, csrf, "", 100, .Feed, owner)).is_err()
     }
+}
+
+test "Mobile review excludes stale, ambiguous and unlinked reply content" {
+    let owner = Owner { thread: 2, project: 7, write: true, claude: "green" }
+    let pending = Pending { id: "active", reply: 4, request: wire.Request {
+        op: "post_read_only", thread: 2, agents: ["claude"], claude_account: "green", body: "Only question" } }
+    let line = wire.Line { id: 4, kind: "assistant", author: "claude", body: "Sensitive reply" }
+    let view = wire.Response { ok: true, thread: 2, project: 7, role: "owner", lines: [line.clone()] }
+    for invalid in ["missing", "ambiguous", "role", "thread", "project", "author", "kind",
+                    "login", "extra login", "write", "archived", "unavailable"] {
+        let snapshot = view.clone()
+        let review = pending.clone()
+        match invalid {
+            "missing" => { snapshot.lines[0].id = 5 },
+            "ambiguous" => { snapshot.lines.push(line.clone()) },
+            "role" => { snapshot.role = "viewer" },
+            "thread" => { snapshot.thread = 3 },
+            "project" => { snapshot.project = 1 },
+            "author" => { snapshot.lines[0].author = "codex" },
+            "kind" => { snapshot.lines[0].kind = "guest" },
+            "login" => { review.request.claude_account = "other" },
+            "extra login" => { review.request.codex_account = "red" },
+            "write" => { review.request.write = true },
+            "archived" => { snapshot.archived = true },
+            _ => { snapshot.ok = false },
+        }
+        let page = confirmation(snapshot, "csrf", owner, review)
+        assert !page.contains("/mobile/confirm") && !page.contains("Sensitive reply")
+        assert !page.contains("Only question") && !page.contains("green")
+    }
+    let large = "長い行 & more\n".repeat(600)
+    view.lines[0].body = large.clone()
+    let full = confirmation(view, "csrf", owner, pending)
+    assert full.contains(html(large)) && full.contains("Only question")
+    assert !pending.request.body.contains("more") && pending.request.line == 0
+    pending.reply = 0
+    let unlinked = confirmation(view, "csrf", owner, pending)
+    assert unlinked.contains("/mobile/confirm") && !unlinked.contains("reply-context")
+    assert !unlinked.contains("長い行") && !unlinked.contains("Following up on")
 }

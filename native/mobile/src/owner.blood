@@ -131,7 +131,7 @@ priv fn confirm(home: str, view: wire.Response, mut session: Session, form: Form
             pending.id = random_id()?
             pending.issued = now
             session.pending = move pending
-            return Page { status: 503, body: confirmation(view, session.csrf, session.pending, result.error) }
+            return Page { status: 503, body: confirmation(view, session.csrf, session.owner, session.pending, result.error) }
         }
         session.notice = result.error.clone()
         return Page { status: 303, back_to_tasks }
@@ -224,5 +224,5 @@ priv fn owner_page(home: str, mut session: Session, route: Route, form: Form, no
         return Page { status: 303 }
     }
     session.pending = move prepared
-    Page { body: confirmation(view, session.csrf, session.pending) }
+    Page { body: confirmation(view, session.csrf, session.owner, session.pending) }
 }
