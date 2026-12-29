@@ -152,6 +152,12 @@ priv fn append_excerpts(mut s: State, text: str) {
 priv const READER_PAD: f32 = 6.0
 priv const READER_GAP: f32 = 6.0
 
+// Ordinary source uses the full 14-point font with three points of leading.
+// Keep the same density through selection, editing and the last-check strip.
+priv fn source_line_height(s: State) -> f32 {
+    if file_scope(s) && !s.reader.diff && grid_separator(s.reader.path) == 0 { 17.0 } else { CODE_LINE }
+}
+
 // Reserve the same sheet while selecting, changing mode and saving.
 // Comparisons, split panes and data grids have dedicated tools.
 priv fn single_toolbar(s: State, width: f32) -> bool {
@@ -249,7 +255,10 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
     else {
         v.col("reader-${s.serial}", ui.Box { h: .Fixed(height) }) { mut v =>
             if grid { grid_view(s.reader, mut v, s.host, width, height) }
-            else { flow_sheet(b, mut v, s.host, width, height, s.reader.wrapping, s.reader.top, "Find in file") }
+            else {
+                flow_sheet(b, mut v, s.host, width, height, s.reader.wrapping, s.reader.top, "Find in file",
+                    false, false, source_line_height(s))
+            }
         }
     }
     if show_check { file_check_strip(s, mut v, width) }

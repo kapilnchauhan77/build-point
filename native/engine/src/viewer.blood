@@ -23,9 +23,22 @@ priv fn registry_root(home: str, id: u64) -> RegisteredRoot needs { Native, std.
     RegisteredRoot { path: row[0].clone(), device: number(row[1])?, inode: number(row[2])?, writable: row[3] == "1" }
 }
 
-// The caller opens each component without following links and verifies the
-// opened descriptor against both registry identity fields.
+// Only lock contention is retryable. Keep all other lookup failures opaque.
+// The caller must still open each component without following links and
+// verify the opened descriptor against both registry identity fields.
+@derive(Copy, Eq)
+pub enum RegistryError { Busy, Unavailable }
+
+pub fn lookup_registered_root(home: str, id: u64) -> RegisteredRoot
+    needs { Native, std.sys.Fs } fails { RegistryError } {
+    registry_root(home, id) catch {
+        Issue.Busy => fail .Busy,
+        _ => fail .Unavailable,
+    }
+}
+
+// Callers rechecking an operation in progress keep the one-shot lookup.
 pub fn registered_root(home: str, id: u64) -> Option<RegisteredRoot> needs { Native, std.sys.Fs } {
-    let .Ok(root) = try registry_root(home, id) else { return .None }
+    let .Ok(root) = try lookup_registered_root(home, id) else { return .None }
     .Some(move root)
 }

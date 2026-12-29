@@ -15,6 +15,27 @@ priv struct SnippetPin {
 priv struct SnippetPair {
     before: str = ""
     after: str = ""
+    replaced: bool = false
+    visit: Visit = Visit {}
+}
+
+// A short replacement can be hard to spot after the old words disappear.
+// Only use bytes the user actually pasted and the editor accepted. Do not
+// read the clipboard for a preview, save the hint or carry it to a new tab.
+priv fn paste_prompt(mut s: State, thread: u64, text: str) {
+    let pick = compose_range(s)
+    let prior = s.draft.len()
+    let n = pick.end() - pick.start()
+    let show = n > 0 && n <= 240 && n < prior && s.live && s.thread == thread &&
+        !guest(s) && s.remote.is_empty() && s.page == .Chat && s.editor.marked.is_empty() &&
+        !s.expanded_draft && short_snippet(text) && wire.valid_literal(text)
+    let before = if show { slice_text(s.draft, pick.start(), pick.end()) } else { "" }
+    s.editor.replacement = SnippetPair {}
+    compose_edit(mut s, thread, .Insert(text.clone()))
+    if !show || !wire.valid_literal(before) || before == text || s.editor.issue != .None ||
+        s.draft.len() != prior - n + text.len() || s.editor.pin.message != 0 ||
+        slice_text(s.draft, pick.start(), pick.start() + text.len()) != text { return }
+    s.editor.replacement = SnippetPair { before: move before, after: text.clone(), replaced: true, visit: current_visit(s) }
 }
 
 priv fn snippet_hash(text: str) -> str {
@@ -77,6 +98,12 @@ priv fn track_snippet(mut s: State, d: ui.doc.EditDelta) {
 }
 
 priv fn snippet_pair(s: State) -> Option<SnippetPair> {
+    if s.editor.replacement.replaced {
+        if s.page != .Chat || s.expanded_draft || s.ended || !s.live || !can_post(s) ||
+            guest(s) || !s.remote.is_empty() || context_open(s) || s.lookup.open || draft_finding(s) ||
+            s.snapshot.thread != s.thread || s.editor.replacement.visit != current_visit(s) { return .None }
+        return .Some(s.editor.replacement.clone())
+    }
     let pin = s.editor.pin
     if pin.message == 0 || pin.until <= pin.from || pin.until > s.draft.len() || s.page != .Chat ||
         !s.live || s.ended || !can_post(s) || s.snapshot.thread != s.thread || pin.visit != current_visit(s) ||
@@ -136,7 +163,7 @@ priv fn snippet_strip(mut v: ui.View<Msg>, pair: SnippetPair, width: f32, thread
     if !both { text = fitted(mut v, pair.before, width - 124.0, 13.0, left) }
     v.row("comparison", ui.Box { h: .Fixed(33.0), style, pad: ui.Insets.xy(9.0, 0.0),
         gap: 8.0, align: .Center }) { mut v =>
-        label(mut v, "from", "Copied", 12.0, MUTED, ui.FACE_MEDIUM)
+        label(mut v, "from", if pair.replaced { "Before" } else { "Copied" }, 12.0, MUTED, ui.FACE_MEDIUM)
         label(mut v, "original", text, 13.0, if both { 0xffb49b } else { TEXT }, left)
         if both {
             icon(mut v, "arrow", "arrow-right", 14.0, FAINT)
@@ -144,7 +171,11 @@ priv fn snippet_strip(mut v: ui.View<Msg>, pair: SnippetPair, width: f32, thread
             label(mut v, "edited", edited, 13.0, PRIMARY, right)
         }
         gap(mut v, "rest")
-        icon_button(mut v, "dismiss", "x", "Hide copied code", .HideComparison(thread), .Quiet, 26.0, 14.0)
+        let tip = if pair.replaced { "Hide paste comparison" } else { "Hide copied code" }
+        icon_button(mut v, "dismiss", "x", tip, .HideComparison(thread), .Quiet, 26.0, 14.0)
     }
-    if both { v.describe(0u8, "Copied ${pair.before}. Draft ${pair.after}") }
+    if both {
+        let verb = if pair.replaced { "Before" } else { "Copied" }
+        v.describe(0u8, "$verb ${pair.before}. Draft ${pair.after}")
+    }
 }

@@ -1,5 +1,56 @@
 namespace studio
 
+test "two green runs • show additions to a complete named list, in output order" {
+    let a = RunOutput { number: 2, status: "passed", output: "PASS desktop\nPASS mobile\n2 of 2 passed\n" }
+    let b = RunOutput { number: 3, status: "passed", output: "PASSED café\r\nPASS mobile\r\nPASS desktop\r\n3 passed\r\n" }
+    let caption = check_transition(a, b)
+    assert caption.label == "New pass   café" && caption.short == "+1   café"
+    b.output = "PASS desktop\nPASS guest / invite\nPASS mobile\nPASS narrow\nPASS wide\n5 of 5 checks passed\n"
+    assert check_transition(a, b).label == "3 new passes   guest / invite, narrow, …"
+    b.truncated = true
+    assert check_transition(a, b).label.is_empty()
+    b.truncated = false
+    a.truncated = true
+    assert check_transition(a, b).label.is_empty()
+    a.truncated = false
+    b.number = 4
+    assert check_transition(a, b).label.is_empty()
+}
+
+test "two green runs • never infer an addition from renames, duplicate names or a partial list" {
+    let a = RunOutput { number: 1, status: "passed", output: "PASS last\n1 passed\n" }
+    let b = RunOutput { number: 2, status: "passed" }
+    for output in ["", "2 passed", "PASS last\n1 passed", "PASS first\nPASS final\n2 passed",
+        "PASS last\nPASS last\n2 passed", "PASS last\nPASS abc\n1 of 2 passed",
+        "PASS last\nPASS abc\n2 passed\nmore", "PASS last\nPASS abc\nFAIL third\n2 passed",
+        "PASS last\nPASS abc", "PASS last\nPASS x\ty\n2 passed", "PASS last\nPASS x\u{202e}y\n2 passed"] {
+        b.output = output.clone()
+        assert check_transition(a, b).label.is_empty()
+    }
+    b.output = "PASS last\n"
+    for i in 0..128 { b.output.push("PASS n$i\n") }
+    b.output.push("129 passed\n")
+    assert check_transition(a, b).label.is_empty()
+    b.output = "PASS last\nPASS first\n2 passed\n"
+    a.output = "PASS last\nPASS last\n2 passed\n"
+    assert check_transition(a, b).label.is_empty()
+}
+
+test "two green runs • Copy keeps output intact for both runs" {
+    let s = check_sample()
+    let _ = check_sample_plan(mut s)
+    check_finish(mut s, wire.CheckResponse { project: 1, state: "passed", output: "PASS first\n1 passed\n" })
+    event(mut s, check_cmd(s, .Repeat))
+    let _ = check_sample_plan(mut s)
+    check_finish(mut s, wire.CheckResponse { project: 1, state: "passed", output: "PASS first\nPASS last\n2 passed\n" })
+    assert s.check.runs[1].transition.label == "New pass   last"
+    event(mut s, check_cmd(s, .Copy))
+    assert s.copy_now == "PASS first\nPASS last\n2 passed\n"
+    event(mut s, check_cmd(s, .Compare))
+    event(mut s, check_cmd(s, .Copy))
+    assert s.copy_now == "PASS first\n1 passed\n"
+}
+
 test "only directly evidenced changes in named checks appear on complete adjacent runs" {
     let a = RunOutput { number: 4, status: "failed", output: "PASS costs\nFAIL route B / expected 5, got 9\nFAIL café\nFAIL not run\n" }
     let b = RunOutput { number: 5, status: "passed", output: "PASS costs\nPASS route B\nPASSED café\r\nPASS extra\n4 passed\n" }

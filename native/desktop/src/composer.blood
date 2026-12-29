@@ -17,7 +17,9 @@ priv struct ComposeMetrics {
 
 priv struct Composer {
     pin: SnippetPin = SnippetPin {}
+    replacement: SnippetPair = SnippetPair {}
     cut: ThreadCut = ThreadCut {}
+    side_note: bool = false
     issue: DraftIssue = .None
     // Sending starts a fresh composer. A later failure must not take it
     // over once the user has started the next message, even if now empty.
@@ -113,6 +115,7 @@ priv fn compose_range(s: State) -> ui.FieldSelection {
 }
 
 priv fn compose_sync(mut s: State, delta: ui.doc.EditDelta) {
+    s.editor.replacement = SnippetPair {}
     s.editor.cut = ThreadCut {}
     track_snippet(mut s, delta)
     accept_edit(mut s)
@@ -226,7 +229,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
         if edit is .Paste {
             close_context(mut s)
             let clip = ui.engine.host_clipboard_read(s.host)
-            if clip is .Some(text) && !text.is_empty() { compose_edit(mut s, thread, .Insert(text.clone())) }
+            if clip is .Some(text) && !text.is_empty() { paste_prompt(mut s, thread, text) }
             else { compose_edit(mut s, thread, .NoText) }
             return
         }
@@ -272,7 +275,8 @@ priv fn compose_edit(mut s: State, thread: u64, move edit: ComposeEdit) {
     if !(edit is .Blur) { s.passage = Passage {} }
     let sel = compose_range(s)
     if s.editor.doc.text() != s.draft {
-        s.editor = Composer { doc: draft_document(s.draft.clone()), issue: s.editor.issue, revision: s.editor.revision, range: sel }
+        s.editor = Composer { doc: draft_document(s.draft.clone()), issue: s.editor.issue, revision: s.editor.revision,
+            range: sel, side_note: s.editor.side_note }
     }
     if edit is .Release { s.editor.dragging = false; return }
     if edit is .Scroll { top, wheel } {
@@ -303,7 +307,7 @@ priv fn compose_edit(mut s: State, thread: u64, move edit: ComposeEdit) {
         .Undo => replay_draft(mut s, false),
         .Redo => replay_draft(mut s, true),
         .Type { text, when } => compose_replace(mut s, sel, text, if typed { when } else { 0u64 }),
-        .Delete { span } => compose_replace(mut s, span, ""),
+        .Delete { span } => delete_prompt_span(mut s, span),
         .Insert { text } => compose_replace(mut s, sel, text),
         .Paste | .Copy | .Cut | .NoText => {},
         .Blur => {},

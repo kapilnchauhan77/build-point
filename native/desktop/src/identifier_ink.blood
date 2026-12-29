@@ -86,7 +86,7 @@ priv fn paint_identifier(mut v: ui.View<Msg>, f: CodeFrame, part: CodeSlice, y: 
     let width = if ascii { f.cell * (z - a).to_f32() } else { v.measure_text(part.value[a..z], font) }
     let w = std.num.min(width, f.width - CODE_EDGE - x)
     if w > 0.0 {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, CODE_LINE), radius: 2.0, fill: rgb(0x26423f) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, f.line_height), radius: 2.0, fill: rgb(0x26423f) })
     }
 }
 

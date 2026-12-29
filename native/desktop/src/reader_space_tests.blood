@@ -47,3 +47,86 @@ test "point jumps balance context using available rows and surrender scrolling o
         assert code_jump(mut b) && !b.center_jump && code_frame(b, 680.0, 559.0, 8.0).first == 65
     }
 }
+
+test "source context • the selected line keeps both its definition and callers above the retained check" {
+    provide { ui.WindowHost } {
+        let prior = "    price = unit_price\n".repeat(40)
+        let text = "${prior}def subtotal(items):\n${"    validate(items)\n".repeat(13)}    return sum(items)\n${"    price = subtotal(items)\n".repeat(43)}"
+        for width in [390.0f32, 471.0, 941.0, 1140.0] {
+            for editing in [false, true] {
+                let s = file_check_sample()
+                s.reader.path = "src/bill.py"
+                s.reader.language = "Python"
+                s.reader.buffer = code_open(text.clone(), s.reader.path, s.serial)
+                s.reader.buffer.read_only = true
+                if editing { event(mut s, .BeginEdit(s.serial)) }
+                assert s.reader.buffer.read_only != editing && file_check_available(s)
+                code_locate(mut s.reader.buffer)
+                s.reader.buffer.location.set("55")
+                assert code_jump(mut s.reader.buffer)
+                let b = s.reader.buffer
+                let active = b.rows[54]
+                s.reader.buffer.range = ui.FieldSelection { anchor: active.start, caret: active.end }
+                let w = ui.Scene.open<Msg>(4096, width, 700.0)
+                let shell = ui.Window.headless(.Dark)
+                w.prefer(.Instant)
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+                let .Some(sheet) = w.rect_of(code_id(reader_parent(s))) else { assert false; return }
+                let .Some(bar) = w.rect_of(chat_id().child("file-check")) else { assert false; return }
+                let .Some(button) = w.rect_of(chat_id().child("file-check").child("review")) else { assert false; return }
+                let .Some(quote) = w.rect_of(chat_id().child("actions").child("quote")) else { assert false; return }
+                assert quote.h >= 30.0 && quote.bottom() <= sheet.y && quote.right() <= width
+                assert sheet.bottom() < bar.y && bar.bottom() <= 700.0 && button.h >= 30.0 && button.right() <= bar.right()
+                let f = code_frame(s.reader.buffer, sheet.w, sheet.h, 8.4, source_line_height(s))
+                assert CODE_SIZE >= 14.0 && f.line_height >= CODE_SIZE + 3.0 && f.rows >= 26
+                assert f.first + (f.rows - 1) / 2 == 54
+                if width >= 941.0 {
+                    assert f.rows >= 29 && f.first <= 40 && f.first + f.rows > 68
+                    let plain = code_frame(s.reader.buffer, sheet.w, sheet.h, 8.4)
+                    assert plain.line_height == CODE_LINE && plain.rows < f.rows
+                    let full = code_frame(s.reader.buffer, sheet.w, sheet.h + FILE_CHECK_HEIGHT + READER_GAP, 8.4,
+                        source_line_height(s))
+                    assert full.rows >= 31
+                }
+                copy_source(mut s, s.serial)
+                assert s.copy_now == "    return sum(items)" && s.reader.buffer.doc.text() == text
+                assert file_check_line(s).contains("FAIL") && s.pending.op.is_empty() && !file_dirty(s)
+            }
+        }
+    }
+}
+
+test "source context • wrapped gutter clicks and precise scrolling use the painted row height" {
+    provide { ui.WindowHost } {
+        let start = "header\r\n".repeat(20)
+        let line = "pay café 👩🏾‍💻 料金 ".repeat(32)
+        let source = "$start$line\r\n${"next\r\n".repeat(36)}"
+        let s = sample_file(true)
+        s.reader.path = "lib/price.ts"
+        let height = source_line_height(s)
+        let r = Reader { buffer: code_open(source.clone(), "lib/price.ts", 4), wrapping: true }
+        let width = 362.0f32
+        let view = r.buffer.clone()
+        let flow = review_rows(view, flow_columns(view, width, 8.0))
+        view.rows = move flow.lines
+        view.stops = []
+        view.longest = flow.longest
+        let f = code_frame(view, width, 477.0, 8.0, height)
+        assert f.rows > 22 && view.rows[21].offset > 0 && view.rows[21].number == 21
+        let bounds = ui.Rect.new(0.0, 0.0, width, f.height)
+        let cmds = ui.Cmds.new<Msg>()
+        for row in [19u64, 21] {
+            let point = ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: 7.0,
+                y: CODE_TOP + row.to_f32() * f.line_height + 0.25, rect: bounds, mods: ui.Mods {}, time_ns: row }
+            source_dispatch(mut r, 0, .Input { frame: f.clone(), event: move point }, mut cmds, ui.key("source-test"))
+            let picked = r.buffer.range
+            assert r.buffer.doc.text()[picked.start()..picked.end()] == (if row == 19 { "header\r\n" } else { "$line\r\n" })
+        }
+        let wheel = ui.InputEvent { kind: .Wheel { dx: 0.0, dy: height * 11.0, precise: true }, x: 50.0, y: 120.0, rect: bounds, mods: ui.Mods {}, time_ns: 26 }
+        source_dispatch(mut r, 0, .Input { frame: f.clone(), event: move wheel }, mut cmds, ui.key("source-test"))
+        assert r.buffer.manual && r.buffer.first == 11 && r.top == r.buffer.rows[11].start
+        assert r.buffer.doc.text() == source && r.buffer.undo.is_empty()
+        s.reader.diff = true
+        assert source_line_height(s) == CODE_LINE
+    }
+}

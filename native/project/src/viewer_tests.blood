@@ -79,3 +79,14 @@ test "Viewer requests have no root, token or command field" {
         assert (try std.json.decode<wire.ProjectRequest>(text)).is_err()
     }
 }
+
+test "Only initial registry contention asks the desktop to preserve a visit for retry" {
+    let busy = failure(.Busy)
+    assert busy.busy == .Some(true)
+    assert !busy.ok && !busy.writable && busy.text.is_empty() && busy.version.is_empty()
+    assert busy.error.contains("Try again")
+    for issue in [Issue.Project, Issue.Denied, Issue.Changed, Issue.ReadOnly, Issue.Conflict,
+                  Issue.Save, Issue.Recovery, Issue.Stale] {
+        assert failure(issue).busy.is_none()
+    }
+}

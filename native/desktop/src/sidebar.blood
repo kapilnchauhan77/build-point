@@ -89,8 +89,10 @@ priv fn thread_item(s: State, mut v: ui.View<Msg>, t: wire.Thread, width: f32, p
                                     else { .None }, radius: 7.0 })
     let face = if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
     let text = fitted(mut v, t.title, width - 102.0, 13.5, face)
+    let hint = if draft { draft_caption(s, t) } else { "" }
+    let height = if hint.is_empty() { 33.0 } else { 47.0 }
     let running = active && total_active(s.snapshot) != 0
-    v.row(key, ui.Box { style, h: .Fixed(33.0), align: .Center, gap: 1.0 }) { mut v =>
+    v.row(key, ui.Box { style, h: .Fixed(height), align: .Center, gap: 1.0 }) { mut v =>
         v.row("choose", ui.Box { h: .Fill, gap: 9.0, align: .Center }) { mut v =>
             v.spacer("indent", .Fixed(20.0), .Fixed(1.0))
             if draft {
@@ -104,7 +106,15 @@ priv fn thread_item(s: State, mut v: ui.View<Msg>, t: wire.Thread, width: f32, p
                     block(mut v, "dot", .Fixed(d), .Fixed(d), marker)
                 }
             }
-            label(mut v, "name", text, 13.5, if active || hot { TEXT } else { MUTED }, face)
+            let ink = if active || hot { TEXT } else { MUTED }
+            if hint.is_empty() { label(mut v, "name", text, 13.5, ink, face) }
+            else {
+                let summary = fitted(mut v, hint, width - 102.0, 12.5, prompt_face(hint))
+                v.col("local-draft", ui.Box { gap: 2.0, h: .Hug }) { mut v =>
+                    label(mut v, "name", text, 13.5, ink, face)
+                    label(mut v, "preview", summary, 12.5, MUTED, prompt_face(hint))
+                }
+            }
         }
         let target = if project.is_empty() { t.title.clone() } else { "${t.title}, $project" }
         click(mut v, if draft { "$target, draft" } else { target.clone() },

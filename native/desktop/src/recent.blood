@@ -10,6 +10,7 @@ priv struct RecentThread {
 
 @derive(Copy)
 priv struct DraftPosition {
+    side_note: bool = false
     issue: DraftIssue = .None
     range: ui.FieldSelection
     first: u64
@@ -21,7 +22,7 @@ priv struct DraftPosition {
 priv fn current_visit(s: State) -> Visit { Visit { project: s.project, thread: s.thread } }
 
 priv fn draft_position(s: State) -> DraftPosition {
-    DraftPosition { range: compose_range(s), issue: s.editor.issue, first: s.editor.first, scroll: s.editor.scroll,
+    DraftPosition { side_note: s.editor.side_note, range: compose_range(s), issue: s.editor.issue, first: s.editor.first, scroll: s.editor.scroll,
         expanded: s.expanded_draft, trailing: s.editor.trailing }
 }
 
@@ -42,7 +43,7 @@ priv fn resumed_editor(d: Draft, move last: RecentThread) -> Composer {
     let reuse = last.visit.thread == d.id && last.visit.project == d.project && last.doc.text() == d.body
     let doc = if reuse { move last.doc } else { draft_document(d.body.clone()) }
     let history = if reuse { move last.history } else { DraftHistory {} }
-    Composer { doc: move doc, history: move history, range: d.cursor.range, first: d.cursor.first, scroll: d.cursor.scroll,
+    Composer { doc: move doc, history: move history, side_note: d.cursor.side_note, range: d.cursor.range, first: d.cursor.first, scroll: d.cursor.scroll,
         trailing: d.cursor.trailing, issue: d.cursor.issue }
 }
 

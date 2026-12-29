@@ -77,6 +77,13 @@ shows the change from failed to passed or back. It names up to three
 cases when both outputs contain matching, unambiguous `PASS` and `FAIL`
 labels. The caption stays outside the text you copy or send to a draft.
 
+If both runs pass, **New pass** names a check that appeared in the second
+list. A check can start printing its name without a change in coverage.
+The caption requires two complete lists of up to 128 unique `PASS` or
+`PASSED` names, each with a matching total such as `6 of 6 passed`. If a
+name disappears, a total is missing or the output is truncated, compare
+the original output instead.
+
 When you switch threads in the same local project and window, an empty
 check offers **Review last command** or Ctrl+R. This keeps the previous
 command text and time limit in memory, including any arguments you typed.

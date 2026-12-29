@@ -239,8 +239,11 @@ priv fn browse_reply(mut s: State, task: Task, raw: str) {
             forget_file_visits(mut s)
             return
         }
-        if !data.ok { forget_file_visits(mut s) }
-        else if q.path != s.recent_file.path {
+        // A temporary registry lock says nothing about file access. Keep
+        // positions only, so a retry still needs a successful fresh read.
+        if !data.ok {
+            if !(data.busy ?? false) { forget_file_visits(mut s) }
+        } else if q.path != s.recent_file.path {
             if q.path != s.alternate_file.path || !file_visit_scope(s, s.alternate_file) {
                 forget_file_visits(mut s)
                 return

@@ -3,12 +3,13 @@ namespace viewer
 priv bundle Access = { std.sys.Env, std.sys.Fs, std.os.Libc, point.Native, std.sys.Clock, std.sys.Random, Platform }
 
 @derive(Copy, Eq)
-priv enum Issue { Invalid, Project, Denied, Changed, Large, Missing, Binary, Unsupported, Limit, NoGit, External, ReadOnly, Conflict, Save, Recovery, Stale }
+priv enum Issue { Invalid, Project, Busy, Denied, Changed, Large, Missing, Binary, Unsupported, Limit, NoGit, External, ReadOnly, Conflict, Save, Recovery, Stale }
 
 priv fn failure(issue: Issue) -> wire.ProjectResponse {
     let error = match issue {
         .Invalid => "Choose a supported project view.",
         .Project => "Reopen the original registered project folder.",
+        .Busy => "The workspace is busy. Try again in a moment.",
         .Denied => "This file is excluded from local previews.",
         .Changed => "This file changed during the read. Refresh and try again.",
         .Large => "This file exceeds the 512 KiB text preview limit.",
@@ -24,7 +25,23 @@ priv fn failure(issue: Issue) -> wire.ProjectResponse {
         .Save => "Could not safely save this file. Keep your edits and reopen the file.",
         .Recovery => "Save was interrupted. Keep your edits and check the private .build-point-save-* folder beside the file before retrying.",
     }
-    wire.ProjectResponse { error }
+    wire.ProjectResponse { error, busy: if issue == .Busy { .Some(true) } else { .None } }
+}
+
+// An autosave committing to SQLite can briefly block new readers. Retry
+// only this initial read, with a fresh connection and its normal 125 ms
+// busy timeout. Never replay a file operation or defer save revalidation.
+priv fn initial_project(id: u64) -> point.RegisteredRoot
+    needs { std.sys.Env, std.sys.Fs, point.Native } fails { Issue } {
+    let home = point.workspace_home()
+    for _ in 0..2 {
+        match try point.lookup_registered_root(home, id) {
+            .Ok(project) => return project.clone(),
+            .Err(.Busy) => {},
+            .Err(.Unavailable) => fail .Project,
+        }
+    }
+    fail .Busy
 }
 
 priv fn run(q: wire.ProjectRequest) -> wire.ProjectResponse needs { Access } fails { Issue } {
@@ -41,7 +58,7 @@ priv fn run(q: wire.ProjectRequest) -> wire.ProjectResponse needs { Access } fai
     if q.op == "open" || q.op == "save" {
         if q.start != 0 || q.limit != 0 || !q.query.is_empty() || q.mode != "combined" { fail .Invalid }
     }
-    let .Some(project) = point.registered_root(point.workspace_home(), q.project) else { fail .Project }
+    let project = initial_project(q.project)?
     let root = root_fd(project)?
     defer std.os.DirFd.close_quiet(move root)
     let opened = descriptor(root)?

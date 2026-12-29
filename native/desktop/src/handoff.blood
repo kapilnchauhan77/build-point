@@ -3,6 +3,7 @@ namespace studio
 // Only the owner can create a thread. Nothing here publishes a message or
 // submits a job. Account and recipient choices are local to this new draft.
 priv struct Handoff {
+    side_note: bool = false
     from_prompt: bool = false
     parallel: bool = false
     project: u64 = 0
@@ -122,6 +123,7 @@ priv fn created_handoff(mut s: State, q: wire.Request, r: wire.Response) -> bool
     if !preparing(s) || q.thread != s.thread || q.project != s.project || q.body != s.handoff.body ||
         q.project != r.project || r.thread == q.thread || r.thread == 0 || r.draft_version != 1 ||
         !q.token.is_empty() || draft_index(s, r.thread) < s.local_notes.len() { return false }
+    let note = s.handoff.side_note
     switch_to(mut s, r.project, r.thread)
     s.claude = q.claude_account.clone()
     s.codex = q.codex_account.clone()
@@ -130,6 +132,7 @@ priv fn created_handoff(mut s: State, q: wire.Request, r: wire.Response) -> bool
     restore_saved(mut s, wire.Response { project: r.project, thread: r.thread,
         draft_body: q.body.clone(), draft_agents: q.agents.clone(), draft_version: r.draft_version,
         claude_account: q.claude_account.clone(), codex_account: q.codex_account.clone() })
+    s.editor.side_note = note
     s.reload = true
     s.expanded_draft = true
     true

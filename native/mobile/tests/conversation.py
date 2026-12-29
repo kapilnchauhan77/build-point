@@ -278,6 +278,17 @@ def direct_question(browser, shots, latest, core, thread, reply, paired):
                   "document.querySelector('#message').getBoundingClientRect().height >= 44"),
               f"inline composer outside {width} by {height}")
         check(see("document.querySelector('#message').value") == body, "lost inline question")
+        if width >= 320 and height >= 411:
+            check(see("""(() => {
+                const box = s => document.querySelector(s).getBoundingClientRect();
+                const answer = box('article[aria-current]'), input = box('#message');
+                const recipient = box('.target'), note = box('#sharing'), review = box('.follow button');
+                return answer.bottom < input.top && input.top - answer.bottom <= 16 &&
+                    input.bottom <= recipient.top && recipient.bottom <= note.top &&
+                    note.right <= review.left && review.height >= 44 &&
+                    review.top < note.bottom && note.top < review.bottom &&
+                    document.querySelector('.follow button').innerText.trim() === 'Review question';
+            })()"""), f"reading and review controls separated at {width} by {height}")
         check(see("""(() => {
             const box = s => document.querySelector(s).getBoundingClientRect();
             const reply = box('article[aria-current]'), view = box('.conversation');

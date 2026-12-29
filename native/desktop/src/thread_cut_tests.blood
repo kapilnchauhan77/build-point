@@ -1,5 +1,84 @@
 namespace studio
 
+test "thread cut • remove just the empty line and open a named or automatic private draft" {
+    for prefix in ["", "Intro\n"] {
+        for suffix in ["\nMore", ""] {
+            if prefix.is_empty() && suffix.is_empty() { continue }
+            let s = State { project: 8, thread: 4 }
+            let phrase = "Pickup / confirm 北."
+            let all = "$prefix$phrase$suffix"
+            compose_edit(mut s, 4, .Insert(all.clone()))
+            let start = prefix.len()
+            let selection = ui.FieldSelection { anchor: start + phrase.len(), caret: start }
+            remove_cut(mut s, 4, selection)
+            let old = s.editor.cut.ticket
+            let at = if suffix.is_empty() { start - 1 } else { start }
+            compose_edit(mut s, 4, .Delete { span: ui.FieldSelection { anchor: at, caret: at + 1 } })
+            let cleaned = s.draft.clone()
+            assert cut_available(s) && s.editor.cut.body == phrase && old != s.editor.cut.ticket
+            event(mut s, .UseCut { thread: 4, ticket: old })
+            assert s.pending.op.is_empty()
+            event(mut s, .NewThread(8))
+            assert cut_available(s) && s.title.is_empty()
+            event(mut s, .UseCut { thread: 4, ticket: s.editor.cut.ticket })
+            let q = next_request(mut s, 0)
+            assert q.op == "fork_draft" && q.body == phrase && q.title == "Side note 1"
+            assert receive(mut s, q, wire.Response { ok: true, project: 8, thread: 7, draft_version: 1 }, 10)
+            let note = wire.Thread { id: 7, project: 8, title: "Side note 1" }
+            assert draft_caption(s, note) == phrase
+            compose_edit(mut s, 7, .Insert("\nOther notes"))
+            assert draft_caption(s, note) == phrase
+            switch_to(mut s, 8, 4)
+            assert draft_caption(s, note) == phrase && s.draft == cleaned
+            compose_edit(mut s, 4, .Undo)
+            assert s.draft == all && s.editor.range.anchor == selection.anchor && s.editor.range.caret == start
+            compose_edit(mut s, 4, .Redo)
+            assert s.draft == cleaned && s.editor.range.empty() && !cut_available(s)
+        }
+    }
+}
+
+test "thread cut • ordinary edits, repeat deletion and cut fragments still cancel the offer" {
+    for mode in ["middle", "other", "twice", "newline"] {
+        let s = State { project: 8, thread: 4 }
+        compose_edit(mut s, 4, .Insert("Order\n\nMore"))
+        let begin = if mode == "middle" { 1u64 } else { 0u64 }
+        let end = if mode == "newline" { 6u64 } else { 5u64 }
+        remove_cut(mut s, 4, ui.FieldSelection { anchor: begin, caret: end })
+        let at = if mode == "other" { 1u64 } else { begin }
+        compose_edit(mut s, 4, .Delete { span: ui.FieldSelection { anchor: at, caret: at + 1 } })
+        if mode == "twice" {
+            assert cut_available(s)
+            compose_edit(mut s, 4, .Delete { span: ui.FieldSelection { anchor: 0, caret: 1 } })
+        }
+        assert !cut_available(s)
+    }
+}
+
+test "thread cut • the switcher suggests only a local first line, never a shared or cross-project title" {
+    let s = State { project: 8, thread: 7, draft: "One private line\nOther lines" }
+    let note = wire.Thread { id: 7, project: 8, title: "Side note 5" }
+    assert draft_caption(s, note).is_empty()
+    s.editor.side_note = true
+    assert draft_caption(s, note) == "One private line" && note.title == "Side note 5"
+    s.page = .Share
+    assert draft_caption(s, note).is_empty()
+    s.page = .Chat
+    s.project = 9
+    assert draft_caption(s, note).is_empty()
+    s.project = 8
+    s.remote = "other"
+    assert draft_caption(s, note).is_empty()
+    s.remote = ""
+    s.token = "guest"
+    assert draft_caption(s, note).is_empty()
+    s.token = ""
+    s.draft = "hidden\u{202e}text"
+    assert draft_caption(s, note).is_empty()
+    s.draft = ""
+    assert draft_caption(s, note).is_empty()
+}
+
 priv fn sample_cut() -> State {
     let s = State { project: 8, thread: 4, targets: ["review"], codex: "desk", claude: "desk" }
     s.snapshot = wire.Response { ok: true, project: 8, thread: 4, grants: [wire.Grant { id: 5 }] }

@@ -78,6 +78,8 @@ pub struct ProjectResponse {
     @std.Json(omit_empty) pub comparison: str = ""
     @std.Json(omit_empty) pub hunks: Vec<u64> = []
     @std.Json(omit_empty) pub restore: Option<ProjectRestore> = .None
+    // Present and true only for a busy registry before any file operation.
+    @std.Json(omit_empty) pub busy: Option<bool> = .None
     pub ok: bool = false
     pub error: str = ""
     pub git: bool = false        // status/review/diff have a supported Git snapshot
@@ -95,4 +97,15 @@ pub struct ProjectResponse {
     pub writable: bool = false  // open/save only, never inferred from a project title
     pub snapshot: str = ""       // exact opened bytes, including read-only files
     pub matches: Vec<ProjectMatch> = []
+}
+
+test "Project registry contention is optional and response-only" {
+    let old = std.json.decode<ProjectResponse>("{\"error\":\"Reopen the project.\"}")?
+    assert old.busy.is_none() && !std.json.encode(old).contains("\"busy\"")
+    assert !std.json.encode(ProjectResponse { ok: true }).contains("\"busy\"")
+    let encoded = std.json.encode(ProjectResponse { error: "Try again.", busy: .Some(true) })
+    assert encoded.contains("\"busy\":true")
+    let busy = std.json.decode<ProjectResponse>(encoded)?
+    assert !busy.ok && busy.busy == .Some(true)
+    assert (try std.json.decode<ProjectRequest>("{\"op\":\"tree\",\"project\":3,\"busy\":true}")).is_err()
 }

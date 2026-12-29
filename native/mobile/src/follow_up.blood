@@ -160,6 +160,7 @@ priv fn question_form(csrf: str, draft: Form, error: str, scope: Owner, agent: s
     let path = if agent == "codex" { "/mobile/ask-codex" } else { "/mobile/ask-claude" }
     let line = if draft.line == 0 { "" } else { "<input type=\"hidden\" name=\"line\" value=\"${draft.line}\">" }
     let target = if draft.line == 0 { "Ask $name" } else { "Ask $name · #${draft.line}" }
+    let hint = if draft.line == 0 { "Ask a follow-up question…" } else { "Ask $name about reply #${draft.line}…" }
     let cancel = if separate { r#"<a class="quiet" href="/mobile/">Cancel</a>"# } else { "" }
     // Fallback for browsers without auto-growing text fields.
     let rows = if separate { "3" } else { "2" }
@@ -170,10 +171,10 @@ priv fn question_form(csrf: str, draft: Form, error: str, scope: Owner, agent: s
         ${flash(error)}
         <div class="target"><label for="message">$target</label><span id="account">Paired · $account</span></div>
         <textarea id="message" name="body" dir="auto" rows="$rows" maxlength="${wire.PROMPT_LIMIT}" required autofocus
-            aria-describedby="account sharing" placeholder="Ask a follow-up question…">${textarea_text(draft.body)}</textarea>
-        <p id="sharing">Everyone in this thread can read your question. $name may receive project data.</p>
+            aria-describedby="account sharing" placeholder="$hint">${textarea_text(draft.body)}</textarea>
+        <p id="sharing">Visible to the thread. $name may receive project data.</p>
         <div class="question-actions">
-        <button type="submit" class="button">Review question <span aria-hidden="true">→</span></button>
+        <button type="submit" class="button">Review question</button>
         $cancel</div>
         </form>
         """

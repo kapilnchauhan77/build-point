@@ -34,20 +34,32 @@ priv fn entry(s: State, mut v: ui.View<Msg>, width: f32) {
             },
             .Thread => {
                 title(mut v, "head", short(project_name(s, s.project), 44), 19.0)
+                let cut = cut_available(s)
+                let automatic = cut && s.title.trim().is_empty()
                 if !preparing(s) {
-                    help(mut v, "hint", if s.handoff.from_prompt { "Start a new thread in this project. No guests, messages or agent sessions carry over." }
+                    help(mut v, "hint", if automatic { "Enter starts a private draft with the cut text. The title stays neutral." }
+                        else if cut { "Choose cut text for a private draft, or create an empty thread." }
+                        else if s.handoff.from_prompt { "Start a new thread in this project. No guests, messages or agent sessions carry over." }
                         else { "A thread keeps its messages, participants and agent sessions together." })
                 }
                 let spec = field(mut v)
-                v.field("topic", "Name this thread", s.title, spec, |move text| .Title(move text))
-                v.on_key(.Enter, ui.Mods {}, .CreateThread)
+                let placeholder = if automatic { "Title (optional for cut text)" } else { "Name this thread" }
+                v.field("topic", placeholder, s.title, spec, |move text| .Title(move text))
+                if automatic {
+                    v.on_key(.Enter, ui.Mods {}, .UseCut { thread: s.thread, ticket: s.editor.cut.ticket })
+                } else { v.on_key(.Enter, ui.Mods {}, .CreateThread) }
                 if preparing(s) { handoff_view(s, mut v, width) }
-                else if cut_available(s) { cut_strip(s, mut v, width - 40.0) }
+                else if cut { cut_strip(s, mut v, width - 40.0) }
                 v.row("cta", row()) { mut v =>
                     if preparing(s) {
                         action(mut v, "create", "Create with draft", .Fixed(158.0), .CreateThread, .Primary, 38.0)
                         action(mut v, "cancel", "Cancel", .Fixed(92.0), .Back, .Quiet, 38.0)
-                    } else { action(mut v, "create", "Create thread", .Fixed(145.0), .CreateThread, .Primary, 38.0) }
+                    } else if automatic {
+                        action(mut v, "cancel", "Cancel", .Fixed(92.0), .Back, .Quiet, 38.0)
+                    } else {
+                        let caption = if cut { "Create empty thread" } else { "Create thread" }
+                        action(mut v, "create", caption, .Fixed(if cut { 176.0 } else { 145.0 }), .CreateThread, .Primary, 38.0)
+                    }
                 }
             },
             .Join => {

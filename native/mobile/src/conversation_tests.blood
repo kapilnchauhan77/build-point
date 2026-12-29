@@ -173,6 +173,9 @@ test "the paired feed binds one stationary question to the newest supported repl
         assert pair.after.contains("rows=\"2\"")
         assert pair.after.contains("name=\"line\" value=\"2\"") && pair.after.contains("work · Read only")
         assert pair.after.contains("Review question") && !pair.after.contains("Selected answer")
+        assert pair.after.contains("placeholder=\"Ask Claude about reply #2…\"")
+        assert pair.after.contains("Visible to the thread. Claude may receive project data.")
+        assert pair.after.contains("aria-describedby=\"account sharing\"")
         let client = pair.after.split_once("name=\"client\" value=\"")?.after.split_once("\"")?.before
         assert opaque(client) && !owner_feed(view, csrf, "", 101, .Feed, owner)?.contains(client)
         for key in ["http-equiv", "<script", "/mobile/confirm", "/mobile/send", "name=\"write\"",

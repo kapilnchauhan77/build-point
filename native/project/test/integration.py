@@ -1,10 +1,12 @@
 """Black-box checks with disposable paths, a fresh profile and synthetic objects only."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import fcntl
 import json
 import os
 from pathlib import Path
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -15,6 +17,8 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import Fixture
 CORE, VIEWER = (str(Path(p).resolve(strict=True)) for p in sys.argv[1:3])
+ORIGINAL_FOLDER = "Reopen the original registered project folder."
+WORKSPACE_BUSY = "The workspace is busy. Try again in a moment."
 os.umask(0o077)
 
 
@@ -34,6 +38,15 @@ def register(root, writable=False):
 
 def view(op, **args):
     return invoke(VIEWER, dict(op=op, project=project, **args))
+
+
+def failed_lookup(reply, reason):
+    # No partial content, write capability, version or path on either failure.
+    if reason == WORKSPACE_BUSY:
+        assert reply.get("busy") is True, reply
+    else:
+        assert "busy" not in reply, reply
+    assert {k: v for k, v in reply.items() if v and k != "busy"} == {"error": reason}, reply
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -138,13 +151,15 @@ with tempfile.TemporaryDirectory() as tmp:
     root.rename(parked)
     root.mkdir()
     put("readme.txt")
-    denied(path="readme.txt")
+    for _ in range(2):
+        failed_lookup(view("read", path="readme.txt"), ORIGINAL_FOLDER)
     (root / "readme.txt").unlink()
     root.rmdir()
     root.symlink_to(parked)
-    denied(path="readme.txt")
+    failed_lookup(view("read", path="readme.txt"), ORIGINAL_FOLDER)
     root.unlink()
     parked.rename(root)
+    assert safe_lines(view("read", path="readme.txt")) == ["Hello"]
     print("Project tree, paging, owner identity, text, ignored and excluded paths passed.")
 
     plain = view("status")
@@ -512,12 +527,45 @@ with tempfile.TemporaryDirectory() as tmp:
     original = "first\r\nsecond\nUnicode • κόσμος\nlast"
     put("main.txt", original)
     opened = opening()
-    assert opened["ok"] and opened["text"] == original, opened
+    assert opened["ok"] and "busy" not in opened and opened["text"] == original, opened
     assert len(opened["version"]) == 64 and opened["writable"], opened
     print("Complete mixed-ending UTF-8 open and version creation passed.")
 
     def save(version, text, path="main.txt"):
         return view("save", path=path, version=version, text=text)
+
+    # A reserved writer permits new readers. The exclusive phase of a
+    # commit prevents them. Exercise both with an independent connection.
+    before = manifest(root), manifest(profile)
+    with closing(sqlite3.connect(profile / "point.sqlite3", isolation_level=None)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        assert opening() == opened
+        writer.rollback()
+        writer.execute("BEGIN EXCLUSIVE")
+        started = time.monotonic()
+        failed_lookup(opening(), WORKSPACE_BUSY)
+        assert time.monotonic() - started >= .20, "registry lookup gave up after a single 125 ms wait"
+        failed_lookup(save(opened["version"], "must not be saved"), WORKSPACE_BUSY)
+        writer.rollback()
+        assert opening() == opened
+
+        # Release within the second 125 ms window. Repeat only if the
+        # scheduler delayed our release until the busy window had elapsed.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for attempt in range(3):
+                writer.execute("BEGIN EXCLUSIVE")
+                started = time.monotonic()
+                pending = pool.submit(opening)
+                time.sleep(.160)
+                writer.rollback()
+                held = time.monotonic() - started
+                reply = pending.result()
+                if reply == opened:
+                    break
+                failed_lookup(reply, WORKSPACE_BUSY)
+                assert held >= .250 and attempt < 2, (held, reply)
+    assert (manifest(root), manifest(profile)) == before
+    print("Read-only registry lookup retried short contention and safely reported a sustained lock.")
 
     edited = "a complete edit\r\nline 2\n"
     result = save(opened["version"], edited)

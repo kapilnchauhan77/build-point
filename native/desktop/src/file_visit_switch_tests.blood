@@ -122,6 +122,31 @@ test "source pair • the switch button and shortcut fit beside the title, Check
     }
 }
 
+test "source pair • a busy workspace keeps positions for retry without opening cached content" {
+    let s = two_source_sample()
+    let from = s.serial
+    let dest = s.recent_file.serial
+    event(mut s, .SwitchFile { serial: from, target: dest })
+    let task = configure(s, "browse")
+    let busy = wire.ProjectResponse { busy: .Some(true), error: "Try again.", text: "not a file" }
+    browse_reply(mut s, task, std.json.encode(busy))
+    assert s.page == .Files && !s.files.recall && s.files.queued.op.is_empty()
+    assert s.reader.buffer.doc.len() == 0 && s.notice == busy.error
+    assert s.recent_file.serial == from && s.alternate_file.serial == dest
+    event(mut s, .Back)
+    assert can_return_file(s) && s.draft == "Use the shared style guide."
+    event(mut s, .ResumeFile(from))
+    assert s.files.recall && s.files.queued.path == "test/service.test.ts"
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(wire.ProjectResponse {
+        ok: true, text: "case\nassert sample\n", version: "d".repeat(64) }))
+    assert s.page == .Reader && s.reader.buffer.range.anchor == 5 && s.reader.buffer.range.caret == 11
+    event(mut s, .SwitchFile { serial: s.serial, target: dest })
+    assert s.files.recall
+    s.me = "other"
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(busy))
+    assert s.recent_file.serial == 0 && s.alternate_file.serial == 0 && !s.files.recall
+}
+
 test "source pair • cancelling the fresh read keeps the displayed source as the resume target" {
     let s = two_source_sample()
     let from = s.serial

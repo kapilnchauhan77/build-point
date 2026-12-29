@@ -1,5 +1,12 @@
 # Local project review
 
+If a local save briefly locks the workspace registry, Build Point retries
+the initial folder lookup once. If it stays busy, try the action again
+when the save finishes. Your file positions are still available in the
+same thread. Each open checks the project and reads the file again.
+Build Point never repeats a write automatically. If the registered folder
+was replaced or moved, reopen the original project.
+
 ## Reading tables
 
 Open a local CSV or TSV file in the desktop reader and choose **Grid**. Lettered
