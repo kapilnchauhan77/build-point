@@ -65,9 +65,13 @@ priv fn code_jump(mut b: CodeBuffer) -> bool {
     if !b.locating { return false }
     let .Some(destination) = code_address(b, b.location.value) else { b.missing = true; return false }
     code_focus(mut b)
-    b.range = destination
+    // Keep the beginning of a requested range in view even when soft
+    // wrapping pushes its last line onto another screen.
+    let range = !destination.empty() && b.patch.is_empty()
+    b.range = if range { ui.FieldSelection { anchor: destination.end(), caret: destination.start() } }
+        else { destination }
     let i = code_index(b.rows, destination.start())
-    b.first = i - std.num.min(6u64, i)
+    b.first = i - std.num.min(if range { 2u64 } else { 6u64 }, i)
     b.left = 0
     b.missing = false
     b.locating = false
@@ -92,12 +96,14 @@ priv fn code_location_bar(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: 
         let query = ui.TextField { value: b.location.value.clone(), selection: b.location.selection, rev: b.location.rev }
         let hint = if !b.patch.is_empty() && b.patch[0].kind == .File { "New line in this file" }
             else if !b.patch.is_empty() { "New line in this diff" } else { "Line, line:column or range" }
-        let right = if width >= 500.0 { 320.0 } else { 139.0 }
+        let compact_error = b.missing && width >= 320.0 && width < 500.0
+        let right = if width >= 500.0 { 320.0 } else if compact_error { 241.0 } else { 139.0 }
         query.layout(host, ui.FieldFont { size: 14.0, face: ui.FACE_REGULAR }, std.num.max(24.0, width - right))
         v.text_field("position", hint, query, spec,
             |move change| .Code { serial: b.serial, edit: .Location(move change) })
         v.on_input(|move e| code_query_input(b, move e))
-        if width >= 500.0 {
+        if compact_error { label(mut v, "info", "Check position", 12.0, WARNING) }
+        else if width >= 500.0 {
             let info = if b.missing { "Position unavailable" } else if !b.patch.is_empty() { "New lines in this diff" }
                 else { "Try 12, 12:8 or 12-18" }
             label(mut v, "info", info, 12.5, if b.missing { WARNING } else { MUTED })

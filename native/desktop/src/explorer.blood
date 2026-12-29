@@ -10,6 +10,7 @@ priv struct Explorer {
     sensitive: bool = false
     prefer_other_file: bool = false
     jump: Option<wire.ProjectMatch> = .None
+    open_after: u64 = 0
     data: wire.ProjectResponse = wire.ProjectResponse {}
     query: str = ""
     filter: str = ""
@@ -74,7 +75,8 @@ priv fn load_files(mut s: State, at: u64) {
             start: std.num.max(1u64, at), limit: 64 })
         return
     }
-    request_file(mut s, wire.ProjectRequest { op, project: s.project, query: s.files.filter.trim(),
+    let target = file_position(s.files)
+    request_file(mut s, wire.ProjectRequest { op, project: s.project, query: move target.query,
         start: std.num.max(1u64, at), limit: 128 })
 }
 
@@ -82,17 +84,6 @@ priv fn start_files(mut s: State, changes: bool) {
     if guest(s) || s.ended || s.project == 0 || s.page != .Files { return }
     s.files = Explorer { project: s.project, changes }
     load_files(mut s, 1)
-}
-
-priv fn file_indices(files: Explorer) -> Vec<u64> {
-    let result: Vec<u64> = []
-    let query = std.text.lower(files.filter.trim())
-    for i in 0..files.data.files.len() {
-        let file = files.data.files[i]
-        if query.is_empty() || std.text.lower(file.path).contains(query) ||
-            std.text.lower(file.previous).contains(query) { result.push(i) }
-    }
-    result
 }
 
 priv fn open_file_row(mut s: State, slot: u64, stamp: u64) {
@@ -130,7 +121,7 @@ priv fn file_action(mut s: State, move action: FileAction, mut cmds: ui.Cmds<Msg
     if action is .UndoHunk { serial, hunk } { prepare_undo(mut s, serial, hunk); return }
     if action is .Focus {
         if s.page == .Files { cmds.focus(file_search_id()) }
-        else { cmds.focus(code_id(reader_parent(s))) }
+        else { focus_source(s, mut cmds) }
         return
     }
     if action is .Compare { mode, start } {
@@ -191,8 +182,9 @@ priv fn file_action(mut s: State, move action: FileAction, mut cmds: ui.Cmds<Msg
         .Lookup { stamp } => if stamp == s.file_stamp && s.files.waiting { load_files(mut s, 1) },
         .Refresh => load_files(mut s, 1),
         .Row { slot, stamp } => open_file_row(mut s, slot, stamp),
-        .Activate => open_file_row(mut s, s.files.cursor, s.file_stamp),
+        .Activate => activate_file(mut s),
         .Move { down } => {
+            s.files.open_after = 0
             let n = if s.files.searching { s.files.data.matches.len() } else { file_indices(s.files).len() }
             if n == 0 { return }
             let i = s.files.cursor
@@ -240,6 +232,7 @@ priv fn browse_reply(mut s: State, task: Task, raw: str) {
         s.files.start = q.start
         s.files.query = q.query.clone()
         s.files.cursor = 0
+        if task.revision != 0 && task.revision == s.files.open_after { activate_listed(mut s, q) }
         // Start on a use outside the pinned file if the first page has one.
         // Keep the result order, and never open a file without a second action.
         if other && q.op == "search" {

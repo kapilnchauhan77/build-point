@@ -61,7 +61,8 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
     let loading = !files.queued.op.is_empty() || files.waiting
     let matches = file_indices(files)
     let n = matches.len()
-    let total = if files.filter.trim() == files.query { data.total } else { n }
+    let target = file_position(files)
+    let total = if target.query == files.query { data.total } else { n }
     let added = data.added
     let removed = data.removed
     if changed && files.filter.trim() != files.query {
@@ -95,7 +96,9 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
     if files.searching { project_search_view(s, mut v, width); return }
     v.row("filter", ui.Box { h: .Fixed(42.0), align: .Center, gap: 7.0 }) { mut v =>
         let spec = field(mut v, .Fill, 40.0)
-        v.field("query", if changed { "Filter changed files…" } else { "Find a file by name or path…" },
+        let hint = if changed { "Filter changed files…" } else if width < 500.0 { "File name, path or file:line…" }
+            else { "Find a file or jump to file:96, file:96:5 or file:96-105…" }
+        v.field("query", hint,
             files.filter, spec, |move word| .Browse(.Filter(move word)))
         v.on_key(.Enter, ui.Mods {}, .Browse(.Activate))
         if !files.filter.is_empty() { icon_button(mut v, "clear", "x", "Clear filter", .Browse(.Filter("")), .Quiet) }
@@ -126,8 +129,16 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
                 else if files.filter.trim().is_empty() { "Review together" } else { "Review matches" },
                 .Browse(.ReviewAll(s.file_stamp)), .Active, .Hug, 28.0)
         } else if n != 0 && !loading {
-            label(mut v, "keys", if changed { "↑ ↓ to select    Enter to review" }
-                else { "↑ ↓ to select    Enter to open" }, 12.5, SUBTLE)
+            let destination = line_hint(target.address)
+            if !destination.is_empty() {
+                let suffix = if width >= 505.0 { "    Enter to open" } else { "" }
+                let room = width - v.measure_text(status, ui.Font.sized(12.5, ui.FACE_MEDIUM)) - if paged { 90.0 } else { 20.0 }
+                let jump = fitted(mut v, "$destination$suffix", room, 12.5, ui.FACE_MEDIUM)
+                label(mut v, "jump", jump, 12.5, PRIMARY, ui.FACE_MEDIUM)
+            } else {
+                label(mut v, "keys", if changed { "↑ ↓ to select    Enter to review" }
+                    else { "↑ ↓ to select    Enter to open" }, 12.5, SUBTLE)
+            }
         }
     }
     if n == 0 {

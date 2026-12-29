@@ -114,6 +114,15 @@ priv fn read_project(mut s: State, q: wire.ProjectRequest, move data: wire.Proje
             buffer.first = if hit.line > 9 { hit.line - 9 } else { 0u64 }
         }
     }
+    if s.page == .Files && !diff && q.snapshot.is_empty() && buffer.supported {
+        let address = listed_position(s.files, q.path)
+        if !address.is_empty() {
+            code_locate(mut buffer)
+            buffer.location.set(address)
+            buffer.location.select_all()
+            let _ = code_jump(mut buffer)
+        }
+    }
     buffer.patch = move patch
     buffer.read_only = true
     let deleted = !data.files.is_empty() && data.files[0].status == "deleted"
@@ -122,6 +131,10 @@ priv fn read_project(mut s: State, q: wire.ProjectRequest, move data: wire.Proje
         mode: q.mode.clone(), path: q.path.clone(), back: .Files, start: q.start, next: data.next, deleted,
         language: if diff { "diff" } else { extension(q.path) }, added: data.added, removed: data.removed,
         version: data.version.clone(), writable: !diff && data.writable && !data.version.is_empty() }
+    // Use the same byte anchor for the first frame and a subsequent
+    // focus change, wrap toggle or switch between Grid and Source.
+    let first = s.reader.buffer.first
+    if first < s.reader.buffer.rows.len() { s.reader.top = s.reader.buffer.rows[first].start }
     show(mut s, .Reader)
     if !data.note.is_empty() { s.notice = data.note.clone() }
 }

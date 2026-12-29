@@ -278,8 +278,11 @@ priv fn code_footer(b: CodeBuffer, mut v: ui.View<Msg>, f: CodeFrame) {
         let number = if row.number > 0 { row.number } else { f.active + 1 }
         let at = "Ln $number   Col ${row.offset + f.column + 1}"
         let style = button_style(mut v, if b.locating { .Active } else { .Quiet })
-        v.row("position", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style }) { mut v =>
+        let jump = f.width >= 320.0 && (b.notice.is_empty() || f.width >= 550.0)
+        v.row("position", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, gap: 9.0, pad: ui.Insets.xy(6.0, 0.0), style }) { mut v =>
+            if jump { label(mut v, "go", "Go to line", 12.0, PRIMARY, ui.FACE_MEDIUM) }
             label(mut v, "value", at, 12.0, if b.locating { PRIMARY } else { MUTED }, ui.FACE_MONO)
+            if f.width >= 640.0 && !b.finding { label(mut v, "key", shortcut("G"), 11.5, SUBTLE) }
         }
         click(mut v, "Go to line or range", .Code { serial: b.serial, edit: .Locate }, b.locating)
         if !b.notice.is_empty() || b.read_only {

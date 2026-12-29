@@ -1,0 +1,177 @@
+namespace studio
+
+priv fn file_position_sample() -> State {
+    let s = sample_project(true)
+    let results = wire.ProjectResponse { ok: true, total: 5, files: [
+        wire.ProjectFile { path: "archive/notes.txt.bak" },
+        wire.ProjectFile { path: "notes.txt" },
+        wire.ProjectFile { path: "data/notes.txt" },
+        wire.ProjectFile { path: "data/notes.txt.copy" },
+        wire.ProjectFile { path: "src/π.md" },
+    ] }
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(results))
+    s
+}
+
+test "file positions preserve normal filtering and rank exact relative paths before partial matches" {
+    let s = file_position_sample()
+    for plain in ["sample", "trailing:", ":42", "note:date", "a:1-", "a:3+4", "x:1:-", "a:1:2!", "src:123456789000"] {
+        let target = file_position(Explorer { filter: plain.clone() })
+        assert target.query == plain && target.address.is_empty()
+    }
+    let unicode = file_position(Explorer { filter: "  ./src/π.md:2:5  " })
+    assert unicode.query == "src/π.md" && unicode.address == "2:5"
+    event(mut s, .Browse(.Filter("notes.txt")))
+    assert file_indices(s.files) == [0u64, 1, 2, 3]
+    event(mut s, .Browse(.Filter("NOTES.TXT:9")))
+    assert file_indices(s.files) == [1u64, 2, 0, 3]
+    assert line_hint(file_position(s.files).address) == "Line 9"
+    event(mut s, .Browse(.Filter("data/notes.txt:42")))
+    assert file_indices(s.files) == [2u64, 3]
+    assert listed_position(s.files, "data/notes.txt") == "42"
+    assert listed_position(s.files, "outside.txt").is_empty()
+}
+
+test "file positions are resolved only after the normal tree and open requests and keep preceding context" {
+    let s = file_position_sample()
+    let prior = s.file_stamp
+    event(mut s, .Browse(.Filter("data/notes.txt:96:5")))
+    assert line_hint(file_position(s.files).address) == "Line 96, column 5"
+    event(mut s, .Browse(.Row { slot: 0, stamp: prior }))
+    assert s.files.queued.op.is_empty()
+    event(mut s, .Browse(.Activate))
+    let open = s.files.queued
+    assert open.op == "open" && open.project == 8 && open.path == "data/notes.txt"
+    assert open.query.is_empty() && open.snapshot.is_empty() && open.start == 0 && open.limit == 0
+    let text = "hello\n".repeat(120)
+    let data = wire.ProjectResponse { ok: true, text: text.clone() }
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(data))
+    let b = s.reader.buffer
+    assert s.page == .Reader && b.read_only && b.range.empty() && !b.locating
+    assert b.range.caret == b.rows[95].start + 4 && b.first == 89 && b.doc.text() == text
+    event(mut s, .Browse(.ViewFile))
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(data))
+    assert s.reader.buffer.range.caret == 0 && s.reader.buffer.first == 0
+}
+
+test "file positions select exact physical ranges including CRLF and allow correction without changing the file" {
+    let s = file_position_sample()
+    event(mut s, .Browse(.Filter("src/π.md:2-3")))
+    assert line_hint(file_position(s.files).address) == "Lines 2-3"
+    event(mut s, .Browse(.Row { slot: 0, stamp: s.file_stamp }))
+    let data = wire.ProjectResponse { ok: true, text: "one\r\ntwo\r\nthree\r\nfour\r\n" }
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(data))
+    copy_source(mut s, s.serial)
+    assert s.copy_now == "two\r\nthree"
+    event(mut s, .Back)
+    assert s.page == .Files && s.files.filter == "src/π.md:2-3"
+    event(mut s, .Browse(.Filter("src/π.md:96-105")))
+    event(mut s, .Browse(.Activate))
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(data))
+    assert s.page == .Reader && s.reader.buffer.locating && s.reader.buffer.missing
+    assert s.reader.buffer.location.value == "96-105" && s.reader.buffer.range.empty()
+    s.reader.buffer.location.set("2:3")
+    assert code_jump(mut s.reader.buffer)
+    assert s.reader.buffer.range.caret == 7 && s.reader.buffer.doc.text() == data.text
+}
+
+test "file positions keep Changes and project text search literal and never accept arbitrary input as a path" {
+    let s = file_position_sample()
+    for name in ["../outside:64", "/tmp/notes:1", ".env:1", "missing.file:11"] {
+        event(mut s, .Browse(.Filter(name.clone())))
+        event(mut s, .Browse(.Activate))
+        assert s.files.queued.op.is_empty() && s.page == .Files
+    }
+    event(mut s, .Browse(.Switch(true)))
+    event(mut s, .Browse(.Filter("notes.txt:42")))
+    event(mut s, .Browse(.Lookup(s.file_stamp)))
+    assert s.files.queued.op == "status" && s.files.queued.query == "notes.txt:42"
+    event(mut s, .Browse(.Search))
+    event(mut s, .Browse(.Filter("notes.txt:42")))
+    event(mut s, .Browse(.Lookup(s.file_stamp)))
+    assert s.files.queued.op == "search" && s.files.queued.query == "notes.txt:42"
+    s.token = "guest"
+    event(mut s, .Browse(.Activate))
+    assert !file_scope(s) && s.files.queued.op != "open"
+}
+
+test "file positions wait for a stamped tree lookup and discard stale or ambiguous activation" {
+    let s = sample_project(true)
+    event(mut s, .Browse(.Filter("notes.txt:3")))
+    event(mut s, .Browse(.Activate))
+    assert s.files.queued.op == "tree" && s.files.queued.query == "notes.txt"
+    let old = configure(s, "browse")
+    let two = wire.ProjectResponse { ok: true, total: 2, files: [
+        wire.ProjectFile { path: "a/notes.txt" }, wire.ProjectFile { path: "b/notes.txt" },
+    ] }
+    event(mut s, .Browse(.Filter("notes.txt:4")))
+    browse_reply(mut s, old, std.json.encode(two))
+    assert s.files.waiting && !s.files.data.ok && s.files.queued.op.is_empty()
+    event(mut s, .Browse(.Activate))
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(two))
+    assert s.page == .Files && s.files.queued.op.is_empty() && s.notice.contains("Choose")
+    event(mut s, .Browse(.Filter("b/notes.txt:96")))
+    event(mut s, .Browse(.Lookup(s.file_stamp)))
+    let task = configure(s, "browse")
+    assert s.files.queued.op == "tree" && s.files.queued.query == "b/notes.txt"
+    event(mut s, .Browse(.Activate))
+    let one = wire.ProjectResponse { ok: true, total: 1, files: [wire.ProjectFile { path: "b/notes.txt" }] }
+    browse_reply(mut s, task, std.json.encode(one))
+    assert s.files.queued.op == "open" && s.files.queued.path == "b/notes.txt"
+    let open = configure(s, "browse")
+    switch_to(mut s, 8, 12)
+    browse_reply(mut s, open, std.json.encode(wire.ProjectResponse { ok: true, text: "private" }))
+    assert s.reader.buffer.doc.len() == 0 && s.page == .Chat
+}
+
+test "file positions never auto-open a stale page, a partial filename match or a row after explicit movement" {
+    let s = sample_project(true)
+    let data = wire.ProjectResponse { ok: true, total: 3, next: 2, files: [
+        wire.ProjectFile { path: "lib/notes.txt" },
+    ] }
+    event(mut s, .Browse(.Filter("notes:4")))
+    event(mut s, .Browse(.Activate))
+    let page = configure(s, "browse")
+    browse_reply(mut s, page, std.json.encode(data))
+    assert s.page == .Files && s.files.queued.op.is_empty()
+    event(mut s, .Browse(.Page(2)))
+    assert s.files.queued.query == "notes" && s.files.queued.start == 2
+    event(mut s, .Browse(.Filter("lib/notes.txt:4")))
+    event(mut s, .Browse(.Activate))
+    let second = configure(s, "browse")
+    event(mut s, .Browse(.Move(true)))
+    browse_reply(mut s, second, std.json.encode(data))
+    assert s.page == .Files && s.files.queued.op.is_empty()
+    event(mut s, .Browse(.Activate))
+    assert s.files.queued.path == "lib/notes.txt"
+    let pending = configure(s, "browse")
+    event(mut s, .Browse(.Filter("other.txt:5")))
+    browse_reply(mut s, pending, std.json.encode(wire.ProjectResponse { ok: true, text: "old" }))
+    assert s.page == .Files && s.reader.buffer.doc.len() == 0
+}
+
+test "file positions retain the start of a long wrapped range and the same top line in Grid" {
+    let s = file_position_sample()
+    let data = wire.ProjectResponse { ok: true, text: "row\torder\tprepared for shipping\tready\r\n".repeat(130) }
+    s.files.data.files[0].path = "orders.tsv"
+    event(mut s, .Browse(.Filter("orders.tsv:96-105")))
+    event(mut s, .Browse(.Activate))
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(data))
+    let b = s.reader.buffer
+    assert b.range.caret == b.rows[95].start && b.range.anchor == b.rows[104].end
+    assert b.first == 93 && s.reader.top == b.rows[93].start
+    let flow = review_rows(b, 24)
+    let shown = b.clone()
+    shown.rows = move flow.lines
+    shown.first = code_index(shown.rows, s.reader.top)
+    let frame = code_frame(shown, 358.0, 385.0, 8.0)
+    assert shown.rows[frame.first].number == 94 && shown.rows[frame.active].number == 96
+    let first = b.rows[95].start
+    let last = b.rows[104].end
+    let serial = s.serial
+    event(mut s, .Grid { serial, action: .Show(true) })
+    let grid = grid_frame(s.reader, 358.0, 385.0, 8.0)
+    assert grid.first == 93 && grid.left == 0 && grid.active == 95
+    copy_source(mut s, serial)
+    assert s.copy_now == data.text[first..last]
+}

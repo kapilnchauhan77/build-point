@@ -1,0 +1,100 @@
+namespace studio
+
+// A filter can name a position, but only an accepted listing can supply
+// the path for an open request. Search and Changes always use literal text.
+priv struct FilePosition {
+    query: str
+    address: str = ""
+}
+
+priv fn line_digits(value: str) -> bool {
+    if value.is_empty() || value.len() > 9 { return false }
+    for i in 0..value.len() {
+        if value.byte(i) < '0' || value.byte(i) > '9' { return false }
+    }
+    true
+}
+
+priv fn file_position(files: Explorer) -> FilePosition {
+    let raw = files.filter.trim()
+    let plain = FilePosition { query: raw.clone() }
+    if files.changes || files.searching { return plain }
+    let .Some(at) = std.bytes.rfind_byte(raw, 58u8) else { return plain }
+    let suffix = raw[at+1..raw.len()]
+    let cut = at
+    if (try suffix.split_once("-")) is .Ok(pair) {
+        if !line_digits(pair.before) || !line_digits(pair.after) { return plain }
+    } else {
+        if !line_digits(suffix) { return plain }
+        if std.bytes.rfind_byte(raw[0..at], 58u8) is .Some(prev) {
+            if line_digits(raw[prev+1..at]) { cut = prev }
+        }
+    }
+    let query = raw[0..cut].trim()
+    if query.starts_with("./") { query = query[2..query.len()].clone() }
+    if query.is_empty() { return plain }
+    FilePosition { query: move query, address: raw[cut+1..raw.len()].clone() }
+}
+
+priv fn file_indices(files: Explorer) -> Vec<u64> {
+    let filter = file_position(files)
+    let query = std.text.lower(filter.query)
+    let result: Vec<u64> = []
+    let names: Vec<u64> = []
+    let other: Vec<u64> = []
+    for i in 0..files.data.files.len() {
+        let file = files.data.files[i]
+        let path = std.text.lower(file.path)
+        if filter.address.is_empty() {
+            if query.is_empty() || path.contains(query) || std.text.lower(file.previous).contains(query) { result.push(i) }
+        } else if path == query { result.push(i) }
+        else if path.ends_with("/$query") { names.push(i) }
+        else if path.contains(query) { other.push(i) }
+    }
+    for i in names { result.push(i) }
+    for i in other { result.push(i) }
+    result
+}
+
+// Do not reapply an address to a reload, search hit or unrelated open.
+priv fn listed_position(files: Explorer, path: str) -> str {
+    let target = file_position(files)
+    if target.address.is_empty() || !files.data.ok { return "" }
+    for i in file_indices(files) {
+        if files.data.files[i].path == path { return target.address.clone() }
+    }
+    ""
+}
+
+priv fn line_hint(at: str) -> str {
+    if at.is_empty() { return "" }
+    if (try at.split_once(":")) is .Ok(pair) { return "Line ${pair.before}, column ${pair.after}" }
+    if at.contains("-") { return "Lines $at" }
+    "Line $at"
+}
+
+// Pasting a path and hitting Enter can beat the debounced tree lookup.
+// Carry the explicit activation only through this exact stamped request.
+priv fn activate_file(mut s: State) {
+    let target = file_position(s.files)
+    if !target.address.is_empty() && (s.files.waiting || s.files.queued.op == "tree") {
+        if s.files.waiting { load_files(mut s, 1) }
+        if s.files.queued.op == "tree" && s.files.queued.query == target.query {
+            s.files.open_after = s.file_stamp
+        }
+        return
+    }
+    open_file_row(mut s, s.files.cursor, s.file_stamp)
+}
+
+priv fn activate_listed(mut s: State, q: wire.ProjectRequest) {
+    let target = file_position(s.files)
+    if q.op != "tree" || target.address.is_empty() || target.query != q.query { return }
+    let indices = file_indices(s.files)
+    if indices.is_empty() { return }
+    let path = s.files.data.files[indices[0]].path
+    let unique = indices.len() == 1 && q.start == 1 && s.files.data.next == 0 && !s.files.data.partial
+    if unique || path == target.query {
+        open_file_row(mut s, 0, s.file_stamp)
+    } else { s.notice = "Choose a matching file to open." }
+}
