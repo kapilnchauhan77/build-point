@@ -113,6 +113,7 @@ priv struct State {
     find: str = ""
     accounts: Vec<str> = []
     loading_logins: bool = false
+    early_input: bool = false
     refresh_logins: bool = false
     providers: Vec<str> = []
     probe: bool = false
@@ -317,13 +318,15 @@ priv struct Draft {
     targets: Vec<str>
     client: str
     loading_logins: bool
+    early_input: bool = false
 }
 
 priv fn save_draft(mut s: State) {
     if guest(s) || s.thread == 0 { return }
     track_draft(mut s, 1, true)
     let item = Draft { id: s.thread, body: s.draft.clone(), held: s.held.clone(), claude: s.claude.clone(), codex: s.codex.clone(),
-        targets: s.targets.clone(), client: s.client.clone(), loading_logins: s.loading_logins }
+        targets: s.targets.clone(), client: s.client.clone(), loading_logins: s.loading_logins,
+        early_input: s.early_input }
     for i in 0..s.drafts.len() {
         if s.drafts[i].id == s.thread { s.drafts[i] = move item; return }
     }
@@ -339,6 +342,7 @@ priv fn restore_draft(mut s: State) {
             s.claude = item.claude.clone()
             s.codex = item.codex.clone()
             s.loading_logins = item.loading_logins
+            s.early_input = item.early_input
             s.targets = item.targets.clone()
             s.client = item.client.clone()
             return
@@ -374,6 +378,7 @@ priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
         s.claude = ""
         s.codex = ""
         s.loading_logins = thread_id != 0
+        s.early_input = false
         s.refresh_logins = false
         s.client = ""
         s.history = HistoryAnchor {}
@@ -676,7 +681,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(compose_id(s.thread))
         },
         .RecoverDraft { thread } => if s.thread == thread { review_held(mut s) },
-        .Draft { text } => { s.editor = Composer {}; s.draft = move text; s.client = "" },
+        .Draft { text } => {
+            if s.loading_logins { s.early_input = true }
+            s.editor = Composer {}
+            s.draft = move text
+            s.client = ""
+        },
         .Compose { thread, edit } => context_typing(mut s, thread, move edit, mut cmds),
         .Context { action } => context_action(mut s, move action, mut cmds),
         .Title { text } => s.title = move text,
@@ -762,7 +772,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         } else if can_run(s, name) {
             if missing_cli(s, name) && !s.targets.contains(name) {
                 s.notice = "${agent_label(name)} CLI not found. Install it, then refresh Accounts."
-            } else { toggle(mut s.targets, name); s.client = "" }
+            } else {
+                if s.loading_logins { s.early_input = true }
+                toggle(mut s.targets, name)
+                s.client = ""
+            }
         },
         .Show { page } => if !locked(s) { show(mut s, page); focus_entry(s, mut cmds) },
         .ToggleWrite => s.writable = !s.writable,

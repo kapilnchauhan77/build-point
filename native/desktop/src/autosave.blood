@@ -26,19 +26,20 @@ priv fn restore_saved(mut s: State, r: wire.Response) {
     if guest(s) || r.thread == 0 || r.thread != s.thread || r.project != s.project ||
         draft_index(s, r.thread) < s.local_notes.len() { return }
     let note = DeskDraft { project: r.project, id: r.thread, version: r.draft_version }
-    if !r.draft_body.is_empty() {
-        if s.draft.is_empty() && s.targets.is_empty() && s.submitting is .None {
+    if r.draft_changed { s.notice = "Login changed. Review the recipients and select the agents again." }
+    if !r.draft_body.is_empty() || !r.draft_agents.is_empty() {
+        if s.draft.is_empty() && s.targets.is_empty() && s.submitting is .None &&
+            !s.early_input && s.editor.marked.is_empty() {
             s.editor = Composer {}
             s.draft = r.draft_body.clone()
             s.targets = r.draft_agents.clone()
             s.client = ""
-        } else {
+        } else if !r.draft_body.is_empty() {
             // A fast typist can start a prompt before the first read arrives.
             // Preserve both. Keep the user's current text in the editor.
             s.held.push(HeldDraft { body: r.draft_body.clone(), client: "", targets: r.draft_agents.clone(),
                 claude: r.claude_account.clone(), codex: r.codex_account.clone() })
         }
-        if r.draft_changed { s.notice = "Login changed. Review this draft and select the agents again." }
         note.text = r.draft_body.clone()
         note.agents = r.draft_agents.clone()
         if note.agents.contains("claude") { note.claude = r.claude_account.clone() }
@@ -48,17 +49,16 @@ priv fn restore_saved(mut s: State, r: wire.Response) {
 }
 
 priv fn track_draft(mut s: State, now: u64, leaving: bool = false) {
-    if guest(s) || s.thread == 0 || s.ended || s.submitting is .Some(_) { return }
+    if guest(s) || !s.remote.is_empty() || s.thread == 0 || s.ended || s.loading_logins ||
+        s.deferred_archive || s.submitting is .Some(_) { return }
     let i = draft_index(s, s.thread)
     if i >= s.local_notes.len() || s.local_notes[i].conflict { return }
-    let nonempty = !s.draft.is_empty()
-    let claude = nonempty && s.targets.contains("claude")
-    let codex = nonempty && s.targets.contains("codex")
-    if s.local_notes[i].text != s.draft || (nonempty && s.local_notes[i].agents != s.targets) ||
+    let claude = s.targets.contains("claude")
+    let codex = s.targets.contains("codex")
+    if s.local_notes[i].text != s.draft || s.local_notes[i].agents != s.targets ||
         (claude && s.local_notes[i].claude != s.claude) || (codex && s.local_notes[i].codex != s.codex) {
         let n = DeskDraft { project: s.project, id: s.thread, version: s.local_notes[i].version,
-            text: s.draft.clone(), due: now + 430_000_000 }
-        if nonempty { n.agents = s.targets.clone() }
+            text: s.draft.clone(), agents: s.targets.clone(), due: now + 430_000_000 }
         if claude { n.claude = s.claude.clone() }
         if codex { n.codex = s.codex.clone() }
         s.local_notes[i] = move n
@@ -95,7 +95,10 @@ priv fn draft_receipt(mut s: State, q: wire.Request, r: wire.Response, now: u64)
         s.local_notes[i].failed = true
         s.local_notes[i].due = now + 8_000_000_000
         if q.thread == s.thread {
-            s.notice = if r.draft_changed { r.error.clone() } else { "Draft not saved. Keep this window open or copy your text." }
+            s.notice = if r.draft_changed && q.body.is_empty() {
+                "Another window changed this draft. Your recipient changes are only in this window."
+            } else if r.draft_changed { r.error.clone() }
+            else { "Draft not saved. Keep this window open or copy your text." }
         }
     }
     q.thread == s.thread
@@ -104,7 +107,11 @@ priv fn draft_receipt(mut s: State, q: wire.Request, r: wire.Response, now: u64)
 priv fn stamp_post(s: State, mut q: wire.Request) {
     if q.op != "post" || guest(s) || !q.token.is_empty() { return }
     let i = draft_index(s, q.thread)
-    if i < s.local_notes.len() && !s.local_notes[i].conflict { q.draft_version = s.local_notes[i].version }
+    if i < s.local_notes.len() && !s.local_notes[i].conflict && s.local_notes[i].project == s.project {
+        q.project = s.project
+        q.resume_draft = true
+        q.draft_version = s.local_notes[i].version
+    }
 }
 
 priv fn delivered_note(mut s: State, q: wire.Request, r: wire.Response) {
@@ -113,8 +120,15 @@ priv fn delivered_note(mut s: State, q: wire.Request, r: wire.Response) {
     if i >= s.local_notes.len() || s.local_notes[i].conflict { return }
     let id = s.local_notes[i].id
     let project = s.local_notes[i].project
-    let uncertain = q.draft_version != 0 && r.draft_version == 0
-    s.local_notes[i] = DeskDraft { id, project, version: r.draft_version, conflict: uncertain, failed: uncertain }
+    if !q.resume_draft && q.draft_version == 0 { return }
+    let uncertain = r.draft_changed || r.draft_version == 0
+    let note = DeskDraft { id, project, version: r.draft_version, conflict: uncertain, failed: uncertain }
+    if q.resume_draft && !uncertain {
+        note.agents = q.agents.clone()
+        note.claude = q.claude_account.clone()
+        note.codex = q.codex_account.clone()
+    }
+    s.local_notes[i] = move note
 }
 
 priv fn saved_label(s: State) -> str {

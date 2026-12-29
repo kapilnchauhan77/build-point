@@ -88,3 +88,88 @@ test "owner drafts stay private across restart, retries, permission changes and 
         assert final_state.draft_body == "another window" && final_state.lines.len() == 1
     }
 }
+
+test "remembered recipients stay owner-only and a stale login cannot silently retarget an empty editor" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-empty-recipients")?
+        defer tmp.close_quiet()
+        let home = tmp.join("private/profile")?
+        let dir = tmp.join("repo")?
+        std.sys.Fs.create_dir(dir)?
+        let id = setup_test(home, dir, false)
+        let project = request(wire.Request { op: "list" }, home, false).projects[0].id
+        let login = wire.Request { op: "select_login", thread: id, project, agent: "claude", account: "work" }
+        assert request(login, home, false).ok
+        let note = wire.Request { op: "save_draft", project, thread: id, agents: ["review","claude","codex"],
+            claude_account: "work" }
+        let saved = request(note, home, false)
+        assert saved.ok && saved.draft_version == 1
+        let read = wire.Request { op: "read", thread: id, resume_draft: true }
+        let r = request(read, home, false)
+        assert r.draft_body.is_empty() && r.draft_agents == note.agents && r.claude_account == "work"
+        assert r.lines.is_empty() && r.jobs.is_empty() && !r.draft_changed
+        assert request(wire.Request { op: "read", thread: id }, home, false).draft_agents.is_empty()
+        let grant = request(wire.Request { op: "grant", thread: id, name: "Visitor", role: "viewer" }, home, false)
+        let guest = request(wire.Request { op: "read", resume_draft: true, token: grant.token.clone() }, home, true)
+        assert guest.ok && guest.draft_agents.is_empty() && guest.draft_version == 0 && guest.claude_account.is_empty()
+        let bad = note.clone()
+        bad.token = grant.token.clone()
+        assert !request(bad, home, true).ok && !request(bad, home, false).ok
+        bad.token = ""
+        bad.write = true
+        assert !request(bad, home, false).ok
+        bad.write = false
+        bad.agents.push("review")
+        assert !request(bad, home, false).ok
+        login.account = "personal"
+        assert request(login, home, false).ok
+        let changed = request(read, home, false)
+        assert changed.draft_changed && changed.draft_agents.is_empty() && changed.claude_account == "personal"
+        let clear = wire.Request { op: "save_draft", thread: id, project, draft_version: 1 }
+        assert request(clear, home, false).draft_version == 2
+        assert request(note, home, false).draft_changed
+        let blank = request(read, home, false)
+        assert blank.draft_agents.is_empty() && !blank.draft_changed && blank.jobs.is_empty()
+    }
+}
+
+test "remembered recipients survive immediate posts and stop same-version late saves and stale receipts" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-post-targets")?
+        defer tmp.close_quiet()
+        let home = tmp.join("private/profile")?
+        let dir = tmp.join("repo")?
+        std.sys.Fs.create_dir(dir)?
+        let id = setup_test(home, dir, false)
+        let project = request(wire.Request { op: "list" }, home, false).projects[0].id
+        let read = wire.Request { op: "read", thread: id, resume_draft: true }
+        let q = wire.Request { op: "post", thread: id, project, client: "first", body: "unsaved",
+            agents: ["codex", "navigator"], resume_draft: true }
+        let first = request(q, home, false)
+        assert first.ok && first.draft_version == 1
+        let saved = request(read, home, false)
+        assert saved.draft_body.is_empty() && saved.draft_agents == q.agents && saved.jobs.len() == 2
+        let late = wire.Request { op: "save_draft", project, thread: id, body: q.body.clone(), agents: q.agents.clone() }
+        assert request(late, home, false).draft_changed
+        q.client = "second"
+        q.draft_version = 1
+        q.body = "also sent before debounce"
+        assert request(q, home, false).draft_version == 2
+        late.body = q.body.clone()
+        late.draft_version = 1
+        assert request(late, home, false).draft_changed
+        late.draft_version = 2
+        late.body = "another window"
+        assert request(late, home, false).draft_version == 3
+        let replay = request(q, home, false)
+        assert replay.ok && replay.draft_changed && replay.draft_version == 0
+        let still = request(read, home, false)
+        assert still.draft_version == 3 && still.draft_body == late.body && still.lines.len() == 2 && still.jobs.len() == 4
+        q.draft_version = 3
+        q.client = "submitted"
+        q.body = late.body.clone()
+        assert request(q, home, false).draft_version == 4
+        let done = request(read, home, false)
+        assert done.draft_body.is_empty() && done.draft_agents == q.agents && done.lines.len() == 3
+    }
+}

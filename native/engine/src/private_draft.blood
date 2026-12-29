@@ -52,14 +52,15 @@ priv fn read_private_draft(db: u64, id: u64, mut r: wire.Response) needs { Nativ
     r.draft_agents = targets(check, Principal { thread: id })?
 }
 
-priv fn save_private_draft(db: u64, q: wire.Request) -> wire.Response needs { Native } fails { Issue } {
-    if q.thread == 0 || q.project == 0 || !q.token.is_empty() || !q.account.is_empty() ||
+priv fn save_private_draft(db: u64, q: wire.Request, retiring: bool = false) -> wire.Response needs { Native } fails { Issue } {
+    if q.thread == 0 || q.project == 0 || q.write || !q.token.is_empty() || !q.account.is_empty() ||
         !q.agent.is_empty() { fail .Invalid }
     require_open(db, q.thread)?
     let _ = one(db, "SELECT id FROM threads WHERE id=? AND project=?", ["${q.thread}", "${q.project}"])?
     if q.body.len() > wire.PROMPT_LIMIT || q.body.contains("\0") { fail .Body }
     let agents = targets(q, Principal { thread: q.thread })?
-    if q.body.is_empty() && !agents.is_empty() { fail .Agent }
+    // A blank editor may still have explicit recipients. This operation
+    // never queues work. The login snapshot is checked on the next read.
     let csv = std.text.join(agents, ",")
     apply(db, """
         CREATE TABLE IF NOT EXISTS desktop_drafts(
@@ -75,7 +76,9 @@ priv fn save_private_draft(db: u64, q: wire.Request) -> wire.Response needs { Na
                      ["${q.thread}"])?
     let prev = if rows.is_empty() { 0u64 } else { number(rows[0][0])? }
     let r = wire.Response { ok: true, project: q.project, thread: q.thread, draft_version: prev }
-    if !rows.is_empty() && rows[0][1] == q.body && rows[0][2] == csv &&
+    // A send must advance even an identical blank row. Otherwise a late
+    // autosave at the previous version could resurrect the submitted text.
+    if !retiring && !rows.is_empty() && rows[0][1] == q.body && rows[0][2] == csv &&
         rows[0][3] == q.claude_account && rows[0][4] == q.codex_account { return r }
     if prev != q.draft_version {
         // Keep edits in a competing window intact. Never send its contents
@@ -98,6 +101,17 @@ priv fn save_private_draft(db: u64, q: wire.Request) -> wire.Response needs { Na
 // Called after queuing a local post and before committing the receipt.
 // Tombstones stop a late save from bringing back text that was just sent.
 priv fn retire_private_draft(db: u64, q: wire.Request, mut sent: wire.Response) needs { Native } fails { Issue } {
+    // An opted-in desktop sends the exact reviewed recipients, including
+    // on a first send before autosave. Keep only those choices in the same
+    // transaction. A competing window retains its own newer private draft.
+    if q.resume_draft {
+        let next = wire.Request { project: q.project, thread: q.thread, draft_version: q.draft_version,
+            agents: q.agents.clone(), claude_account: q.claude_account.clone(), codex_account: q.codex_account.clone() }
+        let result = save_private_draft(db, next, true)?
+        if result.ok { sent.draft_version = result.draft_version }
+        else { sent.draft_changed = true }
+        return
+    }
     if !has_private_drafts(db)? { return }
     let rows = query(db, "SELECT version FROM desktop_drafts WHERE thread=?", ["${q.thread}"])?
     if rows.is_empty() || number(rows[0][0])? != q.draft_version { return }

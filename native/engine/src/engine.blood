@@ -77,7 +77,7 @@ priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str, schema
         "task_events" => task_events(db, q, now)?,
         "post" => {
             let sent = post(db, q, owner, now)?
-            if q.draft_version > 0 && q.token.is_empty() {
+            if (q.resume_draft || q.draft_version > 0) && q.token.is_empty() {
                 retire_private_draft(db, q, mut sent)?
             }
             sent

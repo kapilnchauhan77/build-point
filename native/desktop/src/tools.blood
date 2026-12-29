@@ -400,7 +400,8 @@ priv fn consume(mut s: State, task: Task, raw: str) needs { std.sys.Process, std
         return
     }
     if !reply.ok { s.notice = reply.error.clone(); return }
-    s.notice = ""
+    // Background login discovery must not dismiss the changed-login warning.
+    if task.op != "accounts" || s.page == .Accounts { s.notice = "" }
     match task.op {
         "pair" => owner_code(mut s, reply.token),
         "unpair" => s.notice = "Owner code and session revoked. Guest invitations are unchanged.",

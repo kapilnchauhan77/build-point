@@ -60,6 +60,7 @@ priv fn compose_range(s: State) -> ui.FieldSelection {
 priv fn compose_apply(mut s: State, move change: ui.doc.Edit) {
     let rev = s.editor.doc.rev()
     let .Some(delta) = s.editor.doc.apply(rev, change) else { return }
+    if s.loading_logins { s.early_input = true }
     s.draft = s.editor.doc.to_str()
     let next = ui.doc.boundary(s.draft, delta.at + delta.inserted_len, .After)
     s.editor.range = ui.FieldSelection { anchor: next, caret: next }

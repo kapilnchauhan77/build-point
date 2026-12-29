@@ -74,3 +74,99 @@ test "draft conflict retains local edits without retrying or overwriting the oth
     track_draft(mut s, 1, true)
     assert pending_note(s, 90_000_000_000) is .None
 }
+
+priv fn recipient_read() -> wire.Response {
+    wire.Response { ok: true, thread: 3, project: 2, revision: 7, draft_version: 4,
+        draft_agents: ["claude", "codex", "navigator"], claude_account: "first", codex_account: "next" }
+}
+
+test "remembered recipients restore only on owner read and clear without typing" {
+    let s = State { reload: false }
+    switch_to(mut s, 2, 3)
+    let read = next_request(mut s, 1)
+    let r = recipient_read()
+    assert receive(mut s, read, r.clone(), 2)
+    assert s.targets == r.draft_agents && s.draft.is_empty() && s.claude == "first" && s.codex == "next"
+    assert s.pending.op.is_empty() && s.held.is_empty()
+    track_draft(mut s, 3, true)
+    assert pending_note(s, 1000) is .None
+    event(mut s, .Send)
+    assert s.pending.op.is_empty()
+    switch_to(mut s, 2, 5)
+    assert s.targets.is_empty()
+    switch_to(mut s, 2, 3)
+    assert s.targets == r.draft_agents && !s.loading_logins
+    for name in r.draft_agents { event(mut s, .Agent(name.clone())) }
+    track_draft(mut s, 4, true)
+    let clear = next_request(mut s, 5)
+    assert clear.op == "save_draft" && clear.agents.is_empty() && clear.body.is_empty() && clear.draft_version == 4
+    assert clear.claude_account.is_empty() && clear.codex_account.is_empty() && !clear.write
+    assert receive(mut s, clear, wire.Response { ok: true, project: 2, thread: 3, draft_version: 5 }, 6)
+    event(mut s, .Agent("codex"))
+    track_draft(mut s, 7, true)
+    let save = next_request(mut s, 8)
+    assert save.op == "save_draft" && save.body.is_empty() && save.agents == ["codex"] && save.codex_account == "next"
+    assert receive(mut s, save, wire.Response { draft_changed: true, error: "conflict" }, 9)
+    track_draft(mut s, 10, true)
+    assert s.targets == ["codex"] && pending_note(s, 80_000_000_000).is_none()
+}
+
+test "remembered recipients never attach to early input, a deliberate clear, or a changed login" {
+    for mode in ["typing", "erased", "toggled", "login"] {
+        let s = State { reload: false }
+        switch_to(mut s, 2, 3)
+        let q = next_request(mut s, 1)
+        let r = recipient_read()
+        if mode == "login" { r.draft_agents = []; r.draft_changed = true }
+        else if mode == "toggled" { event(mut s, .Agent("review")); event(mut s, .Agent("review")) }
+        else {
+            compose_edit(mut s, 3, .Insert("text"))
+            if mode == "erased" { compose_edit(mut s, 3, .Delete(ui.FieldSelection { caret: 4 })) }
+        }
+        assert receive(mut s, q, move r, 2)
+        assert s.targets.is_empty() && s.held.is_empty() && s.pending.op.is_empty()
+        if mode == "typing" { assert s.draft == "text" } else { assert s.draft.is_empty() }
+        if mode == "login" { assert s.notice.contains("Login changed") }
+    }
+}
+
+test "remembered recipients use the exact submitted routing even if selection changes in flight" {
+    let s = State { instance: "demo", reload: false, accounts: ["codex/next", "claude/first"] }
+    switch_to(mut s, 2, 3)
+    let q = next_request(mut s, 1)
+    let ready = wire.Response { ok: true, project: 2, thread: 3, revision: 7, codex_account: "next", claude_account: "first" }
+    assert receive(mut s, q, ready, 2)
+    event(mut s, .Agent("codex"))
+    event(mut s, .Draft("posted immediately"))
+    event(mut s, .Send)
+    let sent = next_request(mut s, 3)
+    assert sent.op == "post" && sent.project == 2 && sent.resume_draft && sent.draft_version == 0
+    assert sent.agents == ["codex"] && sent.codex_account == "next" && sent.claude_account.is_empty()
+    event(mut s, .Agent("review"))
+    assert receive(mut s, sent, wire.Response { ok: true, thread: 3, draft_version: 1 }, 4)
+    assert s.local_notes[0].agents == ["codex"] && s.targets == ["codex", "review"] && s.draft.is_empty()
+    track_draft(mut s, 5, true)
+    let save = next_request(mut s, 6)
+    assert save.op == "save_draft" && save.body.is_empty() && save.draft_version == 1 && save.agents == s.targets
+    assert receive(mut s, save, wire.Response { ok: true, thread: 3, project: 2, draft_version: 2 }, 7)
+    event(mut s, .Draft("new"))
+    event(mut s, .Send)
+    let retry = next_request(mut s, 8)
+    assert retry.draft_version == 2 && retry.resume_draft
+    assert receive(mut s, retry, wire.Response { ok: true, thread: 3, draft_changed: true }, 9)
+    track_draft(mut s, 10, true)
+    assert s.notice.contains("Another window") && s.local_notes[0].conflict && pending_note(s, 1000).is_none()
+}
+
+test "remembered recipients keep the login warning through background account discovery" {
+    provide { std.sys.Host } {
+        let s = State { reload: false }
+        switch_to(mut s, 2, 3)
+        let q = next_request(mut s, 1)
+        let r = wire.Response { ok: true, thread: 3, project: 2, draft_version: 5, codex_account: "changed", draft_changed: true }
+        assert receive(mut s, q, move r, 2)
+        let task = configure(s, "accounts")
+        consume(mut s, task, std.json.encode(ToolReply { ok: true, accounts: ["codex/changed"] }))
+        assert s.targets.is_empty() && s.notice.contains("Login changed") && s.pending.op.is_empty()
+    }
+}

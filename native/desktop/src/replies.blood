@@ -277,7 +277,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             else if now < s.active_until { s.next_poll = now + 95_000_000 }
             else if shared { s.next_poll = now + 175_000_000 }
             else if work > 0 { s.next_poll = now + 250_000_000 }
-            if !connected { s.notice = "" }
+            if !connected && !(q.resume_draft && r.draft_changed) { s.notice = "" }
             return apply_snapshot(mut s, move r) || !connected
         },
         "post" => {
@@ -298,7 +298,8 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             s.history = HistoryAnchor {}
             s.active_until = now + 10_000_000_000
             if s.previous { s.previous = false; s.snapshot = wire.Response {} }
-            s.notice = r.error.clone()
+            s.notice = if r.draft_changed { "Sent. Another window changed this draft. Its newer version was kept." }
+                else { r.error.clone() }
             s.next_poll = 0
         },
         "grant" => {
