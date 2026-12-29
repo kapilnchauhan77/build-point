@@ -1,5 +1,27 @@
 namespace studio
 
+test "folded code keeps complete snippets, full search and exact fenced source" {
+    let s = history_sample(1)
+    let long = "row\tstored_city = 'Málaga'\r\n".repeat(80)
+    let line = wire.Line { id: 2, kind: "user",
+        body: "Two samples\n```py\nx = 1\n```\n```py\n${long}confirm_city()\n```\n" }
+    let blocks = read_blocks(line.body).blocks
+    assert blocks.len() == 3 && blocks[1].kind == .Code && blocks[2].kind == .Code
+    assert !fence_overflows(blocks[1], line.body, 82.0) && fence_overflows(blocks[2], line.body, 82.0)
+    let small = history_row(s, line, 690.0)
+    assert small.truncated && small.parts.len() == 2 && !small.parts[1].truncated
+    s.snapshot.lines[0] = line.clone()
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("confirm_city()"))
+    let full = history_row(s, line, 690.0)
+    assert !full.truncated && full.parts.len() == 3 && s.passage.id == line.id
+    event(mut s, .FindThread)
+    event(mut s, .ReadSource { id: line.id, start: blocks[2].start, end: blocks[2].end })
+    assert s.page == .Reader && s.reader.buffer.doc.text() == line.body[blocks[2].start..blocks[2].end]
+    let first = wire.Line { id: 9, kind: "user", body: "```py\n${long}confirm_city()\n```" }
+    assert !history_row(s, first, 690.0).parts.is_empty()
+}
+
 test "large owner prompts fold in history but remain exact in Find, Copy and full review" {
     let s = history_sample(1)
     let txt = "Proof of a restock\n\n".repeat(34)
