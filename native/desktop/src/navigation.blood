@@ -237,6 +237,7 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
         v.key(.Char('l'), mods, .FocusComposer)
         v.key(.Char('e'), mods, .ExpandDraft)
         v.key(.Char('p'), mods, .Show(.Preview))
+        if private_available(s) { v.key(.Char('n'), ui.Mods { cmd: true, shift: true }, .PrivateThread(s.thread)) }
         if s.expanded_draft && !draft_finding(s) && !context_open(s) { v.key(.Escape, ui.Mods {}, .ExpandDraft) }
     }
     if guest(s) { return }

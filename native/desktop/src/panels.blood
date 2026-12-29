@@ -34,7 +34,10 @@ priv fn entry(s: State, mut v: ui.View<Msg>) {
             },
             .Thread => {
                 title(mut v, "head", short(project_name(s, s.project), 44), 19.0)
-                if !preparing(s) { help(mut v, "hint", "A thread keeps its messages, participants and agent sessions together.") }
+                if !preparing(s) {
+                    help(mut v, "hint", if s.handoff.from_prompt { "Start a new thread in this project. No guests, messages or agent sessions carry over." }
+                        else { "A thread keeps its messages, participants and agent sessions together." })
+                }
                 let spec = field(mut v)
                 v.field("topic", "Name this thread", s.title, spec, |move text| .Title(move text))
                 v.on_key(.Enter, ui.Mods {}, .CreateThread)

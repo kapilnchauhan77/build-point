@@ -2,7 +2,8 @@ namespace studio
 
 priv fn heading(s: State) -> str {
     match s.page {
-        .Project => "Open a project", .Thread => "New thread", .Join => "Join a shared thread",
+        .Project => "Open a project", .Thread => if s.handoff.from_prompt { "New private thread" } else { "New thread" },
+        .Join => "Join a shared thread",
         .Share => "Share thread", .Fleet => "Fleet & tasks", .Tasks => "Thread tasks", .Tools => "Tools",
         .Accounts => "Provider accounts", .Browser => "Browser", .Detail => "Message",
         .Events => "Event bots", .Extensions => "Skills & plugins", .Computer => "Computer & voice",

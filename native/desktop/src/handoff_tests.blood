@@ -1,5 +1,41 @@
 namespace studio
 
+test "an owner can start a private thread from a shared prompt without forwarding recipients or messages" {
+    let s = State { thread: 4, project: 8, draft: "Ask about race\nInclude the failed test.", targets: ["review"] }
+    s.snapshot = wire.Response { thread: 4, grants: [wire.Grant { id: 21 }] }
+    event(mut s, .PrivateThread(3))
+    assert s.page == .Chat
+    event(mut s, .PrivateThread(4))
+    assert s.handoff.from_prompt && preparing(s) && s.title.is_empty() && s.handoff.agents.is_empty()
+    assert s.handoff.body == s.draft && s.pending.op.is_empty()
+    event(mut s, .Title("Investigate privately"))
+    event(mut s, .CreateThread)
+    let q = next_request(mut s, 0)
+    assert q.op == "fork_draft" && q.agents.is_empty() && q.token.is_empty() && q.body == s.draft
+    assert receive(mut s, q, wire.Response { ok: true, thread: 9, project: 8, draft_version: 1 }, 100)
+    assert s.thread == 9 && s.draft == q.body && s.targets.is_empty() && s.snapshot.grants.is_empty()
+    assert s.pending.op.is_empty() && !s.handoff.from_prompt
+    switch_to(mut s, 8, 4)
+    assert s.draft == q.body && s.targets == ["review"]
+}
+
+test "private thread action is unavailable during composition and to guests" {
+    let s = State { thread: 4, project: 8, token: "guest", live: true }
+    s.snapshot = wire.Response { thread: 4, role: "contributor", grants: [wire.Grant { id: 21 }] }
+    event(mut s, .PrivateThread(4))
+    assert s.page == .Chat && !private_available(s)
+    s.token = ""
+    s.editor.marked = "partial"
+    event(mut s, .PrivateThread(4))
+    assert s.page == .Chat && !private_available(s)
+    s.editor.marked = ""
+    event(mut s, .PrivateThread(4))
+    assert s.page == .Thread && s.handoff.from_prompt && !preparing(s)
+    event(mut s, .Title("Only me"))
+    event(mut s, .CreateThread)
+    assert s.pending.op == "thread" && s.pending.agents.is_empty() && s.pending.body.is_empty()
+}
+
 test "a file selection can seed a fresh private thread without changing the draft, agent or account in the old one" {
     let s = sample_file(true)
     s.draft = "original prompt"

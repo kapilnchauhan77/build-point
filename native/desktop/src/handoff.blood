@@ -3,6 +3,7 @@ namespace studio
 // Only the owner can create a thread. Nothing here publishes a message or
 // submits a job. Account and recipient choices are local to this new draft.
 priv struct Handoff {
+    from_prompt: bool = false
     project: u64 = 0
     source: u64 = 0
     label: str = ""
@@ -15,6 +16,26 @@ priv struct Handoff {
 priv fn preparing(s: State) -> bool {
     s.page == .Thread && !guest(s) && !s.ended && s.project != 0 &&
         s.handoff.project == s.project && s.handoff.source == s.thread && !s.handoff.body.is_empty()
+}
+
+priv fn private_available(s: State) -> bool {
+    s.page == .Chat && can_post(s) && !s.ended && !guest(s) && s.remote.is_empty() &&
+        s.project != 0 && s.snapshot.thread == s.thread && !s.snapshot.grants.is_empty() &&
+        !context_open(s) && !draft_finding(s) && s.editor.marked.is_empty()
+}
+
+// Deliberately copy only unsent text. Recipients, messages and invitation
+// state never follow a prompt into a new thread. A title is required and
+// must not be inferred from the content of a private prompt.
+priv fn private_thread(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !private_available(s) || locked(s) || s.draft.len() > wire.PROMPT_LIMIT { return }
+    let body = if s.draft.trim().is_empty() { "" } else { s.draft.clone() }
+    let c = if s.loading_logins { "" } else { s.claude.clone() }
+    let x = if s.loading_logins { "" } else { s.codex.clone() }
+    show(mut s, .Thread)
+    s.handoff = Handoff { from_prompt: true, project: s.project, source: s.thread, body: move body,
+        label: "Unsent prompt · ${s.draft.len()} bytes", claude: move c, codex: move x }
+    focus_entry(s, mut cmds)
 }
 
 priv fn prepare_excerpt(mut s: State, label: Excerpt, body: str, mut cmds: ui.Cmds<Msg>) {
@@ -118,7 +139,11 @@ priv fn new_login(s: State, mut v: ui.View<Msg>, provider_id: str, account: str)
 priv fn handoff_view(s: State, mut v: ui.View<Msg>) {
     let info = fitted(mut v, s.handoff.label, 490.0, 13.0, ui.FACE_MONO)
     label(mut v, "from", info, 13.0, PRIMARY, ui.FACE_MONO)
-    help(mut v, "private", "Only your selection goes into the new draft. Nothing sends until you review it.")
+    if s.handoff.from_prompt {
+        help(mut v, "private", "Copy the whole draft into a new thread with no guests or shared history. The original stays unsent. Choose any agents again.")
+    } else {
+        help(mut v, "private", "Only your selection goes into the new draft. Nothing sends until you review it.")
+    }
     v.row("recipients", row(5.0)) { mut v =>
         agent_choices(s, mut v)
     }

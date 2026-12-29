@@ -123,10 +123,10 @@ priv fn enter_choice(s: State, mut v: ui.View<Msg>, room: f32) {
     if room < 88.0 { icon_button(mut v, "enter", "keyboard", name, .ToggleEnter, .Quiet, 25.0); return }
     let style = button_style(mut v, .Quiet)
     let ink = if hovered(mut v, "enter") { TEXT } else { MUTED }
-    v.row("enter", ui.Box { style, gap: 5.0, h: .Fixed(25.0), pad: ui.Insets.xy(5.0, 0.0), align: .Center }) { mut v =>
-        if room >= 135.0 { icon(mut v, "icon", "keyboard", 14.0, ink) }
+    v.row("enter", ui.Box { w: .Hug, style, gap: 5.0, h: .Fixed(25.0), pad: ui.Insets.xy(5.0, 0.0), align: .Center }) { mut v =>
+        if room >= 158.0 { icon(mut v, "icon", "keyboard", 14.0, ink) }
         label(mut v, "binding", if room >= 114.0 { "$keys to send" } else { keys }, 12.0, ink, ui.FACE_MEDIUM)
-        if room >= 135.0 { icon(mut v, "change", "sliders-horizontal", 12.0, SUBTLE) }
+        if room >= 158.0 { icon(mut v, "change", "sliders-horizontal", 12.0, SUBTLE) }
     }
     click(mut v, name, .ToggleEnter)
 }
@@ -137,6 +137,8 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
     let shared = guest(s) || !s.snapshot.grants.is_empty()
     let writable = approval_mode(s) == .Some(true)
     let compact = compact_logins(s, width)
+    let separate = private_available(s) && (!paid || compact || width >= 788.0)
+    let named = !paid && width >= 552.0
     if compact {
         v.row("logins", ui.Box { gap: 4.0, h: .Fixed(27.0), align: .Center }) { mut v =>
             login_strip(s, mut v, std.num.max(35.0, (width - 191.0) * 0.5))
@@ -154,8 +156,16 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
             icon(mut v, "scope", if shared { "users" } else if s.targets.is_empty() { "message-square" } else { "bot" }, 13.0, SUBTLE)
             label(mut v, "delivery", audience_label(s), 12.0, SUBTLE)
         }
+        if separate {
+            if named {
+                command_button(mut v, "private", "lock", "Private thread", .PrivateThread(s.thread), .Quiet, .Hug, 25.0)
+            } else {
+                icon_button(mut v, "private", "lock", "Start a private thread", .PrivateThread(s.thread), .Quiet, 25.0, 14.0)
+            }
+        }
         gap(mut v, "gap")
-        if !s.expanded_draft && !paid && width >= 652.0 {
+        let show_saved = !s.expanded_draft && !paid && width >= 652.0
+        if show_saved {
             let saved = saved_label(s)
             if !saved.is_empty() {
                 label(mut v, "saved", saved, 12.0, if saved == "Unsaved" { WARNING } else { SUBTLE })
@@ -178,7 +188,8 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
             let accounts = if paid && !compact { 219.0 + aliases * 2.0 } else { 0.0 }
             let audience = if shared { 165.0 } else if paid && !compact { 0.0 } else { 130.0 }
             let reserved = accounts + audience + (if writable { 118.0 } else { 0.0 }) + 15.0
-            enter_choice(s, mut v, width - reserved)
+            let extra = if !separate { 0.0 } else if named { 151.0 } else { 30.0 }
+            enter_choice(s, mut v, width - reserved - extra - if show_saved { 101.0 } else { 0.0 })
         }
     }
 }

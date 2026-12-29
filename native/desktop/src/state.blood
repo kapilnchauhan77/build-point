@@ -13,7 +13,7 @@ priv enum Msg {
     Context { action: ContextAction }
     Code { serial: u64, edit: CodeEdit },
     WrapSource { serial: u64 },
-    ForkSource { serial: u64 }, HandoffLogin { name: str },
+    ForkSource { serial: u64 }, PrivateThread { thread: u64 }, HandoffLogin { name: str },
     ReadSource { id: u64, start: u64, end: u64 }, QuoteCode { serial: u64 }, CopySource { serial: u64 },
     Split { serial: u64, action: SplitAction },
     FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
@@ -575,6 +575,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .QuoteCode { serial } => quote_code(mut s, serial),
         .Split { serial, action } => split_action(mut s, serial, action, mut cmds),
         .ForkSource { serial } => fork_source(mut s, serial, mut cmds),
+        .PrivateThread { thread } => if s.thread == thread { private_thread(mut s, mut cmds) },
         .HandoffLogin { name } => handoff_login(mut s, name),
         .WrapSource { serial } => if s.page == .Reader && reader_allowed(s, serial) {
             s.reader.wrapping = !s.reader.wrapping
@@ -659,7 +660,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Expand { id } => if !guest(s) { expand_project(mut s, id) },
         .NewThread { project } => if !guest(s) && !locked(s) {
-            if preparing(s) { s.handoff = Handoff {}; s.title = "" }
+            if preparing(s) || s.handoff.from_prompt { s.handoff = Handoff {}; s.title = "" }
             if project == 0 { show(mut s, .Project) }
             else {
                 if s.project != project { switch_to(mut s, project, 0) }
