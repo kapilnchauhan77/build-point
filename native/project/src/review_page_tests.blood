@@ -27,11 +27,11 @@ test "Review groups show concise numbered context without edit authority" {
     let file = wire.ProjectFile { path: "file", status: "modified", unstaged: true }
     let edit = review_edit("a\nb\nc\nd\ne\nf\ng\n", "a\nb\nc\nD\ne\nf\ng\n")
     let out = excerpt(mut file, .Ok(move edit))?
-    assert out.lines.len() == 7 && out.lines[0].text == "@@ -2,5 +2,5 @@"
-    assert out.lines[1].kind == "context" && out.lines[1].old == 2 && out.lines[1].new == 2
-    assert out.lines[3].kind == "remove" && out.lines[3].old == 4 && out.lines[3].new == 0
-    assert out.lines[4].kind == "add" && out.lines[4].old == 0 && out.lines[4].new == 4
-    assert out.lines[6].text == "f" && file.added == 1 && file.removed == 1
+    assert out.lines.len() == 9 && out.lines[0].text == "@@ -1,7 +1,7 @@"
+    assert out.lines[1].kind == "context" && out.lines[1].old == 1 && out.lines[1].new == 1
+    assert out.lines[4].kind == "remove" && out.lines[4].old == 4 && out.lines[4].new == 0
+    assert out.lines[5].kind == "add" && out.lines[5].old == 0 && out.lines[5].new == 4
+    assert out.lines[8].text == "g" && file.added == 1 && file.removed == 1
     assert out.hunks.is_empty() && out.comparison.is_empty() && out.restore.is_none() && !out.writable
     assert out.version.is_empty() && out.text.is_empty() && !out.partial
 }
@@ -49,8 +49,36 @@ test "Review groups annotate clipped or abbreviated diffs and retain complete co
     assert limited.comparison.is_empty() && limited.hunks.is_empty() && limited.restore.is_none()
     let separate = review_edit("a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n", "A\nb\nc\nd\ne\nf\ng\nh\ni\nJ\n")
     let short = wire.ProjectResponse {}
-    unified(mut short, Page { start: 1, limit: 6, query: "" }, separate, 0, true)
-    assert short.lines.len() == 5 && short.next == 6 && short.lines[4].kind != "hunk"
+    unified(mut short, Page { start: 1, limit: 7, query: "" }, separate, 0, true)
+    assert short.lines.len() == 6 && short.next == 7 && short.lines[5].kind != "hunk"
+}
+
+test "Review groups label a nearby source definition without including its arguments or changing full diffs" {
+    let prefix = "def prepare():\n    return 1\n\nasync def estimate(count, unit=10):\n    if unit <= 0:\n        raise ValueError()\n    raw = count\n    net = raw\n"
+    let old = "${prefix}    return net\n"
+    let new = "${prefix}    return net / unit\n"
+    let file = wire.ProjectFile { path: "src/estimate.py" }
+    let out = excerpt(mut file, .Ok(review_edit(old, new)))?
+    assert out.lines[0].text == "@@ -6,4 +6,4 @@  L4  async def estimate"
+    assert out.lines[1].text.contains("ValueError") && out.lines[1].new == 6
+    assert file.added == 1 && file.removed == 1 && out.hunks.is_empty()
+    file.path = "notes.txt"
+    let prose = excerpt(mut file, .Ok(review_edit(old, new)))?
+    assert prose.lines[0].text == "@@ -6,4 +6,4 @@"
+    let full = wire.ProjectResponse {}
+    unified(mut full, Page { start: 1, limit: 50, query: "" }, review_edit(old, new))
+    assert full.lines[0].text == prose.lines[0].text && full.hunks.len() == 1
+}
+
+test "Review groups bound definition scans and reject non identifiers" {
+    let far = "priv fn far() {\n${"    row\n".repeat(65)}closer\n"
+    assert nearby_definition(far, offsets(far), 67).is_empty()
+    assert nearby_definition(far, offsets(far), 65) == "  L1  priv fn far"
+    for input in ["fn foo xyz()\nbar", "fn ()\nbar", "fn foo // ()\nbar", "foo\nbar"] {
+        assert nearby_definition(input, offsets(input), 2).is_empty()
+        assert nearby_definition(input, offsets(input), 0).is_empty()
+        assert nearby_definition(input, offsets(input), 9999).is_empty()
+    }
 }
 
 test "Review groups keep omitted sides private and report changed files as stale" {

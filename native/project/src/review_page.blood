@@ -21,7 +21,7 @@ priv fn excerpt(mut file: wire.ProjectFile, result: Result<Comparison, Issue>)
         .Ok(edit) => {
             file.added = edit.stats.added
             file.removed = edit.stats.deleted
-            unified(mut out, Page { start: 1, limit: REVIEW_EXCERPT, query: "" }, edit, 0, true)
+            unified(mut out, Page { start: 1, limit: REVIEW_EXCERPT, query: "" }, edit, 0, true, source_file(file.path))
             if out.next != 0 {
                 out.partial = true
                 out.note = "Preview shortened. Open this file's diff for more."

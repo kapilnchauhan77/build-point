@@ -64,17 +64,48 @@ priv fn emit_line(mut out: wire.ProjectResponse, page: Page, kind: str, a: u64, 
     }
 }
 
+// A location hint, not a promise of lexical scope. Scan only the already
+// inspected new side of this comparison. Never append arguments, strings
+// or the body of a declaration to the heading.
+priv fn nearby_definition(text: str, starts: Vec<u64>, first: u64) -> str {
+    if first <= 1 || first > starts.len() { return "" }
+    let index = first - 1
+    for _ in 0..64 {
+        if index == 0 { break }
+        index -= 1
+        let a = starts[index]
+        let z = starts[index + 1]
+        if z - a > 512 { continue }
+        let line = text[a..z].trim()
+        if line.is_empty() { continue }
+        for token in ["def ", "async def ", "fn ", "pub fn ", "priv fn ", "func ", "fun ", "function ",
+                      "async function ", "export function ", "export async function "] {
+            if !line.starts_with(token) { continue }
+            let end = token.len()
+            while end < line.len() && (std.text.is_ascii_alnum(line.byte(end)) || line.byte(end) == '_') {
+                end += 1
+            }
+            if end == token.len() || end - token.len() > 64 || end >= line.len() || line.byte(end) != '(' {
+                return ""
+            }
+            return "  L${index + 1}  ${line[0..end]}"
+        }
+    }
+    ""
+}
+
 priv fn unified(mut out: wire.ProjectResponse, page: Page, edit: Comparison, selected: u64 = 0,
-                overview: bool = false) {
+                overview: bool = false, source: bool = false) {
     let left = offsets(edit.old)
     let right = offsets(edit.new)
-    let hunks = diff.group_hunks(edit.edits.view_of(), if overview { 2 } else { 3 })
+    let hunks = diff.group_hunks(edit.edits.view_of(), 3)
     for h in hunks {
         let header = out.total + 1
         // A review excerpt needs a row after every hunk heading. A normal
         // single-file page still counts every line and restorable hunk.
         if overview && header >= page.limit { out.next = header; return }
         let title = "@@ -${h.a_start},${h.a_count} +${h.b_start},${h.b_count} @@"
+        if overview && source && h.b_count > 0 { title.push(nearby_definition(edit.new, right, h.b_start)) }
         line_row(mut out, page, "hunk", 0, 0, title)
         for e in h.edits {
             if e.op == .Insert {
