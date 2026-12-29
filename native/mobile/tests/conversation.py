@@ -82,12 +82,13 @@ class Browser:
         check("exceptionDetails" not in result, "unexpected page state")
         return result["result"].get("value")
 
-    def tap(self, selector):
+    def tap(self, selector, *, reveal=True):
         # Dispatch a real touch at the center, so overlapping controls and
         # inaccessible actions fail the test instead of bypassing hit testing.
         element = f"document.querySelector({json.dumps(selector)})"
         check(self.evaluate(f"!!{element}"), f"missing {selector}")
-        self.evaluate(f"{element}.scrollIntoView({{block:'center',behavior:'instant'}})")
+        if reveal:
+            self.evaluate(f"{element}.scrollIntoView({{block:'center',behavior:'instant'}})")
         point = self.evaluate("(() => { const node = " + element + "; const r = node.getBoundingClientRect();"
                               "const x = r.left + r.width/2, y = r.top + r.height/2;"
                               "return node.contains(document.elementFromPoint(x,y)) ? {x,y} : null })()")
@@ -129,6 +130,7 @@ def main():
     parser.add_argument("binaries", type=Path)
     parser.add_argument("--chromium", default=shutil.which("chromium"))
     parser.add_argument("--screenshots", type=Path)
+    parser.add_argument("--direct-only", action="store_true", help="Run just the in-conversation question flow")
     args = parser.parse_args()
     check(args.chromium, "install Chromium or use --chromium PATH")
     if args.screenshots:
@@ -136,11 +138,14 @@ def main():
         check(not any(args.screenshots.iterdir()), "choose an empty screenshot directory")
     with tempfile.TemporaryDirectory(prefix="bp-conversation-", dir="/tmp") as temporary:
         run(Path(temporary).resolve(), args.binaries.resolve(strict=True),
-            Path(args.chromium).resolve(strict=True), args.screenshots)
-    print("Mobile conversation tests passed with Chromium at 320, 360, 390 and 430 pixels.")
+            Path(args.chromium).resolve(strict=True), args.screenshots, args.direct_only)
+    if args.direct_only:
+        print("Direct owner follow-up passed with one reviewed, read-only job.")
+    else:
+        print("Mobile conversation tests passed in portrait and landscape with headless Chromium.")
 
 
-def run(temp, binaries, chrome, shots):
+def run(temp, binaries, chrome, shots, direct_only=False):
     install, repo = temp / "bin", temp / "project"
     install.mkdir()
     repo.mkdir()
@@ -191,7 +196,8 @@ def run(temp, binaries, chrome, shots):
             selector.register(server.stderr, selectors.EVENT_READ)
             check(selector.select(8), "server startup timed out")
         check(server.stderr.readline().startswith(b"Build Point mobile at "), "port 6779 must be free")
-        code = request(mobile, ["--pair", str(thread), "--codex-account", "red", "--claude-account", "blue"])["token"]
+        paired = "blue-" + "q" * 43  # Longest alias. Differs from the login for the visible answer.
+        code = request(mobile, ["--pair", str(thread), "--codex-account", "red", "--claude-account", paired])["token"]
         # Chromium expects the private debugging pipes on file descriptors 3 and 4.
         args = ["/bin/sh", "-c", 'exec "$@" 3<&0 4>&1 </dev/null >/dev/null', "chromium", chrome,
                 "--remote-debugging-pipe", "--headless", "--disable-gpu", "--no-first-run",
@@ -210,7 +216,9 @@ def run(temp, binaries, chrome, shots):
                 browser.tap("#token")
                 browser.call("Input.insertText", text=code)
                 browser.navigate("form[action='/mobile/join'] button")
-                exercise(browser, shots, first, latest, core, thread)
+                latest = direct_question(browser, shots, latest, core, thread, reply, paired)
+                if not direct_only:
+                    exercise(browser, shots, first, latest, core, thread)
             finally:
                 # Let the browser finish flushing its disposable profile
                 # before the fixture removes it, including on assertion errors.
@@ -219,12 +227,91 @@ def run(temp, binaries, chrome, shots):
                     proc.wait(5)
 
 
+def direct_question(browser, shots, latest, core, thread, reply, paired):
+    see = browser.evaluate
+    check(see("document.activeElement.id") == "message", "missing keyboard focus on arrival")
+    check(see("!document.querySelector('meta[http-equiv],script,input[name=write]') && "
+              "document.querySelector('.reading').textContent.includes('Updates paused')"),
+          "stationary editor is not clearly paused")
+    check(see("document.querySelector('.follow [name=line]').value") == str(latest), "wrong inline target")
+    check(paired in see("document.querySelector('#account').textContent"), "paired account was truncated")
+    browser.snapshot(shots, "inline-390")
+    # Hit the visible field directly without scrolling, opening another page
+    # or relying on incidental autofocus. Enter must insert a line break.
+    loaded = browser.loaded
+    see("document.activeElement.blur()")
+    browser.tap("#message", reveal=False)
+    check(see("document.activeElement.id") == "message" and browser.loaded == loaded, "first tap missed input")
+    browser.call("Input.insertText", text="Next delay?")
+    browser.key("Enter", 13)
+    browser.call("Input.insertText", text="Show <two> cases. 猫")
+    body = "Next delay?\nShow <two> cases. 猫"
+    # The desktop may change its login and another agent may reply. Neither
+    # operation changes the previously paired phone or the selected answer.
+    core("select_login", project=core("read", thread=thread)["project"], thread=thread,
+         agent="claude", account="new-desktop-login")
+    reply("codex", "desk", "An unrelated question", "Newer answer", "during-draft")
+    for width, height in ((320, 568), (360, 740), (390, 462), (568, 320), (640, 320), (844, 390), (390, 844)):
+        browser.size(width, height)
+        check(see("document.documentElement.scrollWidth <= innerWidth && "
+                  "document.querySelector('#account').scrollWidth <= document.querySelector('#account').clientWidth && "
+                  "document.querySelector('.follow button').getBoundingClientRect().bottom <= innerHeight && "
+                  "document.querySelector('#message').getBoundingClientRect().height >= 44"),
+              f"inline composer outside {width} by {height}")
+        check(see("document.querySelector('#message').value") == body, "lost inline question")
+        check(see("""(() => {
+            const box = s => document.querySelector(s).getBoundingClientRect();
+            const reply = box('article[aria-current]'), view = box('.conversation');
+            return box('.topic a').bottom <= view.top && reply.bottom <= view.bottom && reply.bottom - view.top >= 72 &&
+                view.bottom < box('#message').top && reply.bottom <= innerHeight;
+        })()"""), "the composer obscures the latest reply")
+        browser.snapshot(shots, f"inline-{width}x{height}")
+    browser.tap(".focus-question", reveal=False)
+    check(browser.loaded == loaded and see("document.activeElement.id") == "message" and
+          see("document.querySelector('#message').value") == body, "follow-up shortcut replaced a draft")
+    browser.key("Tab", 9)
+    check(see("document.activeElement.matches('.follow button')"), "Tab did not reach review")
+    browser.navigate(keyboard=True)
+    check(see("document.querySelector('.review .text').textContent") == body and
+          f"reply #{latest}." in see("document.body.textContent") and
+          paired in see("document.querySelector('.selection').textContent") and
+          see("!document.querySelector('input[name=write],meta[http-equiv]')"), "review changed target or permissions")
+    check(not core("claim")["job"]["id"], "review started work")
+    browser.navigate("button[name=confirm]")
+    check(see("!!document.querySelector('meta[http-equiv=refresh]') && !document.querySelector('textarea')"),
+          "sending did not resume live updates")
+    job = core("claim")["job"]
+    check(job["thread"] == thread and job["agent"] == "claude" and not job["write"] and
+          job["account"] == paired and job["body"] == body, "wrong inline job")
+    core("complete", job=job["id"], lease=job["lease"], body="Use a short backoff.",
+         session="a1000000-0000-4000-8000-000000000011")
+    lines = core("read", thread=thread)["lines"]
+    check(sum(row["body"] == body for row in lines) == 1 and not core("claim")["job"]["id"], "duplicate job or post")
+    deadline = time.monotonic() + 8
+    # Wait for the browser's own timer. Asking for the frame tree pumps
+    # navigation events without touching a disappearing execution context.
+    current = browser.loaded
+    while True:
+        check(time.monotonic() < deadline, "automatic refresh did not return to the conversation")
+        time.sleep(.05)
+        browser.call("Page.getFrameTree")
+        if current != browser.loaded:
+            current = browser.loaded
+            if see("!!document.querySelector('.reading')"):
+                break
+    check(see("document.querySelector('.follow [name=line]').value") == str(lines[-1]["id"]) and
+          see("document.querySelector('article[aria-current]').innerText.includes('Use a short backoff.') && "
+              "document.querySelector('.turns').innerText.includes('Newer answer') && "
+              "document.querySelector('#message').value === ''"), "answer or updated context missing")
+    browser.snapshot(shots, "inline-after-reply")
+    return lines[-1]["id"]
+
+
 def exercise(browser, shots, first, latest, core, thread):
     see = browser.evaluate
+    browser.navigate("a[href='/mobile/live']")
     check(see("!!document.querySelector('meta[http-equiv=refresh]') && !document.querySelector('textarea')"),
           "live feed must not contain an editor")
-    browser.navigate("a[href='/mobile/paused']")
-    check(see("!document.querySelector('meta[http-equiv]')"), "paused feed still refreshing")
     check(see("document.querySelector('.turns').innerText.indexOf('Budget two retries.') < "
               "document.querySelector('.turns').innerText.indexOf('Retry policy')"), "incorrect message order")
     check(see("document.querySelector('.reply .ask').innerText.includes('Claude')"), "latest shortcut mismatch")
@@ -238,7 +325,10 @@ def exercise(browser, shots, first, latest, core, thread):
     check(see("document.querySelector('input[name=line]').value") == str(latest), "latest reply missing")
     check(see("document.querySelector('.target').innerText.includes('blue')"), "wrong paired Claude account")
     browser.navigate(".follow a[href='/mobile/']")
+    browser.navigate("a[href='/mobile/live']")
     browser.navigate("a[href='/mobile/paused']")
+    check(see("!document.querySelector('meta[http-equiv]') && !!document.querySelector('#message')"),
+          "pausing did not reveal the editor")
     browser.navigate(f"button[aria-label*='reply #{first},']")
     check(see("document.activeElement.id") == "message", "the inline question should have keyboard focus")
     check(see("!!document.querySelector('#conversation .prose pre code') && "

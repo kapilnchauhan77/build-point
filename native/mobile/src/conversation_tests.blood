@@ -105,3 +105,58 @@ test "Mobile read-only confirmation resolves the original answer even after new 
     view.thread = 3
     assert !current_question(view, owner, pending)
 }
+
+test "the paired feed binds one stationary question to the newest supported reply" {
+    provide { std.sys.Host } {
+        let owner = Owner { thread: 4, project: 3, write: true, claude: "work", codex: "other" }
+        let view = wire.Response { thread: 4, project: 3, role: "owner", title: "Support", lines: [
+            wire.Line { id: 1, kind: "assistant", author: "codex", body: "Old answer" },
+            wire.Line { id: 2, kind: "assistant", author: "claude", body: "Selected answer" },
+            wire.Line { id: 3, kind: "guest", author: "codex", body: "Later visitor" },
+            wire.Line { id: 4, kind: "assistant", author: "review", body: "Local result" },
+        ] }
+        let csrf = random_id()?
+        let page = owner_feed(view, csrf, "Thread notice", 100, .Feed, owner)?
+        assert page.contains("Updates paused") && page.contains("Watch live") && page.contains("Thread notice")
+        assert page.contains("Follow up with Codex on reply #1") && page.contains("href=\"#message\"")
+        assert page.contains("Reply #2") && page.contains("Review &amp; assign")
+        let pair = page.split_once("action=\"/mobile/ask-claude\"")?
+        assert pair.before.split_once("Selected answer")?.after.split_once("Later visitor")?.after.contains("Local result")
+        assert !pair.before.contains("<textarea") && pair.after.contains("required autofocus")
+        assert pair.after.contains("name=\"line\" value=\"2\"") && pair.after.contains("work · Read only")
+        assert pair.after.contains("Review question") && !pair.after.contains("Selected answer")
+        let client = pair.after.split_once("name=\"client\" value=\"")?.after.split_once("\"")?.before
+        assert opaque(client) && !owner_feed(view, csrf, "", 101, .Feed, owner)?.contains(client)
+        for key in ["http-equiv", "<script", "/mobile/confirm", "/mobile/send", "name=\"write\"",
+                    "name=\"codex\"", "name=\"claude\"", "other ·", "/mobile/ask-codex"] {
+            assert !page.contains(key)
+        }
+        let watch = owner_feed(view, csrf, "", 100, .Watch, owner)?
+        assert watch.contains("http-equiv") && watch.contains("/mobile/paused") && !watch.contains("<textarea")
+        assert parse_head("GET /mobile/live HTTP/1.1\r\nHost: $HOST")?.route == .Watch
+        assert (try parse_head("POST /mobile/live HTTP/1.1\r\nHost: $HOST")).is_err()
+        let older = owner_feed(view, csrf, "", 100, .Older, owner)?
+        assert !older.contains("<textarea") && !older.contains("http-equiv") && older.contains("Earlier messages")
+        view.active_tasks = 1
+        let live = owner_feed(view, csrf, "", 100, .Feed, owner)?
+        assert live.contains("http-equiv") && !live.contains("<textarea")
+        let paused = owner_feed(view, csrf, "", 100, .Paused, owner)?
+        assert paused.contains("<textarea") && !paused.contains("http-equiv") && paused.contains("1 active")
+        view.active_tasks = 0
+        view.lines[1].kind = "guest"
+        let next = owner_feed(view, csrf, "", 100, .Feed, owner)?
+        assert next.contains("/mobile/ask-codex") && next.contains("other · Read only") && !next.contains("work ·")
+        view.lines[0].kind = "user"
+        let idle = owner_feed(view, csrf, "", 100, .Feed, owner)?
+        assert idle.contains("http-equiv") && !idle.contains("<textarea")
+        view.lines[0].kind = "assistant"
+        view.role = "contributor"
+        assert (try owner_feed(view, csrf, "", 100, .Feed, owner)).is_err()
+        view.role = "owner"
+        view.project = 5
+        assert (try owner_feed(view, csrf, "", 100, .Feed, owner)).is_err()
+        view.project = owner.project
+        view.thread = 6
+        assert (try owner_feed(view, csrf, "", 100, .Feed, owner)).is_err()
+    }
+}

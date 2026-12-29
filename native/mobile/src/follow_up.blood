@@ -65,17 +65,14 @@ priv fn reply_actions(view: wire.Response, scope: Owner, csrf: str) -> str {
     if scope.thread == 0 && view.role != "contributor" { return "" }
     let write = r#"<a class="button" href="/mobile/compose">Write a message <span aria-hidden="true">↗</span></a>"#
     if scope.thread != 0 && scope.thread == view.thread && view.role == "owner" {
-        let i = view.lines.len()
-        while i > 0 {
-            i -= 1
-            let line = view.lines[i]
-            if !can_follow(line) { continue }
-            let agent = line.author
+        let id = last_answer(view)
+        if id != 0 {
+            let agent = answer_agent(view, id)
             return """
                 <div class="reply pair">
                 <form method="post" action="/mobile/reply">
                 <input type="hidden" name="csrf" value="$csrf">
-                <input type="hidden" name="line" value="${line.id}">
+                <input type="hidden" name="line" value="$id">
                 <button class="button ask" type="submit">Ask ${display_agent(agent)}<em>Read only</em></button>
                 </form>$write</div>
                 """
@@ -84,12 +81,12 @@ priv fn reply_actions(view: wire.Response, scope: Owner, csrf: str) -> str {
     "<div class=\"reply\">$write</div>"
 }
 
-priv fn last_answer(view: wire.Response, agent: str) -> u64 {
+priv fn last_answer(view: wire.Response, agent: str = "") -> u64 {
     let i = view.lines.len()
     while i > 0 {
         i -= 1
         let line = view.lines[i]
-        if line.kind != "assistant" || line.author != agent { continue }
+        if !can_follow(line) || (!agent.is_empty() && line.author != agent) { continue }
         return line.id
     }
     0
@@ -103,11 +100,6 @@ priv fn answer_context(view: wire.Response, agent: str, id: u64, now: u64 = 0) -
 priv fn quick_form(view: wire.Response, csrf: str, draft: Form, error: str, scope: Owner, route: Route,
                    now: u64 = 0) -> str {
     let agent = quick_agent(route)
-    let name = display_agent(agent)
-    let account = assignment(agent, scope.claude, scope.codex, false)
-    let path = if agent == "codex" { "/mobile/ask-codex" } else { "/mobile/ask-claude" }
-    let line = if draft.line == 0 { "" } else { "<input type=\"hidden\" name=\"line\" value=\"${draft.line}\">" }
-    let target = if draft.line == 0 { "Ask $name" } else { "Ask $name · #${draft.line}" }
     let history = answer_context(view, agent, draft.line, now)
     if scope.thread == 0 || view.thread != scope.thread || history.is_empty() {
         return frame("${bar(csrf)}${flash("Reopen the thread to choose a reply.")}")
@@ -119,6 +111,55 @@ priv fn quick_form(view: wire.Response, csrf: str, draft: Form, error: str, scop
         <h1 dir="auto">${html(view.title)}</h1>
         <a class="quiet" href="#message">Question ↓</a></section>
         $history
+        ${question_form(csrf, draft, error, scope, agent, true)}
+        """, false, 0, true)
+}
+
+// A stationary page can safely hold an editable draft without scripts. A
+// successful send redirects to Feed, which polls while work is in progress.
+// Watch always polls. Pausing it explicitly allows typing during a running job.
+priv fn owner_feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route, scope: Owner)
+    -> str needs { std.sys.Random } fails { Problem } {
+    if scope.thread == 0 || view.role != "owner" || scope.thread != view.thread ||
+        scope.project == 0 || scope.project != view.project { fail .Forbidden }
+    let count = task_counts(view)
+    let editable = route == .Paused || (route == .Feed && count.active == 0)
+    let id = last_answer(view)
+    if !editable || id == 0 {
+        return feed(view, csrf, notice, now, route, scope)
+    }
+    let agent = answer_agent(view, id)
+    let draft = Form { client: random_id()?, line: id }
+    let status = if count.active > 0 { " · ${count.active} active" }
+        else if count.failed == 1 { " · 1 needs attention" }
+        else if count.failed > 1 { " · ${count.failed} need attention" } else { "" }
+    frame("""
+        <div class="reading">
+        ${bar(csrf)}
+        <section class="topic">
+        <small>Thread #${view.thread} · Updates paused</small>
+        <h1 dir="auto">${html(view.title)}</h1>
+        <a class="quiet" href="/mobile/live">Watch live</a></section>
+        <nav class="thread-tools" aria-label="Paired owner">
+        <a href="/mobile/tasks">Tasks$status</a>
+        <a href="/mobile/compose">Write a message <span aria-hidden="true">↗</span></a></nav>
+        ${flash(notice)}</div>
+        ${transcript(view, now, true, csrf, id, false)}
+        ${question_form(csrf, draft, "", scope, agent, false)}
+        """, false, 0, true)
+}
+
+// Both entry points post just the question, client and reply reference through
+// the same read-only review route. Neither grants write access nor starts a job.
+priv fn question_form(csrf: str, draft: Form, error: str, scope: Owner, agent: str, separate: bool) -> str {
+    if agent != "codex" && agent != "claude" { return "" }
+    let name = display_agent(agent)
+    let account = assignment(agent, scope.claude, scope.codex, false)
+    let path = if agent == "codex" { "/mobile/ask-codex" } else { "/mobile/ask-claude" }
+    let line = if draft.line == 0 { "" } else { "<input type=\"hidden\" name=\"line\" value=\"${draft.line}\">" }
+    let target = if draft.line == 0 { "Ask $name" } else { "Ask $name · #${draft.line}" }
+    let cancel = if separate { r#"<a class="quiet" href="/mobile/">Cancel</a>"# } else { "" }
+    """
         <form method="post" action="$path" autocomplete="off" class="compose message follow">
         <input type="hidden" name="csrf" value="$csrf">$line
         <input type="hidden" name="client" value="${draft.client}">
@@ -129,7 +170,7 @@ priv fn quick_form(view: wire.Response, csrf: str, draft: Form, error: str, scop
         <p id="sharing">Everyone in this thread can read your question. $name may receive project data.</p>
         <div class="question-actions">
         <button type="submit" class="button">Review question <span aria-hidden="true">→</span></button>
-        <a class="quiet" href="/mobile/">Cancel</a></div>
+        $cancel</div>
         </form>
-        """, false, 0, true)
+        """
 }

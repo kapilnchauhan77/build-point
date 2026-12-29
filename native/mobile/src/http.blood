@@ -12,7 +12,7 @@ priv const KEY: str = "bp_mobile"
 
 @derive(Copy, Eq, Show)
 priv enum Route {
-    Home, Health, Style, Feed, Paused, Older, Compose, Join, Post, Leave,
+    Home, Health, Style, Feed, Watch, Paused, Older, Compose, Join, Post, Leave,
     Tasks, TaskPaused, Send, Review, Cancel, Confirm, Discard, Revise,
     Reply, AskCodex, AskClaude, ReviewCodex, ReviewClaude,
 }
@@ -93,6 +93,7 @@ priv fn parse_head(text: str) -> Head fails { Problem } {
         "GET /health HTTP/1.1" => .Health,
         "GET /mobile/theme.css HTTP/1.1" => .Style,
         "GET /mobile/ HTTP/1.1" => .Feed,
+        "GET /mobile/live HTTP/1.1" => .Watch,
         "GET /mobile/paused HTTP/1.1" => .Paused,
         "GET /mobile/compose HTTP/1.1" => .Compose,
         "GET /mobile/ask-codex HTTP/1.1" => .AskCodex,

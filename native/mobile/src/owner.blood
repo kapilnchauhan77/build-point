@@ -165,9 +165,9 @@ priv fn owner_page(home: str, mut session: Session, route: Route, form: Form, no
         problem => fail problem,
     }
     match route {
-        .Feed | .Paused | .Older => {
+        .Feed | .Watch | .Paused | .Older => {
             let notice = session_notice(mut session, view)
-            let body = feed(view, session.csrf, notice, now, route, scope)
+            let body = owner_feed(view, session.csrf, notice, now, route, scope)?
             return Page { body }
         },
         .Tasks | .TaskPaused => {

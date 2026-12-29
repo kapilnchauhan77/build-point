@@ -254,7 +254,7 @@ def paired(binaries, temp):
             if entry.is_file():
                 contents = entry.read_bytes()
                 check(token.encode() not in contents and old.encode() not in contents, "owner code persisted")
-        for route in ("tasks", "tasks/paused", "ask-claude", "ask-codex"):
+        for route in ("tasks", "tasks/paused", "live", "ask-claude", "ask-codex"):
             visitor.send(ROOT + route, status=403)
         visitor_feed = visitor.send()
         hidden = Forms(visitor_feed).forms[ROOT + "leave"]
@@ -386,7 +386,9 @@ def paired(binaries, temp):
         # cannot inherit write access or dispatch a second target.
         owner_feed = owner.send()
         check("Ask Claude" in owner_feed and "/mobile/reply" not in visitor.send(), "owner follow-up link")
-        reference = Forms(owner_feed).forms[ROOT + "reply"]
+        watch = owner.send(ROOT + "live")
+        check("http-equiv" in watch and "<textarea" not in watch, "live watch is not read-only")
+        reference = Forms(watch).forms[ROOT + "reply"]
         owner.send(ROOT + "reply", dict(reference, line=line), 403)
         owner.send(ROOT + "reply", dict(reference, line=sibling_job["line"]), 403)
         owner.send(ROOT + "reply", dict(reference, agent="codex"), 400)
