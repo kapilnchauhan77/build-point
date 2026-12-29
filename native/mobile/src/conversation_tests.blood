@@ -83,7 +83,7 @@ test "Mobile question review keeps the thread, destination and literal text toge
     for agent in ["codex", "claude"] {
         let q = wire.Request { op: "post_read_only", thread: 9, agents: [agent.clone()],
             body: "\n  <line> & **words**\n終 ", claude_account: "blue & one", codex_account: "sage" }
-        let pending = Pending { id: "frozen", reply: 91, request: q.clone() }
+        let pending = Pending { id: "frozen", reply: 91, request: move q }
         for error in ["", "Check & retry"] {
             let page = confirmation(view, "fresh", pending, error)
             assert page.contains("class=\"review-dock\"") && page.contains("Paired owner · Thread #9")
