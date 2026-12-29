@@ -78,16 +78,22 @@ priv fn focus_source(s: State, mut cmds: ui.Cmds<Msg>) {
     else { cmds.focus(code_id(parent)) }
 }
 
+// Pin the immutable source once, before choosing a file or searching its uses.
+priv fn pin_source(mut s: State, serial: u64) -> bool {
+    if serial != s.serial || !can_split(s) { return false }
+    s.serial += 1
+    s.reference = std.mem.replace(mut s.reader, Reader {})
+    s.reference.buffer.serial = s.serial
+    s.reference.buffer.finding = false
+    s.reference.buffer.locating = false
+    s.reference.buffer.drag = .Idle
+    show(mut s, .Files)
+    true
+}
+
 priv fn split_action(mut s: State, serial: u64, action: SplitAction, mut cmds: ui.Cmds<Msg>) {
     if action == .Choose {
-        if serial != s.serial || !can_split(s) { return }
-        s.serial += 1
-        s.reference = std.mem.replace(mut s.reader, Reader {})
-        s.reference.buffer.serial = s.serial
-        s.reference.buffer.finding = false
-        s.reference.buffer.locating = false
-        s.reference.buffer.drag = .Idle
-        show(mut s, .Files)
+        if !pin_source(mut s, serial) { return }
         start_files(mut s, false)
         cmds.focus(file_search_id())
         return

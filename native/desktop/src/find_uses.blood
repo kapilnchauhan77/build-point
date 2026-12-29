@@ -1,0 +1,35 @@
+namespace studio
+
+// This is a literal match in the local viewer. Never send the selected
+// text to a thread or replace an existing split to make room for hits.
+@derive(Eq)
+priv struct UseSelection {
+    serial: u64, project: u64, thread: u64
+    path: str, anchor: u64, caret: u64, text: str
+}
+
+priv fn use_selection(s: State) -> Option<UseSelection> {
+    let b = s.reader.buffer
+    if b.range.empty() || b.locating || b.drag != .Idle || !can_split(s) || s.reader.deleted ||
+        s.reference.buffer.serial != 0 || s.nav.search || locked(s) || !s.aux.queued.is_empty() ||
+        s.files.waiting { return .None }
+    let a = b.range.start()
+    let z = b.range.end()
+    let source = b.doc.text()
+    if z - a > 256 || z > source.len() || std.text.floor_char_boundary(source, a) != a ||
+        std.text.floor_char_boundary(source, z) != z { return .None }
+    let text = source[a..z]
+    if text.trim().is_empty() || text.contains("\n") || text.contains("\r") || text.contains("\t") ||
+        text.contains("\0") { return .None }
+    .Some(UseSelection { serial: s.serial, project: s.project, thread: s.thread, path: s.reader.path.clone(),
+        anchor: b.range.anchor, caret: b.range.caret, text: text.clone() })
+}
+
+priv fn find_uses(mut s: State, pick: UseSelection, mut cmds: ui.Cmds<Msg>) {
+    let .Some(current) = use_selection(s) else { return }
+    if current != pick || !pin_source(mut s, pick.serial) { return }
+    s.files = Explorer { project: s.project, searching: true, sensitive: true, filter: pick.text.clone() }
+    load_files(mut s, 1)
+    s.files.prefer_other_file = true
+    cmds.focus(file_search_id())
+}

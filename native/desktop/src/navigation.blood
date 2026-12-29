@@ -182,6 +182,9 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     if s.page == .Checks { check_shortcuts(s, mut v) }
     else if review_page(s) { review_shortcuts(s, mut v) }
     else if s.page == .Reader {
+        if use_selection(s) is .Some(pick) {
+            v.key(.F(12), ui.Mods { shift: true }, .Browse(.FindUses(pick.clone())))
+        }
         if can_split(s) { v.key(.Char('p'), ui.Mods { cmd: true, shift: true }, .Split { serial: s.serial, action: .Choose }) }
         else if has_reference(s) {
             v.key(.Char('p'), ui.Mods { cmd: true, shift: true }, .Split { serial: s.reference.buffer.serial, action: .Close })

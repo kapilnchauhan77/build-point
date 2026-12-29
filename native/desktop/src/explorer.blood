@@ -8,6 +8,7 @@ priv struct Explorer {
     searching: bool = false
     path_filter: str = ""
     sensitive: bool = false
+    prefer_other_file: bool = false
     jump: Option<wire.ProjectMatch> = .None
     data: wire.ProjectResponse = wire.ProjectResponse {}
     query: str = ""
@@ -20,6 +21,7 @@ priv struct Explorer {
 }
 
 priv enum FileAction {
+    FindUses { pick: UseSelection }
     Search, MatchCase, PathFilter { text: str }
     Switch { changes: bool }
     Filter { word: str }
@@ -46,6 +48,7 @@ priv fn stop_browse(mut s: State) {
     s.file_stamp += 1
     s.files.queued = wire.ProjectRequest {}
     s.files.waiting = false
+    s.files.prefer_other_file = false
 }
 
 priv fn request_file(mut s: State, move q: wire.ProjectRequest) {
@@ -111,6 +114,7 @@ priv fn open_file_row(mut s: State, slot: u64, stamp: u64) {
 
 priv fn file_action(mut s: State, move action: FileAction, mut cmds: ui.Cmds<Msg>) {
     if !file_scope(s) { return }
+    if action is .FindUses { pick } { find_uses(mut s, pick, mut cmds); return }
     if action is .UndoHunk { serial, hunk } { prepare_undo(mut s, serial, hunk); return }
     if action is .Focus {
         if s.page == .Files { cmds.focus(file_search_id()) }
@@ -206,6 +210,7 @@ priv fn browse_reply(mut s: State, task: Task, raw: str) {
         return
     }
     let q = s.files.queued.clone()
+    let other = s.files.prefer_other_file && has_reference(s)
     stop_browse(mut s)
     if !data.ok { s.resume_after = .None; s.notice = data.error.clone(); return }
     if q.op == "diff" && q.hunk > 0 { apply_undo_preview(mut s, q, move data); return }
@@ -216,6 +221,13 @@ priv fn browse_reply(mut s: State, task: Task, raw: str) {
         s.files.start = q.start
         s.files.query = q.query.clone()
         s.files.cursor = 0
+        // Start on a use outside the pinned file if the first page has one.
+        // Keep the result order, and never open a file without a second action.
+        if other && q.op == "search" {
+            for i in 0..s.files.data.matches.len() {
+                if s.files.data.matches[i].path != s.reference.path { s.files.cursor = i; break }
+            }
+        }
     } else if q.op == "open" || q.op == "diff" {
         if !q.snapshot.is_empty() && !matching_hit(s.files, q, data) {
             s.notice = "The file has changed. Search again before opening it."

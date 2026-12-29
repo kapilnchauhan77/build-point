@@ -150,8 +150,10 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
         project_toolbar(s, mut v, width)
         height -= 45.0
     }
-    v.row("actions", ui.Box { h: .Fixed(34.0), align: .Center, gap: 8.0 }) { mut v =>
-        icon(mut v, "source", "code-xml", 16.0, PRIMARY)
+    let uses = use_selection(s)
+    let compact = uses.is_some() && width < 500.0
+    v.row("actions", ui.Box { h: .Fixed(34.0), align: .Center, gap: if compact { 5.0 } else { 8.0 } }) { mut v =>
+        if !compact { icon(mut v, "source", "code-xml", 16.0, PRIMARY) }
         if selected {
             let first = code_index(b.rows, b.range.start()) + 1
             let last = code_index(b.rows, b.range.end() - 1) + 1
@@ -164,25 +166,32 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
         }
         gap(mut v, "gap")
         let fork = selected && !guest(s) && s.project != 0 && !s.deferred_archive
-        if (fork && width < 810.0) || width < 500.0 {
+        let icons = (fork && width < 810.0) || width < 500.0
+        if icons {
             icon_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
                 if b.finding { .Active } else { .Quiet })
+        } else {
+            command_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
+                if b.finding { .Active } else { .Quiet }, .Hug, 32.0)
+        }
+        if uses is .Some(pick) {
+            command_button(mut v, "uses", "", "Find uses", .Browse(.FindUses(pick.clone())), .Plain, .Hug, 31.0)
+        }
+        if icons {
             icon_button(mut v, "wrap", "wrap-text", "Wrap long lines", .WrapSource(s.serial),
                 if s.reader.wrapping { .Active } else { .Quiet })
             icon_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" }, .CopySource(s.serial), .Plain)
         } else {
-            command_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
-                if b.finding { .Active } else { .Quiet }, .Hug, 32.0)
             command_button(mut v, "wrap", "wrap-text", "Wrap", .WrapSource(s.serial),
                 if s.reader.wrapping { .Active } else { .Quiet }, .Hug, 32.0)
             command_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" },
                 .CopySource(s.serial), .Plain, .Hug, 32.0, true)
         }
-        if fork && width < 550.0 { icon_button(mut v, "fork", "square-pen", "New thread", .ForkSource(s.serial), .Plain) }
+        if fork && (width < 550.0 || (uses.is_some() && width < 620.0)) { icon_button(mut v, "fork", "square-pen", "New thread", .ForkSource(s.serial), .Plain) }
         else if fork { command_button(mut v, "fork", "square-pen", "New thread", .ForkSource(s.serial), .Plain, .Hug, 32.0, true) }
         if can_post(s) && selected {
             let caption = if can_quote_pair(s) { "Add current" } else { "Add to draft" }
-            if width < 405.0 || (s.reader.diff && width < 520.0) {
+            if compact || width < 405.0 || (s.reader.diff && width < 520.0) {
                 icon_button(mut v, "quote", "quote", caption, .QuoteCode(s.serial), .Primary)
             } else { command_button(mut v, "quote", "quote", caption, .QuoteCode(s.serial), .Primary, .Hug, 32.0) }
         }

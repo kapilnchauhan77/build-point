@@ -1,0 +1,143 @@
+namespace studio
+
+test "Find uses searches the exact selection locally and Back restores both the results and source" {
+    let s = sample_project(false)
+    s.draft = "Private note"
+    let q = wire.ProjectRequest { op: "open", project: s.project, path: "a.ts" }
+    read_project(mut s, q, wire.ProjectResponse { ok: true, text: "function Café() {}\r\n" })
+    s.reader.buffer.range = ui.FieldSelection { anchor: 14, caret: 9 }
+    let .Some(pick) = use_selection(s) else { assert false; return }
+    let serial = s.serial
+    event(mut s, .Browse(.FindUses(pick.clone())))
+    let search = s.files.queued
+    assert s.page == .Files && has_reference(s) && s.reference.path == "a.ts" && s.reference.buffer.serial > serial
+    assert search.op == "search" && search.project == 8 && search.query == "Café" && search.case_sensitive
+    assert search.start == 1 && search.path_filter.is_empty() && s.files.filter == search.query
+    let stamp = s.file_stamp
+    event(mut s, .Browse(.FindUses(pick.clone())))
+    assert s.file_stamp == stamp
+    let data = wire.ProjectResponse { ok: true, total: 2, matches: [
+        wire.ProjectMatch { path: "a.ts", line: 1, start: 9, end: 14, text: "function Café() {}", snapshot: "a".repeat(64) },
+        wire.ProjectMatch { path: "b.ts", line: 2, start: 8, end: 13, text: "run Café()", offset: 4, snapshot: "b".repeat(64) },
+    ] }
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(data))
+    assert s.files.cursor == 1 && s.page == .Files && s.files.queued.op.is_empty()
+    event(mut s, .Browse(.Activate))
+    assert s.files.queued.op == "open" && s.files.queued.path == "b.ts" && s.files.queued.snapshot == "b".repeat(64)
+    let open = wire.ProjectResponse { ok: true, text: "//\r\nrun Café()\r\n", snapshot: "b".repeat(64) }
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(open))
+    assert has_reference(s) && s.page == .Reader && s.reader.path == "b.ts" && s.reader.buffer.read_only
+    assert s.reader.buffer.range.anchor == 8 && s.reader.buffer.range.caret == 13
+    assert use_selection(s).is_none()
+    event(mut s, .Browse(.FindUses(pick.clone())))
+    assert has_reference(s) && s.reference.path == "a.ts" && s.reader.path == "b.ts"
+    event(mut s, .Back)
+    assert s.page == .Files && s.files.cursor == 1 && s.files.filter == "Café" && s.files.sensitive && has_reference(s)
+    event(mut s, .Back)
+    assert s.page == .Reader && !has_reference(s) && s.reader.path == "a.ts" && s.serial > serial
+    assert s.reader.buffer.range.anchor == 14 && s.reader.buffer.range.caret == 9
+    event(mut s, .Browse(.FindUses(pick)))
+    assert s.page == .Reader && s.files.queued.op.is_empty() && s.pending.op.is_empty() && s.draft == "Private note"
+}
+
+test "Find uses rejects stale actions and never displaces edits, a snapshot or a busy tool" {
+    let s = sample_file(true)
+    s.reader.buffer.range = ui.FieldSelection { anchor: 0, caret: 3 }
+    let .Some(pick) = use_selection(s) else { assert false; return }
+    s.reader.buffer.range.caret = 4
+    event(mut s, .Browse(.FindUses(pick.clone())))
+    assert s.page == .Reader && s.files.queued.op.is_empty()
+    s.reader.buffer.range.caret = 3
+    s.nav.search = true
+    assert use_selection(s).is_none()
+    s.nav.search = false
+    s.aux.queued = "check"
+    event(mut s, .Browse(.FindUses(pick.clone())))
+    assert s.page == .Reader && s.aux.queued == "check" && !has_reference(s)
+    s.aux.queued = ""
+    s.token = "guest"
+    assert use_selection(s).is_none()
+    s.token = ""
+    s.remote = "peer"
+    assert use_selection(s).is_none()
+    s.remote = ""
+    s.reader.diff = true
+    assert use_selection(s).is_none()
+    s.reader.diff = false
+    s.reader.buffer.mark = "input"
+    assert use_selection(s).is_none()
+    s.reader.buffer.mark = ""
+    event(mut s, .BeginEdit(s.serial))
+    code_replace(mut s.reader.buffer, code_caret(0), "// unsaved\n")
+    s.reader.buffer.range = ui.FieldSelection { anchor: 0, caret: 3 }
+    event(mut s, .Browse(.FindUses(pick)))
+    assert file_dirty(s) && s.reader.buffer.doc.text() == "// unsaved\nhello\n" && use_selection(s).is_none()
+    assert !has_reference(s) && s.page == .Reader && s.files.queued.op.is_empty() && s.pending.op.is_empty()
+}
+
+test "Find uses accepts a whole UTF-8 query up to the local viewer limit without truncating it" {
+    let s = sample_project(false)
+    let q = wire.ProjectRequest { op: "open", project: s.project, path: "use.ts" }
+    let name = "é".repeat(129)
+    read_project(mut s, q, wire.ProjectResponse { ok: true, text: "$name\t \r\nok" })
+    assert use_selection(s).is_none()
+    s.reader.buffer.range = ui.FieldSelection { anchor: 0, caret: 256 }
+    assert use_selection(s).is_some()
+    for at in [255u64, 258] {
+        s.reader.buffer.range.caret = at
+        assert use_selection(s).is_none()
+    }
+    for from in [256u64, 258, 259, 260] {
+        s.reader.buffer.range = ui.FieldSelection { anchor: from, caret: 262 }
+        assert use_selection(s).is_none()
+    }
+}
+
+test "leaving or editing Find uses invalidates late matches and resets the cross-file preference" {
+    let s = sample_file(false)
+    s.reader.buffer.range = ui.FieldSelection { anchor: 4, caret: 1 }
+    let .Some(pick) = use_selection(s) else { assert false; return }
+    event(mut s, .Browse(.FindUses(pick)))
+    let stale = configure(s, "browse")
+    let reply = std.json.encode(wire.ProjectResponse { ok: true, total: 2, matches: [
+        wire.ProjectMatch { path: "src/large.ts" }, wire.ProjectMatch { path: "test/other.ts" },
+    ] })
+    event(mut s, .Browse(.Filter("hello")))
+    assert !s.files.prefer_other_file && s.files.waiting
+    browse_reply(mut s, stale, reply)
+    assert !s.files.data.ok && s.files.filter == "hello"
+    event(mut s, .Browse(.Lookup(s.file_stamp)))
+    browse_reply(mut s, configure(s, "browse"), reply)
+    assert s.files.cursor == 0 && s.files.data.ok
+    event(mut s, .Back)
+    let .Some(again) = use_selection(s) else { assert false; return }
+    event(mut s, .Browse(.FindUses(again)))
+    let late = configure(s, "browse")
+    event(mut s, .Back)
+    browse_reply(mut s, late, reply)
+    assert s.page == .Reader && s.reader.path == "src/large.ts" && !has_reference(s)
+    assert !s.files.data.ok && s.files.queued.op.is_empty() && !s.files.prefer_other_file
+}
+
+test "narrow and wide source actions fit and Shift F12 runs Find uses from the code pane" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 528.0, 620.0, 648.0, 838.0, 900.0, 1140.0, 1440.0] {
+            let s = sample_file(false)
+            s.reader.buffer.range = ui.FieldSelection { anchor: 4, caret: 1 }
+            let w = ui.Scene.open<Msg>(2048, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let actions = chat_id().child("actions")
+            let edge = 0.0f32
+            for key in ["selection", "find", "uses", "wrap", "copy", "fork", "quote"] {
+                let .Some(r) = w.rect_of(actions.child(key)) else { assert false; return }
+                assert r.x >= edge && r.w > 0.0 && r.right() <= width
+                edge = r.right()
+            }
+            w.input_with(mut s, .Focus { id: code_id(reader_parent(s)) }, check_window_test_draw, composer_test_on)
+            w.input_with(mut s, .Key { key: .F(12), mods: ui.Mods { shift: true } }, check_window_test_draw, composer_test_on)
+            assert s.page == .Files && s.files.queued.op == "search" && s.files.filter == "ell" && has_reference(s)
+        }
+    }
+}
