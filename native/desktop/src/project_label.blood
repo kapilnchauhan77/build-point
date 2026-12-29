@@ -1,0 +1,75 @@
+namespace studio
+
+// Owner UI only. Keep the original title for wire data, approvals and prompts.
+// A short parent name or project number is enough to tell duplicate titles apart.
+priv struct ProjectLabel {
+    title: str
+    detail: str = ""
+    id: u64 = 0
+}
+
+priv fn local_project_labels(s: State) -> bool {
+    !guest(s) && !s.ended && s.remote.is_empty() && (s.snapshot.role.is_empty() || s.snapshot.role == "owner")
+}
+
+priv fn project_parent(path: str) -> str {
+    if !path.starts_with("/") || path.contains("//") || path.contains("/../") || path.contains("/./") ||
+        path.contains("\0") || !(try std.path.file_name(path)).is_ok() { return "" }
+    let parent = std.path.parent(path) ?? ""
+    let name = std.path.file_name(parent) ?? ""
+    if name.is_empty() || name.len() > 24 || name.trim() != name || name.starts_with(".") { return "" }
+    let at = 0u64
+    let word = false
+    while at < name.len() {
+        let d = std.text.decode_char_bounded(name, at, name.len())
+        if std.text.is_alphanumeric(d.c) { word = true }
+        else if d.c != 32 && d.c != 45 && d.c != 95 && d.c != 46 { return "" }
+        at += d.len
+    }
+    if word { move name } else { "" }
+}
+
+priv fn label_project(s: State, p: wire.Project) -> ProjectLabel {
+    let name = ProjectLabel { title: p.title.clone(), id: p.id }
+    if !local_project_labels(s) { return name }
+    for other in s.catalog.projects {
+        if p.id == other.id || !std.text.eq_fold(p.title, other.title) { continue }
+        if name.detail.is_empty() { name.detail = project_parent(p.path) }
+        if name.detail.is_empty() || std.text.eq_fold(name.detail, project_parent(other.path)) {
+            name.detail = "#${p.id}"
+            break
+        }
+    }
+    if !name.detail.is_empty() && !name.detail.starts_with("#") {
+        let caption = project_caption(name)
+        for other in s.catalog.projects {
+            if std.text.eq_fold(other.title, caption) { name.detail = "#${p.id}"; break }
+        }
+    }
+    name
+}
+
+priv fn project_label(s: State, id: u64, fallback: str = "Project") -> ProjectLabel {
+    for p in s.catalog.projects { if p.id == id { return label_project(s, p) } }
+    ProjectLabel { title: fallback.clone() }
+}
+
+priv fn project_caption(name: ProjectLabel) -> str {
+    if name.detail.is_empty() { name.title.clone() } else { "${name.title} · ${name.detail}" }
+}
+
+// Keep the distinguishing part intact even if the shared title is clipped.
+priv fn fitted_project(mut v: ui.View<Msg>, name: ProjectLabel, room: f32,
+                       size: f32, face: u8 = ui.FACE_MEDIUM) -> str {
+    if name.detail.is_empty() { return fitted(mut v, name.title, room, size, face) }
+    let font = ui.Font.sized(size, face)
+    let tail = " · ${name.detail}"
+    let space = room - v.measure_text(tail, font)
+    if space < v.measure_text("…", font) {
+        tail = " · #${name.id}"
+        space = room - v.measure_text(tail, font)
+    }
+    let title = fitted(mut v, name.title, space, size, face)
+    if title.is_empty() { return fitted(mut v, "#${name.id}", room, size, face) }
+    "$title$tail"
+}

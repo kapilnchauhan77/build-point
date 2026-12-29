@@ -58,6 +58,6 @@ priv fn return_thread(s: State) -> Msg {
 
 priv fn thread_back_button(s: State, mut v: ui.View<Msg>) {
     let target = s.last_thread.visit
-    let name = "Back to ${project_name(s, target.project)} / ${thread_name(s, target.thread)} · ${shortcut("[")}"
+    let name = "Back to ${project_caption(project_label(s, target.project))} / ${thread_name(s, target.thread)} · ${shortcut("[")}"
     icon_button(mut v, "return", "arrow-left", name, return_thread(s), .Quiet, 31.0, 17.0)
 }

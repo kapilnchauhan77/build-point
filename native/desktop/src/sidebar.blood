@@ -79,7 +79,7 @@ priv fn has_draft(s: State, id: u64) -> bool {
     false
 }
 
-priv fn thread_item(s: State, mut v: ui.View<Msg>, t: wire.Thread, width: f32) {
+priv fn thread_item(s: State, mut v: ui.View<Msg>, t: wire.Thread, width: f32, project: str) {
     let active = t.id == s.thread
     let current = active && (s.page == .Chat || s.page == .Tasks || s.page == .Share)
     let draft = has_draft(s, t.id)
@@ -106,10 +106,11 @@ priv fn thread_item(s: State, mut v: ui.View<Msg>, t: wire.Thread, width: f32) {
             }
             label(mut v, "name", text, 13.5, if active || hot { TEXT } else { MUTED }, face)
         }
-        click(mut v, if draft { "${t.title}, draft" } else { t.title.clone() },
+        let target = if project.is_empty() { t.title.clone() } else { "${t.title}, $project" }
+        click(mut v, if draft { "$target, draft" } else { target.clone() },
             .Open { id: t.id, project: t.project }, active)
         let share: Tone = if active && !s.snapshot.grants.is_empty() { .Active } else { Tone.Subtle }
-        icon_button(mut v, "share", "share-2", "Share ${t.title}", .Share { id: t.id, project: t.project },
+        icon_button(mut v, "share", "share-2", "Share $target", .Share { id: t.id, project: t.project },
             share, 29.0, 14.0)
     }
 }
@@ -117,24 +118,26 @@ priv fn thread_item(s: State, mut v: ui.View<Msg>, t: wire.Thread, width: f32) {
 priv fn project_item(s: State, mut v: ui.View<Msg>, p: wire.Project, width: f32) {
     let active = p.id == s.project
     let open = expanded(s, p.id)
-    let text = fitted(mut v, p.title, width - 114.0, 13.5, ui.FACE_MEDIUM)
+    let name = label_project(s, p)
+    let caption = project_caption(name)
+    let text = fitted_project(mut v, name, width - 114.0, 13.5)
     v.col("project-${p.id}", ui.Box { gap: 1.0 }) { mut v =>
         v.row("heading", ui.Box { h: .Fixed(34.0), align: .Center }) { mut v =>
             icon_button(mut v, "expand", if open { "chevron-down" } else { "chevron-right" },
-                if open { "Collapse ${p.title}" } else { "Expand ${p.title}" }, .Expand(p.id), .Subtle, 25.0, 14.0)
+                if open { "Collapse $caption" } else { "Expand $caption" }, .Expand(p.id), .Subtle, 25.0, 14.0)
             let style = button_style(mut v, .Quiet)
             v.row("folder", ui.Box { style, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                 icon(mut v, "folder", if open { "folder-open" } else { "folder" }, 16.0, if active { TEXT } else { FAINT })
                 label(mut v, "title", text, 13.5, if active { TEXT } else { MUTED }, ui.FACE_MEDIUM)
             }
-            click(mut v, p.title, if active { .Expand(p.id) } else { .Project(p.id) }, active)
-            icon_button(mut v, "new", "plus", "New thread in ${p.title}", .NewThread(p.id), .Quiet, 29.0, 15.0)
+            click(mut v, caption, if active { .Expand(p.id) } else { .Project(p.id) }, active)
+            icon_button(mut v, "new", "plus", "New thread in $caption", .NewThread(p.id), .Quiet, 29.0, 15.0)
         }
         if open {
             let any = false
             for t in s.catalog.threads {
                 if t.project != p.id { continue }
-                thread_item(s, mut v, t, width)
+                thread_item(s, mut v, t, width, if name.detail.is_empty() { "" } else { caption.clone() })
                 any = true
             }
             if !any {

@@ -3,7 +3,8 @@ namespace studio
 priv fn search_message_row(s: State, mut v: ui.View<Msg>, item: wire.ThreadMatch, i: u64, width: f32) {
     let selected = s.messages.cursor == i
     let style = button_style(mut v, if selected { .Active } else { .Quiet })
-    let project = fitted(mut v, item.project_title, std.num.min(174.0, width * 0.22), 13.0, ui.FACE_MEDIUM)
+    let identity = project_label(s, item.project, item.project_title)
+    let project = fitted_project(mut v, identity, std.num.min(174.0, width * 0.22), 13.0)
     let by = speaker(wire.Line { kind: item.kind.clone(), author: item.author.clone() }, true)
     let author = fitted(mut v, by, std.num.min(136.0, width * 0.15), 13.0)
     let stamp = local_stamp(s.calendar, item.at)
@@ -24,7 +25,7 @@ priv fn search_message_row(s: State, mut v: ui.View<Msg>, item: wire.ThreadMatch
         }
         search_snippet(mut v, item.text, item.start, item.end, item.offset, width - 58.0)
     }
-    click(mut v, "${item.project_title}, ${item.thread_title}, $by", .Search(.Pick { index: i, ticket: s.search_ticket }), selected)
+    click(mut v, "${project_caption(identity)}, ${item.thread_title}, $by", .Search(.Pick { index: i, ticket: s.search_ticket }), selected)
 }
 
 priv fn search_messages_view(s: State, mut v: ui.View<Msg>, width: f32) {
@@ -42,7 +43,7 @@ priv fn search_messages_view(s: State, mut v: ui.View<Msg>, width: f32) {
         icon_button(mut v, "case", "case-sensitive", "Match case", .Search(.MatchCase),
             if m.sensitive { .Active } else { .Quiet }, 36.0, 18.0)
         if m.project != 0 {
-            let which = fitted(mut v, project_name(s, m.project), std.num.min(width * 0.22, 175.0), 13.0, ui.FACE_MEDIUM)
+            let which = fitted_project(mut v, project_label(s, m.project), std.num.min(width * 0.22, 175.0), 13.0)
             command_button(mut v, "scope", if m.current { "check" } else { "folder" }, "$which only",
                 .Search(.Scope), if m.current { .Active } else { .Plain }, .Hug, 36.0)
         }

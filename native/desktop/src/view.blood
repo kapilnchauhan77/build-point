@@ -29,12 +29,13 @@ priv fn show_context(s: State) -> bool {
 }
 
 priv fn heading_area(s: State, mut v: ui.View<Msg>, available: f32) {
-    let context = if guest(s) { s.remote.clone() } else { project_name(s, s.project) }
+    let context = if guest(s) { ProjectLabel { title: s.remote.clone() } } else { project_label(s, s.project) }
     let space = available
-    if tiled(v.width()) && show_context(s) && !context.is_empty() && available < 336.0 {
+    if (tiled(v.width()) || !context.detail.is_empty()) && show_context(s) &&
+        !context.title.is_empty() && available < 336.0 {
         let room = std.num.max(56.0, space)
         v.col("stacked", ui.Box { w: .Fixed(room), gap: 1.0 }) { mut v =>
-            let name = fitted(mut v, context, room, 11.5, ui.FACE_MEDIUM)
+            let name = fitted_project(mut v, context, room, 11.5)
             label(mut v, "project", name, 11.5, MUTED, ui.FACE_MEDIUM)
             let title = fitted(mut v, heading(s), room, 14.0, ui.FACE_SEMIBOLD)
             label(mut v, "title", title, 14.0, TEXT, ui.FACE_SEMIBOLD)
@@ -43,12 +44,14 @@ priv fn heading_area(s: State, mut v: ui.View<Msg>, available: f32) {
         return
     }
     if show_context(s) && available >= 290.0 {
-        let project = fitted(mut v, context, std.num.min(156.0, available * 0.31), 13.5, ui.FACE_MEDIUM)
+        let project = fitted_project(mut v, context, std.num.min(156.0, available * 0.31), 13.5)
         label(mut v, "project", project, 13.5, MUTED, ui.FACE_MEDIUM)
         icon(mut v, "sep", "chevron-right", 14.0, SUBTLE)
         space -= v.measure_text(project, ui.Font.sized(13.5, ui.FACE_MEDIUM)) + 36.0
     }
-    let text = fitted(mut v, heading(s), std.num.max(70.0, space), 16.0, ui.FACE_SEMIBOLD)
+    let text = if s.page == .Chat && s.thread == 0 && !context.detail.is_empty() {
+        fitted_project(mut v, context, std.num.max(70.0, space), 16.0, ui.FACE_SEMIBOLD)
+    } else { fitted(mut v, heading(s), std.num.max(70.0, space), 16.0, ui.FACE_SEMIBOLD) }
     title(mut v, "title", text, 16.0)
     v.describe_heading()
 }

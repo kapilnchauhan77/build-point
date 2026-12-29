@@ -102,14 +102,24 @@ priv fn matches_query(value: str, words: Vec<str>) -> bool {
 
 priv fn commands(s: State) -> Vec<Choice> {
     let result: Vec<Choice> = []
-    if guest(s) || s.ended { return result }
+    if !local_project_labels(s) { return result }
     let query = s.nav.query.trim()
     let words = query.split(" ")
-    // Keep same-named threads in different repositories distinguishable.
+    // Resolve each project once. Paths are searchable locally but never
+    // enter a Choice, its accessibility text or a thread action.
+    let names: Vec<str> = []
+    for p in s.catalog.projects { names.push(project_caption(label_project(s, p))) }
     for t in s.catalog.threads {
-        let p = project_name(s, t.project)
-        if !query.is_empty() && !matches_query("${t.title} $p thread", words) { continue }
-        result.push(Choice { icon: "message-square", text: t.title.clone(), hint: move p,
+        let name = "Project"
+        let folder = ""
+        for i in 0..s.catalog.projects.len() {
+            if s.catalog.projects[i].id != t.project { continue }
+            name = names[i].clone()
+            if !query.is_empty() { folder = s.catalog.projects[i].path.clone() }
+            break
+        }
+        if !query.is_empty() && !matches_query("${t.title} $name $folder thread", words) { continue }
+        result.push(Choice { icon: "message-square", text: t.title.clone(), hint: move name,
             project: t.project, thread: t.id })
         if query.is_empty() && result.len() >= 4 { break }
     }
@@ -148,9 +158,10 @@ priv fn commands(s: State) -> Vec<Choice> {
     for item in actions {
         if query.is_empty() || matches_query("${item.text} ${item.tags}", words) { result.push(item.clone()) }
     }
-    for p in s.catalog.projects {
-        if !query.is_empty() && !matches_query("${p.title} ${p.path} project", words) { continue }
-        result.push(Choice { icon: "folder", text: p.title.clone(), hint: "Project", project: p.id })
+    for i in 0..s.catalog.projects.len() {
+        let p = s.catalog.projects[i]
+        if !query.is_empty() && !matches_query("${names[i]} ${p.path} project", words) { continue }
+        result.push(Choice { icon: "folder", text: names[i].clone(), hint: "Project", project: p.id })
     }
     result
 }
@@ -333,8 +344,13 @@ priv fn palette(s: State, mut v: ui.View<Msg>) {
                 let item = results[i]
                 let selected = i == cursor
                 let style = button_style(mut v, if selected { .Active } else { .Quiet })
-                let name = fitted(mut v, item.text, room - 240.0, 14.0, ui.FACE_MEDIUM)
-                let hint = fitted(mut v, item.hint, 150.0, 12.5)
+                let hint = if item.thread != 0 {
+                    fitted_project(mut v, project_label(s, item.project), 150.0, 12.5, ui.FACE_REGULAR)
+                } else { fitted(mut v, item.hint, 150.0, 12.5) }
+                let space = room - 102.0 - v.measure_text(hint, ui.Font.sized(12.5, ui.FACE_REGULAR))
+                let name = if item.project != 0 && item.thread == 0 && item.page == .Chat {
+                    fitted_project(mut v, project_label(s, item.project), space, 14.0)
+                } else { fitted(mut v, item.text, space, 14.0, ui.FACE_MEDIUM) }
                 v.row("result-$i", ui.Box { h: .Fixed(39.0), style, gap: 12.0, align: .Center,
                     pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                     icon(mut v, "type", item.icon, 16.0, if selected { PRIMARY } else { MUTED })
@@ -342,7 +358,8 @@ priv fn palette(s: State, mut v: ui.View<Msg>) {
                     gap(mut v, "gap")
                     if !hint.is_empty() { label(mut v, "hint", hint, 12.5, MUTED) }
                 }
-                click(mut v, item.text, .Choose(i), selected)
+                let target = if item.thread == 0 { item.text.clone() } else { "${item.text}, ${item.hint}" }
+                click(mut v, target, .Choose(i), selected)
             }
             if n != 0 {
                 v.row("help", ui.Box { pad: ui.Insets.xy(10.0, 6.0), align: .Center, gap: 7.0 }) { mut v =>

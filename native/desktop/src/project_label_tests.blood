@@ -1,0 +1,127 @@
+namespace studio
+
+priv fn matching_project_titles() -> State {
+    let s = State { project: 2, thread: 7, live: true, me: "owner" }
+    s.catalog = wire.Response { ok: true, projects: [
+        wire.Project { id: 2, title: "Ledger", path: "/fixture/project/west/ledger" },
+        wire.Project { id: 6, title: "Ledger", path: "/fixture/project/east/ledger" },
+        wire.Project { id: 8, title: "Atlas", path: "/fixture/project/ridge/atlas" },
+    ], threads: [
+        wire.Thread { project: 2, id: 7, title: "Check release" },
+        wire.Thread { project: 6, id: 9, title: "Check release" },
+        wire.Thread { project: 8, id: 11, title: "Review logs" },
+    ] }
+    s.snapshot = wire.Response { ok: true, project: 2, thread: 7, role: "owner" }
+    s
+}
+
+test "project identity • folder and thread words pick the exact owner thread and restore its draft" {
+    let s = matching_project_titles()
+    compose_edit(mut s, 7, .Insert("west only"))
+    event(mut s, .Palette)
+    event(mut s, .Query("release"))
+    let pair = commands(s)
+    assert pair.len() == 2 && pair[0].text == "Check release" && pair[1].text == "Check release"
+    assert pair[0].hint == "Ledger · west" && pair[1].hint == "Ledger · east"
+    event(mut s, .Query("ledger"))
+    let all = commands(s)
+    assert all.len() == 4 && all[2].text == pair[0].hint && all[3].text == pair[1].hint
+    assert all[2].thread == 0 && all[2].project == 2 && all[3].project == 6
+    event(mut s, .Query("eAsT   relEASE"))
+    let east = commands(s)
+    assert east.len() == 1 && east[0].project == 6 && east[0].thread == 9
+    event(mut s, .ClosePalette)
+    event(mut s, command_message(east[0]))
+    assert s.thread == 9 && s.project == 6 && s.draft.is_empty() && s.pending.op.is_empty()
+    compose_edit(mut s, 9, .Insert("east only"))
+    event(mut s, .Palette)
+    event(mut s, .Query("chec WEST"))
+    let west = commands(s)
+    assert west.len() == 1 && west[0].thread == 7 && west[0].project == 2
+    event(mut s, .ClosePalette)
+    event(mut s, command_message(west[0]))
+    assert s.thread == 7 && s.project == 2 && s.draft == "west only" && s.pending.op.is_empty()
+    s.nav.query = "ridge log"
+    let unique = commands(s)
+    assert unique.len() == 1 && unique[0].thread == 11 && unique[0].hint == "Atlas"
+}
+
+test "project identity • stable numbers distinguish ambiguous, malformed or excessive folder labels" {
+    let s = matching_project_titles()
+    s.catalog.projects[1].title = "LEDGER"
+    for path in ["/one/West/ledger", "/one/west/ledger", "/one/.private/ledger", "/ledger", "",
+        "relative/east/ledger", "/bad/../east/ledger", "/bad/line\nbreak/ledger", "/bad/\u{202E}name/ledger",
+        "/bad/#2/ledger", "/one/a-very-long-parent-for-a-second-copy/ledger"] {
+        s.catalog.projects[1].path = path.clone()
+        assert project_caption(project_label(s, 6)) == "LEDGER · #6"
+        assert !std.text.eq_fold(project_caption(project_label(s, 2)), project_caption(project_label(s, 6)))
+    }
+    s.catalog.projects[0].path = "/one/Été/ledger"
+    assert project_caption(project_label(s, 2)) == "Ledger · Été"
+    s.catalog.projects[1].path = "/two/été/ledger"
+    assert project_caption(project_label(s, 2)) == "Ledger · #2"
+    assert project_caption(project_label(s, 6)) == "LEDGER · #6"
+    s.nav.query = "#6 release"
+    assert commands(s).len() == 1 && commands(s)[0].thread == 9
+    s.catalog.projects[0].path = "/one/east/ledger"
+    s.catalog.projects[2].title = "Ledger · east"
+    assert project_caption(project_label(s, 2)) == "Ledger · #2"
+    assert project_caption(project_label(s, 8)) == "Ledger · east"
+}
+
+test "project identity • folder hints stay out of shared contexts, wire titles and approval targets" {
+    let s = matching_project_titles()
+    let before = review_target(s)
+    for item in commands(s) {
+        assert !item.text.contains("/") && !item.hint.contains("/") && !item.tags.contains("/fixture")
+    }
+    assert project_name(s, 2) == "Ledger" && thread_name(s, 7) == "Check release"
+    assert before.project_name == "Ledger" && review_target(s) == before
+    assert project_caption(project_label(s, 999, "Archived")) == "Archived"
+    for mode in 0..4 {
+        let closed = matching_project_titles()
+        if mode == 0 { closed.token = "guest" }
+        if mode == 1 { closed.remote = "peer" }
+        if mode == 2 { closed.ended = true }
+        if mode == 3 { closed.snapshot.role = "viewer" }
+        assert commands(closed).is_empty()
+        assert project_caption(project_label(closed, 2)) == "Ledger"
+    }
+}
+
+priv fn project_label_test_draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    for width in [56.0f32, 74.0, 118.0, 150.0] {
+        let a = fitted_project(mut v, project_label(s, 2), width, 13.5)
+        let b = fitted_project(mut v, project_label(s, 6), width, 13.5)
+        assert !a.is_empty() && !b.is_empty() && !std.text.eq_fold(a, b)
+        assert v.measure_text(a, ui.Font.sized(13.5, ui.FACE_MEDIUM)) <= width
+        assert v.measure_text(b, ui.Font.sized(13.5, ui.FACE_MEDIUM)) <= width
+    }
+    check_window_test_draw(s, mut v)
+}
+
+test "project identity • compact palette and header retain distinct projects at narrow widths" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 941.0, 1280.0] {
+            let s = matching_project_titles()
+            s.catalog.projects[0].title = "Ledger staging build and delivery for international releases"
+            s.catalog.projects[1].title = s.catalog.projects[0].title.clone()
+            event(mut s, .Palette)
+            event(mut s, .Query("check"))
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, project_label_test_draw)
+            let palette = ui.key("desktop").child("dimmer").child("palette")
+            for i in 0..2 {
+                let row = palette.child("result-$i")
+                let .Some(name) = w.rect_of(row.child("name")) else { assert false; return }
+                let .Some(hint) = w.rect_of(row.child("hint")) else { assert false; return }
+                assert name.w > 0.0 && hint.w > 0.0 && name.right() <= hint.x && hint.right() <= width
+            }
+            let header = ui.key("desktop").child("window").child("main").child("header")
+            assert w.rect_of(header.child("project")).is_some() ||
+                w.rect_of(header.child("stacked").child("project")).is_some()
+        }
+    }
+}
