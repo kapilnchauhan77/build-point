@@ -189,11 +189,8 @@ priv fn check_finish(mut s: State, move response: wire.CheckResponse) {
     s.check.truncated = response.truncated
     s.check.recent = ""
     s.notice = ""
-    check_document(mut s, move response.output)
-    if s.review.buffer.rows.len() > 12 || s.check.truncated {
-        let end = s.review.buffer.doc.len()
-        code_move(mut s.review.buffer, end, false)
-    }
+    check_output_document(mut s, move response.output)
+    remember_run(mut s)
 }
 
 priv fn close_check(move child: std.sys.IoChild) needs { std.sys.Process } {

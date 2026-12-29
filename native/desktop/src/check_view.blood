@@ -144,19 +144,22 @@ priv fn check_outcome(state: str) -> str {
 
 priv fn check_result(s: State, mut v: ui.View<Msg>, width: f32, height: f32) needs { ui.WindowHost } {
     let c = s.check
-    let tone = if c.status == "passed" { PRIMARY } else if c.status == "failed" { DANGER } else { WARNING }
+    let tone = run_tone(c.status)
+    let name = if c.runs.len() > 1 { run_title(c, c.shown) } else { "Check" }
     v.row("status", ui.Box { h: .Fixed(36.0), align: .Center, gap: 7.0 }) { mut v =>
         let status = check_outcome(c.status)
-        let outcome = if c.previous { "Previous  ·  $status" } else { status.clone() }
+        let outcome = if c.runs.len() > 1 { "$name  ·  $status" } else { status.clone() }
         let compact = width < 540.0
         let size = if compact { 15.0 } else { 18.0 }
+        let timing = c.elapsed_ms > 0 && width >= 620.0
         let room = width - if width < 485.0 { 168.0 } else if width < 550.0 { 278.0 }
-            else if width < 685.0 { 390.0 } else { 536.0 }
+            else if width < 685.0 { 390.0 } else { 470.0 }
+        if timing { room -= 66.0 }
         let result = fitted(mut v, outcome, std.num.max(101.0, room), size, ui.FACE_SEMIBOLD)
         label(mut v, "outcome", result, size, tone, ui.FACE_SEMIBOLD)
         v.describe(0u8, outcome)
         v.describe_live_polite()
-        if c.elapsed_ms > 0 && width >= 690.0 { help(mut v, "time", check_time(c.elapsed_ms)) }
+        if timing { help(mut v, "time", check_time(c.elapsed_ms)) }
         gap(mut v, "gap")
         if width < 685.0 { icon_button(mut v, "edit", "pencil", "Edit command", check_cmd(s, .Edit), .Plain) }
         else { action(mut v, "edit", "Edit command", .Fixed(128.0), check_cmd(s, .Edit), .Plain) }
@@ -177,13 +180,10 @@ priv fn check_result(s: State, mut v: ui.View<Msg>, width: f32, height: f32) nee
         icon_button(mut v, "clear", "trash-2", "Clear check and command", check_cmd(s, .Clear))
     }
     let room = height - 46.0
-    if !c.other.status.is_empty() {
-        room -= alternate_check(s, mut v, width, room)
-    }
-    if !c.note.is_empty() {
-        let lines = wrap(c.note, 69, 3)
-        for i in 0..lines.len() { help(mut v, "note-$i", lines[i]); room -= 28.0 }
-    }
+    let notes: Vec<str> = if c.note.is_empty() { [] } else { wrap(c.note, 69, 3) }
+    room -= notes.len().to_f32() * 28.0
+    room -= check_comparisons(s, mut v, width, room)
+    for i in 0..notes.len() { help(mut v, "note-$i", notes[i]) }
     if !check_text(s, s.serial) {
         if c.status == "passed" || c.status == "failed" { help(mut v, "empty", "This check produced no text output.") }
         return
@@ -192,18 +192,18 @@ priv fn check_result(s: State, mut v: ui.View<Msg>, width: f32, height: f32) nee
     let selected = !b.range.empty()
     v.row("actions", ui.Box { h: .Fixed(34.0), align: .Center, gap: 7.0 }) { mut v =>
         let count = b.range.end() - b.range.start()
+        let output = if c.runs.len() > 2 && c.runs[c.shown].number != 0 { "Run ${c.runs[c.shown].number}" } else { name.clone() }
         let detail = if selected && c.truncated { "$count bytes  ·  truncated" }
             else if selected { "$count bytes selected" }
-            else if c.previous { if c.truncated { "Previous output tail" } else { "Previous output" } }
-            else if c.truncated { "Output tail  ·  truncated" } else { "Check output" }
+            else if c.truncated { "$output output  ·  truncated" } else { "$output output" }
         if selected && width < 505.0 {
             if c.truncated { icon(mut v, "limit", "triangle-alert", 15.0, WARNING); v.describe(0u8, detail) }
         } else { label(mut v, "name", detail, 13.0, if c.truncated { WARNING } else { MUTED }) }
         gap(mut v, "gap")
-        if selected && width < 750.0 {
+        if (selected && width < 750.0) || (c.truncated && width < 485.0) {
             icon_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
                 if b.finding { .Active } else { .Quiet })
-            icon_button(mut v, "copy", "copy", "Copy selection", check_cmd(s, .Copy), .Plain)
+            icon_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" }, check_cmd(s, .Copy), .Plain)
         } else {
             command_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
                 if b.finding { .Active } else { .Quiet }, .Hug, 32.0)

@@ -1,0 +1,167 @@
+namespace studio
+
+priv fn history_fixture(count: u64) -> State {
+    let s = check_sample()
+    for i in 1..count+1 {
+        if i > 1 { event(mut s, check_cmd(s, .Repeat)) }
+        let p = check_sample_plan(mut s)
+        assert s.check.phase == .Ready && !check_authorize(s, mut p, 400)
+        event(mut s, check_cmd(s, .Run))
+        assert check_authorize(s, mut p, 500)
+        let status = if i % 2 == 0 { "passed" } else { "failed" }
+        check_finish(mut s, wire.CheckResponse { project: 1, state: status, elapsed_ms: i * 42,
+            output: "Trial $i\nCafé $i · 你好\nDone $i\n", truncated: i == 2 })
+    }
+    s
+}
+
+test "checks retain six exact outputs and navigate from the oldest to the latest without running" {
+    let s = history_fixture(8)
+    assert s.check.runs.len() == CHECK_RUN_LIMIT && s.check.shown == 5
+    assert s.check.runs[0].number == 3 && s.check.runs[5].number == 8
+    assert s.check.runs[0].tail[1] == "Café 3 · 你好"
+    let old = check_cmd(s, .Repeat)
+    let stale = check_cmd(s, .Inspect(1))
+    let copy = check_cmd(s, .Copy)
+    let serial = s.serial
+    event(mut s, check_cmd(s, .Inspect(0)))
+    event(mut s, move copy)
+    event(mut s, move old)
+    event(mut s, move stale)
+    event(mut s, check_cmd(s, .Inspect(6)))
+    event(mut s, check_cmd(s, .Run))
+    assert !check_text(s, serial) && check_text(s, s.serial)
+    assert s.check.shown == 0 && s.check.phase == .Finished && s.copy_now.is_empty()
+    assert s.check.status == "failed" && s.check.elapsed_ms == 126 && !s.check.truncated
+    event(mut s, check_cmd(s, .Copy))
+    assert s.copy_now == "Trial 3\nCafé 3 · 你好\nDone 3\n"
+    event(mut s, check_cmd(s, .Compare))
+    assert s.check.shown == 5 && s.review.buffer.doc.text().starts_with("Trial 8\n")
+    event(mut s, check_cmd(s, .Compare))
+    assert s.check.shown == 4 && s.review.buffer.doc.text().starts_with("Trial 7\n")
+    assert s.pending.op.is_empty() && s.draft.is_empty()
+}
+
+test "inspecting a retained run preserves exact quote, search and scope through a round trip" {
+    let s = history_fixture(4)
+    event(mut s, check_cmd(s, .Inspect(1)))
+    assert s.check.shown == 1 && s.check.truncated && s.review.buffer.range.empty()
+    let .Some(lines) = code_address(s.review.buffer, "2-2") else { assert false; return }
+    s.review.buffer.range = lines
+    code_start_find(mut s.review.buffer)
+    event(mut s, check_cmd(s, .Copy))
+    assert s.copy_now == "Café 2 · 你好"
+    let stale = check_cmd(s, .Quote)
+    event(mut s, .Back)
+    assert can_resume_check(s)
+    event(mut s, .Show(.Checks))
+    event(mut s, move stale)
+    assert s.check.shown == 1 && s.check.runs.len() == 4 && s.draft.is_empty()
+    assert s.review.buffer.finding && s.review.buffer.query.value == "Café 2 · 你好"
+    event(mut s, check_cmd(s, .Quote))
+    assert s.draft.starts_with("Local check output · run 2, line 2\n")
+    assert s.draft.contains("\nCafé 2 · 你好\n") && !s.draft.contains("Trial") && !s.draft.contains("Done")
+    assert s.pending.op.is_empty() && s.page == .Chat
+    event(mut s, .Show(.Checks))
+    event(mut s, check_cmd(s, .Inspect(3)))
+    assert s.review.buffer.doc.text().starts_with("Trial 4\n") && s.review.buffer.range.empty()
+    assert !s.review.buffer.finding && !s.check.truncated && s.check.shown == 3
+    event(mut s, check_cmd(s, .Clear))
+    assert s.check.runs.is_empty() && s.check.command.is_empty() && s.review.buffer.doc.len() == 0
+}
+
+test "historical reruns preserve chronology, require fresh consent and clear on any command or timeout change" {
+    let s = history_fixture(3)
+    event(mut s, check_cmd(s, .Inspect(0)))
+    let stale = check_cmd(s, .Inspect(2))
+    event(mut s, check_cmd(s, .Repeat))
+    assert s.check.phase == .Preparing && s.check.runs.len() == 3
+    let plan = check_sample_plan(mut s)
+    event(mut s, move stale)
+    event(mut s, check_cmd(s, .Inspect(0)))
+    assert s.check.phase == .Ready && s.review.buffer.doc.text().starts_with("cwd")
+    assert !check_authorize(s, mut plan, 400) && !s.review.buffer.doc.text().contains("Trial")
+    event(mut s, check_cmd(s, .Run))
+    assert check_authorize(s, mut plan, 500) && !check_authorize(s, mut plan, 501)
+    check_finish(mut s, wire.CheckResponse { project: 1, state: "passed", output: "latest" })
+    assert s.check.runs[2].output.starts_with("Trial 3\n") && s.check.runs[3].output == "latest"
+    event(mut s, check_cmd(s, .Edit))
+    event(mut s, check_cmd(s, .Timeout))
+    assert s.check.runs.is_empty()
+    let other = history_fixture(3)
+    event(mut other, check_cmd(other, .Edit))
+    event(mut other, check_cmd(other, .Text("python3 different.py")))
+    assert other.check.runs.is_empty() && other.pending.op.is_empty()
+}
+
+test "three short outputs share one tile and numbered controls fit larger check histories" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 941.0, 1140.0] {
+            for count in [3u64, 6] {
+                let s = history_fixture(count)
+                let w = ui.Scene.open<Msg>(2048, width, 700.0)
+                let shell = ui.Window.headless(.Dark)
+                let root = review_parent(s)
+                w.prefer(.Instant)
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+                let first = count - 3
+                let middle = count - 2
+                let older = root.child("summary-$first")
+                let newer = root.child("summary-$middle")
+                let .Some(a) = w.rect_of(older.child("prior-1").child("excerpt")) else { assert false; return }
+                let .Some(b) = w.rect_of(newer.child("prior-1").child("excerpt")) else { assert false; return }
+                let .Some(doc) = w.rect_of(code_id(root)) else { assert false; return }
+                assert a.bottom() <= b.y && b.bottom() <= doc.y && doc.bottom() <= 700.0
+                assert a.x >= 0.0 && a.right() <= width && doc.h >= 70.0
+                if count == 6 {
+                    let edge = 0.0f32
+                    for i in 0..count {
+                        let .Some(item) = w.rect_of(root.child("runs").child("run-$i")) else { assert false; return }
+                        assert item.x >= edge && item.right() <= width && item.w > 0.0
+                        edge = item.right()
+                    }
+                }
+                let button = older.child("title").child("open")
+                w.input_with(mut s, .Focus { id: button }, check_window_test_draw, composer_test_on)
+                w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+                assert s.check.phase == .Finished && s.check.shown == first && s.pending.op.is_empty()
+            }
+        }
+    }
+}
+
+test "expired check reviews cannot replace the last real output or grant a later run" {
+    let s = history_fixture(3)
+    event(mut s, check_cmd(s, .Repeat))
+    let old = check_sample_plan(mut s)
+    check_finish(mut s, wire.CheckResponse { project: 1, state: "expired", error: "Review expired." })
+    assert s.check.runs.len() == 4 && s.check.runs[3].number == 0
+    assert s.check.runs[3].output.is_empty() && !check_text(s, s.serial)
+    event(mut s, check_cmd(s, .Compare))
+    assert s.check.shown == 2 && s.review.buffer.doc.text().starts_with("Trial 3\n")
+    event(mut s, check_cmd(s, .Repeat))
+    assert s.check.runs.len() == 3
+    let p = check_request(s, 100)
+    let changed = wire.CheckResponse { ok: true, project: 1, state: "ready", cwd: "/other",
+        ticket: "b".repeat(32), timeout_ms: s.check.timeout_ms, argv: ["/usr/bin/python3", "test.py"] }
+    assert !check_reply(mut s, mut p, move changed, 300)
+    event(mut s, check_cmd(s, .Run))
+    assert !check_authorize(s, mut old, 500) && !check_authorize(s, mut p, 500)
+    assert s.check.phase == .Preparing && s.review.buffer.doc.len() == 0 && s.pending.op.is_empty()
+}
+
+test "active and saved check histories are discarded when workspace access or folder changes" {
+    for saved in [false, true] {
+        let s = history_fixture(4)
+        event(mut s, check_cmd(s, .Inspect(0)))
+        let old = check_cmd(s, .Copy)
+        if saved { event(mut s, .Back); assert can_resume_check(s) }
+        let changed = s.catalog.clone()
+        changed.threads = [wire.Thread { project: 1, id: 3 }]
+        if saved { changed.projects[0].write = false } else { changed.projects[0].path = "/other" }
+        apply_catalog(mut s, move changed)
+        event(mut s, move old)
+        assert !can_resume_check(s) && s.saved_check.is_none() && s.check.runs.is_empty()
+        assert s.check.command.is_empty() && s.review.buffer.doc.len() == 0 && s.copy_now.is_empty()
+    }
+}

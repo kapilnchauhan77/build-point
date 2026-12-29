@@ -9,8 +9,8 @@ test "reviewing another run requires a fresh ticket and never replays the comman
     let again = check_cmd(s, .Repeat)
     event(mut s, check_cmd(s, .Repeat))
     assert s.check.phase == .Preparing && !check_current(s, first.serial)
-    assert s.check.other.status == "failed" && s.check.other.tail[0].contains("six")
-    assert s.check.other.note == "exit 1" && s.review.buffer.doc.len() == 0
+    assert s.check.runs[0].status == "failed" && s.check.runs[0].tail[0].contains("six")
+    assert s.check.runs[0].note == "exit 1" && s.review.buffer.doc.len() == 0
     event(mut s, move again)
     event(mut s, move stale)
     assert s.check.phase == .Preparing && s.pending.op.is_empty()
@@ -24,17 +24,17 @@ test "reviewing another run requires a fresh ticket and never replays the comman
     let old = check_cmd(s, .Clear)
     event(mut s, check_cmd(s, .Compare))
     event(mut s, move old)
-    assert s.check.previous && s.check.elapsed_ms == 57 && s.check.note == "exit 1"
+    assert s.check.shown == 0 && s.check.elapsed_ms == 57 && s.check.note == "exit 1"
     assert s.review.buffer.doc.text() == "❌ expected eight, got six\n"
     event(mut s, check_cmd(s, .Copy))
     assert s.copy_now == "❌ expected eight, got six\n"
     event(mut s, check_cmd(s, .Compare))
-    assert !s.check.previous && s.check.status == "passed" && s.review.buffer.doc.text() == "8 = 8\n"
+    assert s.check.shown == 1 && s.check.status == "passed" && s.review.buffer.doc.text() == "8 = 8\n"
     event(mut s, check_cmd(s, .Compare))
     event(mut s, check_cmd(s, .Edit))
-    assert s.check.other.status == "passed" && s.check.other.output == "8 = 8\n" && !s.check.previous
+    assert s.check.runs.len() == 2 && s.check.runs[1].status == "passed" && s.check.runs[1].output == "8 = 8\n" && s.check.shown == 0
     event(mut s, check_cmd(s, .Text("python3 new.py")))
-    assert s.check.other.output.is_empty() && s.check.other.status.is_empty()
+    assert s.check.runs.is_empty()
 }
 
 test "check comparison is private to one command and cannot survive Clear, guest or project changes" {
@@ -44,7 +44,7 @@ test "check comparison is private to one command and cannot survive Clear, guest
     event(mut s, check_cmd(s, .Edit))
     let _ = check_sample_plan(mut s)
     check_finish(mut s, wire.CheckResponse { project: 1, state: "passed" })
-    assert !check_text(s, s.serial) && s.check.other.output == "old output\n"
+    assert !check_text(s, s.serial) && s.check.runs[0].output == "old output\n"
     event(mut s, check_cmd(s, .Changes))
     assert can_resume_check(s)
     s.token = "guest"
@@ -54,11 +54,11 @@ test "check comparison is private to one command and cannot survive Clear, guest
     assert !can_resume_check(s)
     s.thread = 3
     event(mut s, .Show(.Checks))
-    assert s.check.other.output == "old output\n"
+    assert s.check.runs[0].output == "old output\n"
     event(mut s, check_cmd(s, .Compare))
-    assert s.check.previous && s.review.buffer.doc.text() == "old output\n"
+    assert s.check.shown == 0 && s.review.buffer.doc.text() == "old output\n"
     event(mut s, check_cmd(s, .Clear))
-    assert s.check.other.output.is_empty() && s.review.buffer.doc.len() == 0 && !s.check.previous
+    assert s.check.runs.is_empty() && s.review.buffer.doc.len() == 0 && s.check.shown == 0
     assert s.pending.op.is_empty() && s.draft.is_empty() && s.saved_check.is_none()
 }
 

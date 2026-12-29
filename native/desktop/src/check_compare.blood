@@ -1,9 +1,11 @@
 namespace studio
 
-// Two final results for one exact command. This is window state only. The
-// normal LocalCheck scope check discards both on owner or thread changes.
-// In particular a review document (argv, paths, etc.) is never a result.
+// Immutable, session-only results in chronological order. Only the active
+// output has a full editor. The helper caps each output at 128 KiB.
+priv const CHECK_RUN_LIMIT: u64 = 6
+
 priv struct RunOutput {
+    number: u64 = 0
     status: str = ""
     note: str = ""
     elapsed_ms: u64 = 0
@@ -29,70 +31,132 @@ priv fn check_tail(text: str) -> Vec<str> {
     lines
 }
 
-priv fn current_run(s: State) -> RunOutput {
-    let r = RunOutput { status: s.check.status.clone(), elapsed_ms: s.check.elapsed_ms,
-        note: s.check.note.clone(), truncated: s.check.truncated }
-    if check_text(s, s.serial) {
-        r.output = s.review.buffer.doc.to_str()
-        r.tail = check_tail(r.output)
-    }
-    move r
-}
-
-priv fn check_to_keep(mut s: State) -> RunOutput {
-    if s.check.phase != .Finished || s.check.previous ||
-        (s.check.status != "passed" && s.check.status != "failed" &&
-            s.check.status != "timed_out" && s.check.status != "limit") {
-        return std.mem.replace(mut s.check.other, RunOutput {})
-    }
-    current_run(s)
-}
-
-priv fn compare_check(mut s: State) {
-    let current = current_run(s)
-    let other = std.mem.replace(mut s.check.other, move current)
-    s.serial += 1
-    s.check.previous = !s.check.previous
-    s.check.status = move other.status
-    s.check.elapsed_ms = other.elapsed_ms
-    s.check.note = move other.note
-    s.check.truncated = other.truncated
-    s.notice = ""
-    check_document(mut s, move other.output)
+priv fn check_output_document(mut s: State, move output: str) {
+    check_document(mut s, move output)
     if s.review.buffer.rows.len() > 12 || s.check.truncated {
         let end = s.review.buffer.doc.len()
         code_move(mut s.review.buffer, end, false)
     }
 }
 
-priv fn alternate_check(s: State, mut v: ui.View<Msg>, width: f32, room: f32) -> f32 {
-    let other = s.check.other
-    let before = !s.check.previous
-    let name = if before { "Previous" } else { "Latest" }
-    let state = check_outcome(other.status)
-    let status = "$name  ·  $state"
-    let color = if other.status == "passed" { PRIMARY } else if other.status == "failed" { DANGER } else { WARNING }
-    let cap = if room < 360.0 { 0u64 } else if room < 455.0 { 2u64 } else { 4u64 }
-    let rows = std.num.min(cap, other.tail.len())
+// Called only after finalization. A review, ticket, progress snapshot or
+// live process can never be selected from the history.
+priv fn remember_run(mut s: State) {
+    let n = s.check.runs.len()
+    let run = RunOutput { status: s.check.status.clone(), elapsed_ms: s.check.elapsed_ms,
+        note: s.check.note.clone(), truncated: s.check.truncated }
+    if run.status == "passed" || run.status == "failed" || run.status == "timed_out" || run.status == "limit" {
+        run.number = if n == 0 { 1u64 } else { s.check.runs[n-1].number + 1 }
+    }
+    if check_text(s, s.serial) {
+        run.output = s.review.buffer.doc.to_str()
+        run.tail = check_tail(run.output)
+    }
+    if n == CHECK_RUN_LIMIT { let _ = s.check.runs.remove(0) catch { std.NotFound => return } }
+    s.check.shown = s.check.runs.len()
+    s.check.runs.push(move run)
+}
+
+// Re-key on every switch so an old copy, quote, click, or code event
+// cannot land on a different run. This path never prepares a command.
+priv fn inspect_run(mut s: State, index: u64, mut cmds: ui.Cmds<Msg>) {
+    if s.check.phase != .Finished || locked(s) || index >= s.check.runs.len() || index == s.check.shown { return }
+    let run = s.check.runs[index]
+    let output = run.output.clone()
+    s.check.status = run.status.clone()
+    s.check.elapsed_ms = run.elapsed_ms
+    s.check.note = run.note.clone()
+    s.check.truncated = run.truncated
+    s.check.shown = index
+    s.serial += 1
+    s.notice = ""
+    check_output_document(mut s, move output)
+    if check_text(s, s.serial) { review_focus(s, mut cmds) }
+}
+
+priv fn run_title(c: LocalCheck, index: u64) -> str {
+    if index + 1 == c.runs.len() { return "Latest" }
+    if index + 2 == c.runs.len() { return "Previous" }
+    "Run ${c.runs[index].number}"
+}
+
+priv fn run_tone(status: str) -> u32 {
+    if status == "passed" { PRIMARY } else if status == "failed" { DANGER } else { WARNING }
+}
+
+priv fn run_selector(s: State, mut v: ui.View<Msg>, width: f32) {
+    let c = s.check
+    let n = c.runs.len()
+    let compact = width < 590.0
+    v.row("runs", ui.Box { h: .Fixed(30.0), align: .Center, gap: 5.0 }) { mut v =>
+        label(mut v, "caption", if compact { "Runs" } else { "Recent runs" }, 12.5, MUTED, ui.FACE_MEDIUM)
+        gap(mut v, "gap")
+        for i in 0..n {
+            let run = c.runs[i]
+            let number = run.number
+            let last = i + 1 == n
+            let caption = if last { "Latest" } else if compact { "$number" } else { "Run $number" }
+            let size = if compact && !last { 39.0 } else { 68.0 }
+            action(mut v, "run-$i", caption, .Fixed(size), check_cmd(s, .Inspect(i)),
+                if i == c.shown { .Active } else { .Plain }, 28.0)
+            let description = if number == 0 { "Latest attempt" } else { "Run $number" }
+            let active = if i == c.shown { " · selected" } else { "" }
+            v.describe(0u8, "$description · ${check_outcome(run.status)}$active")
+        }
+    }
+}
+
+priv fn run_summary(s: State, mut v: ui.View<Msg>, index: u64, width: f32, cap: u64) -> f32 {
+    let c = s.check
+    let run = c.runs[index]
+    let name = if c.runs.len() > 2 && run.number != 0 { "Run ${run.number}" } else { run_title(c, index) }
+    let state = check_outcome(run.status)
+    let status = if run.truncated { "$name  ·  $state  ·  truncated" } else { "$name  ·  $state" }
+    let rows = std.num.min(cap, run.tail.len())
     let height = 41.0 + 20.0 * rows.to_f32()
     let style = fill(mut v, PANEL, 8.0)
-    v.col("comparison", ui.Box { style, h: .Fixed(height), pad: ui.Insets.xy(11.0, 5.0) }) { mut v =>
+    v.col("summary-$index", ui.Box { style, h: .Fixed(height), pad: ui.Insets.xy(11.0, 5.0) }) { mut v =>
         v.row("title", ui.Box { h: .Fixed(29.0), align: .Center, gap: 8.0 }) { mut v =>
-            let heading = fitted(mut v, status, width - 144.0, 13.0, ui.FACE_MEDIUM)
-            label(mut v, "state", heading, 13.0, color, ui.FACE_MEDIUM)
-            if width >= 480.0 && other.elapsed_ms > 0 {
-                label(mut v, "when", check_time(other.elapsed_ms), 12.5, MUTED)
-            }
+            let timing = width >= 480.0 && run.elapsed_ms > 0
+            let space = width - 147.0 - (if timing { 76.0 } else { 0.0 })
+            let heading = fitted(mut v, status, space, 13.0, ui.FACE_MEDIUM)
+            label(mut v, "state", heading, 13.0, run_tone(run.status), ui.FACE_MEDIUM)
+            v.describe(0u8, status)
+            if timing { label(mut v, "time", check_time(run.elapsed_ms), 12.5, MUTED) }
             gap(mut v, "space")
-            action(mut v, "compare", if before { "See previous" } else { "See latest" }, .Fixed(111.0),
-                check_cmd(s, .Compare), .Quiet, 28.0)
+            let see = if index + 1 == c.runs.len() { "See latest" }
+                else if index + 2 == c.runs.len() && c.shown == index + 1 { "See previous" }
+                else { "View run ${run.number}" }
+            let msg = if c.runs.len() == 2 { check_cmd(s, .Compare) } else { check_cmd(s, .Inspect(index)) }
+            action(mut v, "open", see, .Fixed(111.0), move msg, .Quiet, 28.0)
         }
         for i in 0..rows {
-            let line = fitted(mut v, other.tail[rows - i - 1], width - 28.0, 13.0, code_face())
+            let text = run.tail[rows - i - 1]
+            let font = source_face(text)
+            let line = fitted(mut v, text, width - 28.0, 13.0, font)
             v.row("prior-$i", ui.Box { h: .Fixed(20.0), align: .Center }) { mut v =>
-                label(mut v, "excerpt", line, 13.0, TEXT, code_face())
+                label(mut v, "excerpt", line, 13.0, TEXT, font)
             }
         }
     }
     height + 10.0
+}
+
+// Two other summaries and one selectable document keep three neighboring
+// results visible. A compact selector reaches every retained run directly.
+priv fn check_comparisons(s: State, mut v: ui.View<Msg>, width: f32, room: f32) -> f32 {
+    let n = s.check.runs.len()
+    if n < 2 { return 0.0 }
+    let used = 0.0f32
+    if n > 3 { run_selector(s, mut v, width); used += 40.0 }
+    let count = std.num.min(n, 3u64)
+    let at = s.check.shown
+    let start = if at == 0 { 0u64 } else { std.num.min(at - 1, n - count) }
+    let reserve = if s.review.buffer.finding || s.review.buffer.locating { 265.0 } else { 221.0 }
+    let extra = (room - used - reserve) / (count - 1).to_f32() - 51.0
+    let rows = std.num.min(4u64, (std.num.max(0.0, extra) / 20.0).to_u64())
+    for index in start..start+count {
+        if index != at { used += run_summary(s, mut v, index, width, rows) }
+    }
+    used
 }
