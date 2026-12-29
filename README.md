@@ -32,25 +32,37 @@ Open a thread and focus the prompt. Enter sends by default. Shift+Enter adds a l
 
 Everyone in a shared thread can see what you send, even when no agent is selected. As the owner, choose **Private thread** or press Ctrl+Shift+N to start a separate thread in the same project. Enter a name and choose any agents again. If you have an unsent draft, the new thread gets a copy. The original stays unsent in the shared composer. No guests, message history or running jobs carry over.
 
+**Working on two tasks with the same agent?** Select the agent, type the second prompt and choose **Parallel** or press Ctrl+Shift+R. Confirm the title, recipients and accounts, then choose **Create with draft**. Check the copy and press Ctrl+Enter to send it. The new thread has its own provider sessions and no guests. Agents in that thread always have read-only access, even in projects where Codex can edit. The original draft stays unsent. Use **Fleet & tasks** to monitor or cancel either job. Concurrent readers can run together. A project write waits for readers and blocks later readers. Messages to the same agent and login in one thread still run in order.
+
+**Interrupted while writing?** Click the back arrow in the chat header or press **Ctrl+[** to switch between the current and previous local thread. Build Point remembers the expanded editor, selection and scroll position in this window. You can undo edits in the most recent draft when you return. After restarting, check the agent chips as well as the account. Explicit choices persist even in an empty prompt. A changed login clears the saved recipients and prompts you to review them.
+
 Type **@** at a word boundary in a local project to find a file. Select a match with the arrow keys and press Tab to insert its relative path. Press Escape to keep the text as written. The menu leaves file contents and agent selections alone. Open **Preview** to search, wrap or copy the full draft.
 
 Select text in a reply or open a code block in the reader. **Add to draft** carries the selection back to your prompt with its source. For a local project, open **Files & changes** to read a file, inspect a staged or unstaged diff, or search across files. Open a search result to select the match in the source. Use Escape to go back.
 
+To follow a call, select a name in a saved source file and choose **Find uses**. Build Point searches for the exact text with the same capitalization. The first result from another file on the first page is highlighted when available. Press Enter to see it alongside your original selection. Press Escape once for the result list and again for the original file. This is a text search, so comments and unrelated names can match.
+
 To compare a function with its tests, open the source in read-only mode and choose **Split**. Pick a second file. Search, scroll or select text independently in either pane. **Swap** exchanges the two read-only files. **Change** replaces the current file. The snapshot stays fixed until you close it or leave Files. Reload a file to see changes on disk. On narrow tiles, the panes stack and Ctrl+B opens the sidebar as a drawer.
+
+Select text in both files and choose **Add both**. The expanded draft shows two code blocks with their paths and line numbers. One undo removes both excerpts. Fenced code uses a fixed-width font while you edit, and the original Markdown stays visible. Home and End in the source reader and file editor follow the full source line across soft wraps.
 
 To ask another agent about specific lines, select them in the reader or a completed check. Choose **New thread**, name the thread and pick agents. **Create with draft** keeps your original prompt intact. Review the selected text and add your instructions before sending.
 
 | Shortcut on Linux | Action |
 | --- | --- |
 | Ctrl+L, Ctrl+E, Ctrl+P | Focus the prompt, toggle the expanded editor, preview the message |
+| Ctrl+[ in chat | Return to the previous local thread |
+| Ctrl+Shift+R in chat | Prepare a parallel thread with read-only agents |
 | Ctrl+F | Find in the current thread, expanded draft or code reader |
 | Ctrl+/ | Open the context menu in a local prompt |
 | Ctrl+Shift+K | Search messages across all local threads |
 | Ctrl+J, Ctrl+Shift+F | Browse files or search the project |
+| Shift+F12 in a saved file | Search the project for the selection and keep the file visible |
 | Ctrl+G | Go to a line, column or range in the reader, or advance an open search |
 | Ctrl+L, Ctrl+Enter in the reader | Select a line, then add the selection to the draft |
 | Ctrl+Shift+N | Start a private thread from a shared prompt, selected source or selected check output |
 | Ctrl+Shift+P in a project file | Pick a second file or close the snapshot |
+| Ctrl+Shift+I with two selections | Add both cited excerpts to the draft |
 | Ctrl+Shift+J after a check | Review Git changes or go back to the check result |
 | Ctrl+Shift+W | Toggle line wrapping in the reader or file editor |
 | Ctrl+Shift+U | Preview undoing a single unstaged change in a diff |

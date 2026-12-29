@@ -7,6 +7,14 @@ including agents selected in one message. Each active provider session has
 one worker. A project writer waits for readers and excludes other tasks in
 that project while it runs.
 
+On the desktop, **Parallel** copies the current draft and selected logins
+into a new private thread. The owner reviews and sends the copy separately.
+Each provider then starts a fresh session. These threads keep agents
+read-only for their lifetime, including later requests and guest messages
+approved by the owner. This restriction applies to jobs. The owner can
+still edit files in a writable project. Open **Fleet & tasks** to follow
+individual jobs or cancel one by its task number.
+
 ## Choose an agent
 
 | Agent | What it does |
