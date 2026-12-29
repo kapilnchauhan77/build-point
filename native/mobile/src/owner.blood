@@ -97,7 +97,7 @@ priv fn confirm(home: str, view: wire.Response, mut session: Session, form: Form
     if pending.id.is_empty() && !expired.id.is_empty() && expired.id == form.action {
         if route == .Discard { return Page { status: 303 } }
         if route != .Revise && route != .Confirm { fail .Forbidden }
-        let page = edit_review(view, session, expired, form.action, true)?
+        let page = edit_review(view, session, expired, form.action, true, now)?
         // A late confirmation is still forbidden. Render the editor with a
         // fresh nonce so the user never has to recover the text from memory.
         if route == .Confirm { page.status = 403 }
@@ -112,10 +112,11 @@ priv fn confirm(home: str, view: wire.Response, mut session: Session, form: Form
     // a new client id and never carries a permission checkbox or approval.
     if route == .Revise {
         if form.confirmed || form.write { fail .Forbidden }
-        return edit_review(view, session, review_text(pending, session.owner), form.action, false)?
+        return edit_review(view, session, review_text(pending, session.owner), form.action, false, now)?
     }
     if route != .Confirm { fail .Forbidden }
     if !form.confirmed || q.write != form.write || q.thread != session.owner.thread { fail .Forbidden }
+    if q.op == "post_read_only" && !current_question(view, session.owner, pending) { fail .Forbidden }
     if q.op == "cancel" {
         let current = task_for(view, q.job)?
         let old = pending.job
@@ -170,14 +171,14 @@ priv fn owner_page(home: str, mut session: Session, route: Route, form: Form, no
         },
         .AskCodex | .AskClaude => {
             let draft = Form { client: random_id()?, line: last_answer(view, quick_agent(route)) }
-            return Page { body: quick_form(view, session.csrf, draft, "", scope, route) }
+            return Page { body: quick_form(view, session.csrf, draft, "", scope, route, now) }
         },
         .Reply => {
             let ask = match answer_agent(view, form.line) {
                 "codex" => Route.AskCodex, "claude" => Route.AskClaude, _ => fail .Forbidden,
             }
             let draft = Form { client: random_id()?, line: form.line }
-            return Page { body: quick_form(view, session.csrf, draft, "", scope, ask) }
+            return Page { body: quick_form(view, session.csrf, draft, "", scope, ask, now) }
         },
         .Confirm | .Discard | .Revise => {
             session.csrf = random_id()?
@@ -192,7 +193,8 @@ priv fn owner_page(home: str, mut session: Session, route: Route, form: Form, no
     if (route == .Send || quick_review(route)) && (form.body.len() > wire.PROMPT_LIMIT || form.body.trim().is_empty()) {
         let warning = "Enter a message of up to 64 KiB."
         if quick_review(route) {
-            return Page { status: 400, body: quick_form(view, session.csrf, form, warning, scope, route) }
+            if form.line != 0 && answer_agent(view, form.line) != quick_agent(route) { fail .Forbidden }
+            return Page { status: 400, body: quick_form(view, session.csrf, form, warning, scope, route, now) }
         }
         return Page { status: 400, body: compose(view, session.csrf, form, warning, scope) }
     }

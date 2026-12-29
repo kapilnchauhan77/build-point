@@ -1,0 +1,121 @@
+namespace mobile
+
+// A small, non-recursive reading format. All bytes from a message go through
+// html(), including fence labels and code. Never resolve links, parse HTML or
+// put an author-supplied language in a class name. Reviews use raw text.
+priv fn marker_width(text: str, at: u64) -> u64 {
+    let end = at + 1
+    while end < text.len() && text.byte(end) == text.byte(at) { end += 1 }
+    end - at
+}
+
+priv fn inline_text(text: str, mut left: u64) -> str {
+    let out = ""
+    let start = 0u64
+    let i = 0u64
+    while i < text.len() && left > 0 {
+        let mark = text.byte(i)
+        if mark != '`' && mark != '*' && mark != '_' { i += 1; continue }
+        let count = marker_width(text, i)
+        let inner = i + count
+        let code = mark == '`'
+        if inner == text.len() { break }
+        if count > 2 || (!code && (text.byte(inner) == ' ' ||
+            (mark == '_' && i > 0 && std.text.is_ascii_alnum(text.byte(i-1))))) {
+            i = inner
+            continue
+        }
+        let end = inner
+        while end < text.len() {
+            if text.byte(end) != mark { end += 1; continue }
+            let n = marker_width(text, end)
+            if n == count && (code || (text.byte(end-1) != ' ' &&
+                (mark != '_' || end + n == text.len() || !std.text.is_ascii_alnum(text.byte(end+n))))) { break }
+            end += n
+        }
+        // Unmatched markup is literal. Never rescan a long unmatched suffix.
+        if end == text.len() { break }
+        let tag = if code { "code" } else if count == 2 { "strong" } else { "em" }
+        out.push(html(text[start..i].clone()))
+        out.push("<$tag>${html(text[inner..end].clone())}</$tag>")
+        left -= 1
+        i = end + count
+        start = i
+    }
+    out.push(html(text[start..text.len()].clone()))
+    out
+}
+
+priv fn numbered_item(line: str) -> u64 {
+    let n = 0u64
+    while n < line.len() && n < 6 && line.byte(n) >= '0' && line.byte(n) <= '9' { n += 1 }
+    if n > 0 && n + 2 < line.len() && line.byte(n) == '.' && line.byte(n+1) == ' ' { n } else { 0 }
+}
+
+// The core bounds the whole read. Independently bound the number of nodes
+// generated per message. Dense/large messages stay complete and selectable.
+priv fn reading_text(body: str) -> str {
+    if body.len() > wire.PROMPT_LIMIT ||
+        std.bytes.count_byte(body, 10u8) + std.bytes.count_byte(body, 13u8) > 384 {
+        return "<div class=\"text\" dir=\"auto\">${html(body)}</div>"
+    }
+    let out = "<div class=\"prose\" dir=\"auto\">"
+    let fence = ""
+    let list = ""
+    let left = 256u64
+    let space = false
+    let lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for i in 0..lines.len() {
+        let raw = lines[i]
+        let line = raw.trim()
+        if !fence.is_empty() {
+            if line.starts_with(fence) && marker_width(line, 0) == line.len() {
+                out.push("</code></pre>")
+                fence = ""
+            } else {
+                out.push(html(raw))
+                if i + 1 < lines.len() { out.push("\n") }
+            }
+            continue
+        }
+        let number = numbered_item(line)
+        let bullet = line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ")
+        let kind = if bullet { "ul" } else if number > 0 { "ol" } else { "" }
+        if list != kind {
+            if !list.is_empty() { out.push("</$list>") }
+            list = kind.clone()
+            if !list.is_empty() { out.push("<$list>") }
+        }
+        if line.is_empty() { space = true; continue }
+        if line.starts_with("```") || line.starts_with("~~~") {
+            let n = marker_width(line, 0)
+            fence = line[0..n].clone()
+            let info = line[n..line.len()].trim()
+            if !info.is_empty() && info.len() <= 48 {
+                out.push("<div class=\"language\">${html(info)}</div>")
+            }
+            out.push("<pre dir=\"ltr\" tabindex=\"0\" aria-label=\"Code\"><code>")
+        } else if bullet {
+            out.push("<li>${inline_text(line[2..line.len()], mut left)}</li>")
+        } else if number > 0 {
+            // Decimal digits only. Preserve the numbering in partial answers.
+            let ordinal = std.num.parse_u64(line[0..number]) ?? 1u64
+            out.push("<li value=\"$ordinal\">${inline_text(line[number+2..line.len()], mut left)}</li>")
+        } else if line.starts_with("> ") {
+            out.push("<blockquote>${inline_text(line[2..line.len()], mut left)}</blockquote>")
+        } else {
+            let h = if line.starts_with("#") { marker_width(line, 0) } else { 0u64 }
+            if h > 0 && h <= 6 && h < line.len() && line.byte(h) == ' ' {
+                out.push("<h3>${inline_text(line[h+1..line.len()], mut left)}</h3>")
+            } else {
+                let gap = if space { " class=\"break\"" } else { "" }
+                out.push("<p$gap>${inline_text(raw, mut left)}</p>")
+            }
+        }
+        space = false
+    }
+    if !list.is_empty() { out.push("</$list>") }
+    if !fence.is_empty() { out.push("</code></pre>") }
+    out.push("</div>")
+    out
+}

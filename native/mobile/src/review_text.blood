@@ -27,7 +27,7 @@ priv fn review_text(pending: Pending, owner: Owner) -> ReviewText {
     ReviewText { id: pending.id.clone(), thread: owner.thread, body: q.body.clone(), agents: q.agents.clone() }
 }
 
-priv fn edit_review(view: wire.Response, session: Session, copy: ReviewText, action: str, timed_out: bool)
+priv fn edit_review(view: wire.Response, session: Session, copy: ReviewText, action: str, timed_out: bool, now: u64 = 0)
     -> Page needs { std.sys.Random } fails { Problem } {
     if copy.id.is_empty() || copy.id != action || copy.thread != session.owner.thread ||
         view.thread != copy.thread || view.role != "owner" { fail .Forbidden }
@@ -36,12 +36,12 @@ priv fn edit_review(view: wire.Response, session: Session, copy: ReviewText, act
     if copy.mode == .Compose { return Page { body: compose(view, session.csrf, draft, note, session.owner) } }
     if copy.mode != .AskClaude && copy.mode != .AskCodex { fail .Forbidden }
     if copy.reply != 0 && answer_agent(view, copy.reply) != quick_agent(copy.mode) { fail .Forbidden }
-    Page { body: quick_form(view, session.csrf, draft, note, session.owner, copy.mode) }
+    Page { body: quick_form(view, session.csrf, draft, note, session.owner, copy.mode, now) }
 }
 
 priv fn review_page_end(session: Session, route: Route, form: Form) -> u64 {
     let id = if route == .Review || route == .Reply || quick_review(route) { form.line }
-        else if route == .Revise && !session.pending.id.is_empty() { session.pending.reply }
+        else if (route == .Revise || route == .Confirm) && !session.pending.id.is_empty() { session.pending.reply }
         else if pending_route(route) && session.pending.id.is_empty() { session.expired.reply }
         else { 0u64 }
     if id != 0 { id + 1 } else { form.before }

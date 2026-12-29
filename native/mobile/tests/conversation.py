@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Exercise real mobile pages using isolated loopback binaries and headless Chromium."""
+
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import selectors
+import shutil
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager
+
+
+def check(passed, message):
+    if not passed:
+        raise RuntimeError(message)
+
+
+@contextmanager
+def running(command, **kwargs):
+    proc = subprocess.Popen(command, **kwargs)
+    try:
+        yield proc
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+class Browser:
+    """Use Chrome's private DevTools pipe. No debugging port or external package."""
+
+    def __init__(self, proc):
+        self.proc = proc
+        self.buffer = b""
+        self.serial = 0
+        self.session = None
+        self.loaded = 0
+        target = self.call("Target.createTarget", url="about:blank")["targetId"]
+        self.session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+        self.call("Page.enable")
+        self.call("Network.enable")
+        self.call("Network.setBlockedURLs", urls=["https://*", "http://*.invalid/*"])
+        self.call("Runtime.enable")
+        self.call("Emulation.setTouchEmulationEnabled", enabled=True)
+
+    def call(self, method, **params):
+        self.serial += 1
+        packet = dict(id=self.serial, method=method, params=params)
+        if self.session:
+            packet["sessionId"] = self.session
+        self.proc.stdin.write(json.dumps(packet).encode() + b"\0")
+        self.proc.stdin.flush()
+        deadline = time.monotonic() + 12
+        while True:
+            while b"\0" not in self.buffer:
+                with selectors.DefaultSelector() as poll:
+                    poll.register(self.proc.stdout, selectors.EVENT_READ)
+                    check(poll.select(max(0, deadline - time.monotonic())), f"Chromium timeout during {method}")
+                chunk = os.read(self.proc.stdout.fileno(), 65536)
+                check(chunk, f"Chromium exited during {method}")
+                self.buffer += chunk
+            raw, _, self.buffer = self.buffer.partition(b"\0")
+            result = json.loads(raw)
+            if result.get("method") == "Page.loadEventFired" and result.get("sessionId") == self.session:
+                self.loaded += 1
+            if result.get("method") == "Network.requestWillBeSent":
+                url = result["params"]["request"]["url"]
+                check(url.startswith("http://127.0.0.1:6779/"), "unexpected non-fixture request")
+            if result.get("id") == self.serial:
+                check("error" not in result, f"Chromium refused {method}")
+                return result["result"]
+
+    def evaluate(self, expression):
+        result = self.call("Runtime.evaluate", expression=expression, returnByValue=True)
+        check("exceptionDetails" not in result, "unexpected page state")
+        return result["result"].get("value")
+
+    def tap(self, selector):
+        # Dispatch a real touch at the center, so overlapping controls and
+        # inaccessible actions fail the test instead of bypassing hit testing.
+        element = f"document.querySelector({json.dumps(selector)})"
+        check(self.evaluate(f"!!{element}"), f"missing {selector}")
+        self.evaluate(f"{element}.scrollIntoView({{block:'center',behavior:'instant'}})")
+        point = self.evaluate("(() => { const node = " + element + "; const r = node.getBoundingClientRect();"
+                              "const x = r.left + r.width/2, y = r.top + r.height/2;"
+                              "return node.contains(document.elementFromPoint(x,y)) ? {x,y} : null })()")
+        check(point, f"obscured control {selector}")
+        self.call("Input.dispatchTouchEvent", type="touchStart", touchPoints=[point])
+        self.call("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+
+    def navigate(self, selector=None, keyboard=False):
+        baseline = self.loaded
+        if keyboard:
+            self.key("Enter", 13)
+        elif selector:
+            self.tap(selector)
+        else:
+            self.call("Page.navigate", url="http://127.0.0.1:6779/mobile/")
+        deadline = time.monotonic() + 8
+        while self.loaded == baseline:
+            time.sleep(.03)
+            self.call("Page.getFrameTree")
+            check(time.monotonic() < deadline, "navigation stalled")
+
+    def size(self, width, height):
+        self.call("Emulation.setDeviceMetricsOverride", width=width, height=height, mobile=True, deviceScaleFactor=1)
+        time.sleep(.08)
+
+    def key(self, name, code):
+        for action in ("keyDown", "keyUp"):
+            self.call("Input.dispatchKeyEvent", type=action, key=name, code=name, windowsVirtualKeyCode=code,
+                      text="\r" if action == "keyDown" and name == "Enter" else "")
+
+    def snapshot(self, folder, label):
+        if folder:
+            data = self.call("Page.captureScreenshot", format="png")["data"]
+            (folder / f"{label}.png").write_bytes(base64.b64decode(data))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binaries", type=Path)
+    parser.add_argument("--chromium", default=shutil.which("chromium"))
+    parser.add_argument("--screenshots", type=Path)
+    args = parser.parse_args()
+    check(args.chromium, "install Chromium or use --chromium PATH")
+    if args.screenshots:
+        args.screenshots.mkdir(mode=0o700, parents=True, exist_ok=True)
+        check(not any(args.screenshots.iterdir()), "choose an empty screenshot directory")
+    with tempfile.TemporaryDirectory(prefix="bp-conversation-", dir="/tmp") as temporary:
+        run(Path(temporary).resolve(), args.binaries.resolve(strict=True),
+            Path(args.chromium).resolve(strict=True), args.screenshots)
+    print("Mobile conversation tests passed with Chromium at 320, 360, 390 and 430 pixels.")
+
+
+def run(temp, binaries, chrome, shots):
+    install, repo = temp / "bin", temp / "project"
+    install.mkdir()
+    repo.mkdir()
+    # No worker, CLI, inherited project profile, or credentials. Completion
+    # below goes through the local core's test lease, never through a provider.
+    for name in ("build-point-mobile", "build-point-core"):
+        shutil.copy(binaries / name, install / name)
+    env = {"HOME": str(temp), "BUILD_POINT_HOME": str(temp / "profile"), "PATH": str(install)}
+    mobile = install / "build-point-mobile"
+
+    def request(binary, args, payload=""):
+        result = subprocess.run([binary, *args], input=payload, env=env, cwd=temp,
+                                capture_output=True, text=True, check=True, timeout=10)
+        response = json.loads(result.stdout)
+        check(response["ok"] and not result.stderr, "fixture request rejected")
+        return response
+
+    def core(op, **args):
+        return request(install / "build-point-core", [], json.dumps(dict(op=op, **args)) + "\n")
+
+    project = core("project", path=str(repo), title="Phone test", write=True)["project"]
+    thread = core("thread", project=project, title="Review the retry policy")["thread"]
+
+    def reply(agent, account, prompt, answer, client):
+        core("post", thread=thread, client=client, body=prompt, agents=[agent], **{f"{agent}_account": account})
+        job = core("claim")["job"]
+        check(job["agent"] == agent, "fixture claim mismatch")
+        core("complete", job=job["id"], lease=job["lease"], body=answer,
+             session="01234567-89ab-4def-8123-456789abcdef")
+        return core("read", thread=thread)["lines"][-1]["id"]
+
+    core("post", thread=thread, client="escaped", body=(
+        "<script>throw 1</script><img src='https://sample.invalid/i'>\n[open](https://sample.invalid/)\n"
+        "```<svg/onload=x>\n</code></pre><form>\n```"))
+    for index, note in enumerate(("Budget two retries.", "Keep the original request ID.",
+                                  "Use one timeout per attempt.", "Handle the 503 response.",
+                                  "We use Python 3.12.", "Cap the delay at one minute.")):
+        core("post", thread=thread, client=f"note{index}", body=note)
+    sample = ("### Retry policy\n- **Retry** a temporary `503`.\n- Stop on *invalid credentials*.\n\n"
+              "```python\n    delay = min(60, 2 ** attempts)  # cap the delay at one minute\n```\n"
+              "Handle the first failure before trying again.")
+    first = reply("codex", "desk", "How do we handle errors?", sample, "one")
+    latest = reply("claude", "blue", "How would you test this?",
+                   "Set `attempts = 0`.\n1. Force a **timeout**.\n2. Check the next delay.", "two")
+    with running([mobile], env=env, cwd=temp, stdin=subprocess.DEVNULL,
+                 stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
+        with selectors.DefaultSelector() as selector:
+            selector.register(server.stderr, selectors.EVENT_READ)
+            check(selector.select(8), "server startup timed out")
+        check(server.stderr.readline().startswith(b"Build Point mobile at "), "port 6779 must be free")
+        code = request(mobile, ["--pair", str(thread), "--codex-account", "red", "--claude-account", "blue"])["token"]
+        # Chromium expects the private debugging pipes on file descriptors 3 and 4.
+        args = ["/bin/sh", "-c", 'exec "$@" 3<&0 4>&1 </dev/null >/dev/null', "chromium", chrome,
+                "--remote-debugging-pipe", "--headless", "--disable-gpu", "--no-first-run",
+                "--disable-extensions", "--no-default-browser-check", "--disable-background-networking",
+                "--disable-component-update", "--disable-sync", "--no-proxy-server",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+                f"--user-data-dir={temp}/browser", "about:blank"]
+        chrome_env = dict(HOME=str(temp), PATH="/usr/local/bin:/usr/bin:/bin", LANG="C.UTF-8")
+        with running(args, env=chrome_env, cwd=temp, stdin=subprocess.PIPE,
+                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+            check(server.poll() is None, "server exited before login")
+            browser = Browser(proc)
+            try:
+                browser.size(390, 844)
+                browser.navigate()
+                browser.tap("#token")
+                browser.call("Input.insertText", text=code)
+                browser.navigate("form[action='/mobile/join'] button")
+                exercise(browser, shots, first, latest, core, thread)
+            finally:
+                # Let the browser finish flushing its disposable profile
+                # before the fixture removes it, including on assertion errors.
+                if proc.poll() is None:
+                    browser.call("Browser.close")
+                    proc.wait(5)
+
+
+def exercise(browser, shots, first, latest, core, thread):
+    see = browser.evaluate
+    check(see("!!document.querySelector('meta[http-equiv=refresh]') && !document.querySelector('textarea')"),
+          "live feed must not contain an editor")
+    browser.navigate("a[href='/mobile/paused']")
+    check(see("!document.querySelector('meta[http-equiv]')"), "paused feed still refreshing")
+    check(see("document.querySelector('.turns').innerText.indexOf('Budget two retries.') < "
+              "document.querySelector('.turns').innerText.indexOf('Retry policy')"), "incorrect message order")
+    check(see("document.querySelector('.reply .ask').innerText.includes('Claude')"), "latest shortcut mismatch")
+    check(see("!document.querySelector('.prose :is(a,script,img,svg,form,iframe,style)') && "
+              "document.querySelector('.turns').textContent.includes('<script>throw 1</script>')"),
+          "markup in a message created active page elements")
+    check(see("document.querySelector('.turns article:last-child').getBoundingClientRect().bottom <= innerHeight"),
+          "latest message must be visible when opening a long history")
+    browser.snapshot(shots, "feed-390")
+    browser.navigate(".reply .ask")
+    check(see("document.querySelector('input[name=line]').value") == str(latest), "latest reply missing")
+    check(see("document.querySelector('.target').innerText.includes('blue')"), "wrong paired Claude account")
+    browser.navigate(".follow a[href='/mobile/']")
+    browser.navigate("a[href='/mobile/paused']")
+    browser.navigate(f"button[aria-label*='reply #{first},']")
+    check(see("document.activeElement.id") == "message", "the inline question should have keyboard focus")
+    check(see("!!document.querySelector('#conversation .prose pre code') && "
+              "!!document.querySelector('#conversation ul li strong') && !!document.querySelector('#conversation em')"),
+          "Markdown was not formatted")
+    check(see("document.querySelector('input[name=line]').value") == str(first), "wrong reply reference")
+    check(see("document.querySelector('.target').innerText.includes('red')"), "wrong paired Codex account")
+    check(see("!document.querySelector('meta[http-equiv],script,.conversation a,.conversation form,input[name=write]')"),
+          "editor must remain paused with passive context")
+    check(not see("document.querySelector('.turns').innerText.includes('Force a')"), "reply moved forward")
+    draft = "Would jitter help?"
+    browser.call("Input.insertText", text=draft)
+    browser.key("Enter", 13)
+    browser.call("Input.insertText", text="Show **two** cases <only>.")
+    draft += "\nShow **two** cases <only>."
+    core("post", thread=thread, client="another", body="Another arrival")
+    for width, height in ((320, 568), (360, 740), (390, 844), (430, 932)):
+        browser.size(width, height)
+        check(see("document.documentElement.scrollWidth <= innerWidth"), f"horizontal overflow at {width}")
+        check(see("document.querySelector('.conversation').clientHeight >= 130"), f"missing context at {width}")
+        check(see("document.querySelector('[aria-current] pre').scrollWidth > document.querySelector('[aria-current] pre').clientWidth"),
+              f"long code must scroll locally at {width}")
+        check(see("document.querySelector('#message').value") == draft, f"lost question at {width}")
+        check(see("document.querySelector('.follow button').getBoundingClientRect().height >= 44"),
+              "small touch target")
+        browser.snapshot(shots, f"question-{width}")
+    # Approximate the in-page space left by a software keyboard. This
+    # exercises the resized layout, without claiming a hardware-device test.
+    browser.size(390, 462)
+    check(see("document.querySelector('#message').getBoundingClientRect().bottom <= innerHeight"),
+          "small viewport hides editor")
+    check(see("document.querySelector('#message').value") == draft, "resizing lost in-progress question")
+    check(see("document.querySelector('.follow button').getBoundingClientRect().bottom <= innerHeight"),
+          "short viewport hides review")
+    browser.snapshot(shots, "short-390")
+    browser.size(430, 932)
+    # A local fragment must move focus without re-requesting the POST page.
+    browser.tap(".topic a")
+    check(see("document.activeElement.id") == "message" and see("document.querySelector('#message').value") == draft,
+          "the keyboard shortcut lost focus or draft text")
+    browser.key("Tab", 9)
+    check(see("document.activeElement.matches('.follow button')"), "Tab should reach Review question")
+    browser.navigate(keyboard=True)
+    check(see("document.querySelector('.review .text').textContent") == draft, "review text changed")
+    check(see("!document.querySelector('input[name=write],meta[http-equiv]')"), "unexpected permissions")
+    check(not core("claim")["job"]["id"], "review started a job")
+    browser.snapshot(shots, "review-430")
+    browser.navigate(".revisit button")
+    check(see("document.querySelector('#message').value") == draft, "edit lost draft")
+    check(see("document.querySelector('input[name=line]').value") == str(first), "edit changed reference")
+    browser.call("Input.insertText", text="Please ")
+    revised = see("document.querySelector('#message').value")
+    check(revised != draft, "editing failed")
+    browser.navigate(".follow button")
+    check(see("document.querySelector('.review .text').textContent") == revised, "revised text changed")
+    browser.navigate("button[name=confirm]")
+    job = core("claim")["job"]
+    check(job["thread"] == thread and job["agent"] == "codex" and not job["write"] and
+          job["account"] == "red" and job["body"] == revised, "wrong thread, question, or provider permissions")
+    check(not core("claim")["job"]["id"], "duplicate job")
+
+
+if __name__ == "__main__":
+    main()

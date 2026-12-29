@@ -15,7 +15,7 @@ test "phone follow-up keeps the latest matching answer visible and separate from
     let html_page = quick_form(view, "csrf", draft, "", owner, .AskCodex)
     let parts = html_page.split_once("class=\"compose message follow\"")?
     assert parts.before.contains("Seven&lt;/div&gt;&lt;img src=x&gt;") && !parts.after.contains("Seven")
-    assert !html_page.contains("Other provider") && !html_page.contains("Earlier answer")
+    assert !html_page.contains("Other provider") && parts.before.split_once("Earlier answer")?.after.contains("Seven")
     assert !html_page.contains("Untrusted claim") && !html_page.contains("<img")
     assert parts.after.contains("test · Read only") && !parts.after.contains("name=\"write\"")
     assert parts.after.contains(">\n\n\nA&lt;/textarea&gt;</textarea>")

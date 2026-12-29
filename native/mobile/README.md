@@ -35,7 +35,7 @@ SSH account permissions and thread permissions are separate. A normal shell logi
 Choose the Claude and Codex accounts you want on the desktop. Open **Mobile control** and check the thread and both logins. Select **Copy owner code** and paste it on your own phone within two minutes. This code works once. Generating a new code ends any earlier owner session or unused code. The phone cannot change the paired thread, provider accounts or the project's write setting.
 
 - Choose **Write a message** above the conversation to post a note or select agents. The editor stays open without refreshing. With no agents selected, **Send message** posts immediately. With agents selected, **Review request** opens a confirmation showing the text, providers and logins. Older browsers label both actions **Continue**. Only Codex can edit a writable project, and you must check the write permission on each confirmation.
-- Choose **Follow up** on any Codex or Claude answer, including one under **Show older messages**. **Ask Codex** or **Ask Claude** at the top opens the last supported answer when available. The editor keeps the selected answer in view while you type or revise, even after a newer reply arrives. The paired login may differ from the one used for the answer. Each login has its own session. Only your question goes to the provider. The answer shown above it is a local reference.
+- Choose **Follow up** on any Codex or Claude answer, including one under **Show older messages**. **Ask Codex** or **Ask Claude** at the top opens the last supported answer when available. The conversation pauses at the answer you chose. Scroll up to read the preceding messages. Type below the answer or use **Question ↓** to focus the editor. A newer reply won’t replace your selection while you write or revise. The paired login may differ from the one used for the answer. Each login has its own session. Only your question goes to the provider. The answer shown above it is a local reference.
 - Choose **Review question** to check the text and recipient. **Edit question** takes you back to your draft and invalidates that review. **Send read-only question** shares the question with the thread and runs the provider. The question stays read-only even in a writable project and on retry.
 - **Write a message** opens the general composer. **Edit message** restores the text and selected agents from an owner review. Any permission to change files needs fresh approval. Guest requests and task cancellations cannot be rewritten.
 - Under a guest message, choose **Review & assign**. Select agents and check the full original request. Approving schedules work on that message without adding a copy. A repeated approval for the same message, agent and login cannot restart a previous task.
@@ -67,7 +67,9 @@ The form accepts `buildpoint://HOST/TOKEN` or the raw 64-character lowercase hex
 
 **Only the host reached through the open SSH tunnel checks the token.** The phone validates the alias format and discards it. It neither resolves the alias nor switches connections. SSH aliases can differ by device. Check the SSH destination and host key before entering a credential. If you connected to another host, close that tunnel and connect to the correct one first.
 
-The newest messages appear first. The live feed and task list refresh every 12 seconds while idle. During active work they request a refresh every second for the first 12 seconds after a new message, then every four seconds. Actual timing depends on the browser and network. A guest sees an active task count for this thread only. The count disappears when the work ends. Task details and controls stay with the owner. **Pause** holds the page still. **Show older messages** opens the preceding page. **Resume live** returns to the latest messages. Editors and approval screens never refresh automatically.
+Messages read from oldest to newest. The conversation opens at the newest message on the page. Scroll up for earlier context. Common Markdown headings, lists, quotes, emphasis and code are formatted for reading. Long code lines scroll sideways. Links and images remain text. Large or densely formatted messages can fall back to plain text. Review screens always show the original text.
+
+The live feed and task list refresh every 12 seconds while idle. During active work they request a refresh every second for the first 12 seconds after a new message, then every four seconds. Actual timing depends on the browser and network. A guest sees an active task count for this thread only. The count disappears when the work ends. Task details and controls stay with the owner. **Pause** holds the page still. **Show older messages** opens the preceding page. **Resume live** returns to the latest messages. Editors and approval screens never refresh automatically.
 
 A viewer can read only. A contributor can choose **Write a message** to open a separate composer that does not refresh while typing. Each message can contain up to 65,536 UTF-8 bytes. When the host allows it, the contributor can select Review, Navigator or both for a read-only local check. Leaving both unchecked sends just the message.
 
@@ -88,7 +90,7 @@ From the native workspace, place the executable alongside its companion binaries
 
 ```sh
 blood build mobile.main --release -o build-point-mobile
-blood test --engine native --release --guard -k 'Mobile '
+blood test mobile --engine native --release --guard
 blood lint mobile
 ```
 
@@ -100,4 +102,12 @@ To check an installed trio of binaries, stop any existing mobile process on port
 python3 -I -B mobile/tests/smoke.py /absolute/path/to/bin
 ```
 
-The test starts and stops disposable loopback servers. It checks full and malformed desktop links, raw guest tokens, local agent replies, guest activity counts, one-time owner pairing, exact approvals, account selection, queued and running cancellation, cross-thread rejection, replay, sign-out and revocation. For owner dispatch it uses a private copy of the core and mobile binaries and simulates a worker through the core lease API. No external provider is launched. Python is only used by this test.
+The test starts and stops disposable loopback servers. It checks full and malformed desktop links, raw guest tokens, local agent replies, guest activity counts, one-time owner pairing, exact approvals, account selection, queued and running cancellation, cross-thread rejection, replay, sign-out and revocation. For owner dispatch it uses a private copy of the core and mobile binaries and simulates a worker through the core lease API. No external provider is launched. Python is only used by tests.
+
+For an optional phone interaction check, run the following with Chromium installed and port 6779 free.
+
+```sh
+python3 -I -B mobile/tests/conversation.py /absolute/path/to/bin
+```
+
+This check uses a temporary Chromium profile, a private copy of the core and mobile binaries, and synthetic provider replies. It checks the conversation at phone widths from 320 to 430 pixels, types a question, edits the review and verifies the exact read-only job. Add `--screenshots /path/to/empty-directory` to keep screenshots of the synthetic thread.

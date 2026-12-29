@@ -35,6 +35,19 @@ priv fn answer_agent(view: wire.Response, id: u64) -> str {
     ""
 }
 
+// A confirmed question must still match the paired account and, for a
+// follow-up, the exact assistant reply on the freshly read historical page.
+priv fn current_question(view: wire.Response, scope: Owner, pending: Pending) -> bool {
+    let q = pending.request
+    if q.op != "post_read_only" || q.write || q.agents.len() != 1 ||
+        view.role != "owner" || scope.thread == 0 || q.thread != scope.thread ||
+        view.thread != scope.thread || view.project != scope.project { return false }
+    let agent = q.agents[0]
+    if pending.reply != 0 && answer_agent(view, pending.reply) != agent { return false }
+    if agent == "codex" { return q.codex_account == scope.codex && q.claude_account.is_empty() }
+    agent == "claude" && q.claude_account == scope.claude && q.codex_account.is_empty()
+}
+
 // Selecting a reply opens an editor. The form never carries an account,
 // command, grant, message body or a provider chosen by the phone.
 priv fn reply_to(line: wire.Line, csrf: str) -> str {
@@ -82,35 +95,41 @@ priv fn last_answer(view: wire.Response, agent: str) -> u64 {
     0
 }
 
-priv fn answer_context(view: wire.Response, agent: str, id: u64) -> str {
-    if agent.is_empty() || answer_agent(view, id) != agent { return "" }
-    for line in view.lines {
-        if line.id != id { continue }
-        return """
-            <section class="prior"><strong id="last">${display_agent(agent)} reply #$id</strong>
-            <div class="text" dir="auto" tabindex="0" role="region" aria-labelledby="last">${html(line.body)}</div></section>
-            """
-    }
-    ""
+priv fn answer_context(view: wire.Response, agent: str, id: u64, now: u64 = 0) -> str {
+    if agent.is_empty() || view.role != "owner" || (id != 0 && answer_agent(view, id) != agent) { return "" }
+    transcript(view, now, true, "", id)
 }
 
-priv fn quick_form(view: wire.Response, csrf: str, draft: Form, error: str, scope: Owner, route: Route) -> str {
+priv fn quick_form(view: wire.Response, csrf: str, draft: Form, error: str, scope: Owner, route: Route,
+                   now: u64 = 0) -> str {
     let agent = quick_agent(route)
     let name = display_agent(agent)
     let account = assignment(agent, scope.claude, scope.codex, false)
     let path = if agent == "codex" { "/mobile/ask-codex" } else { "/mobile/ask-claude" }
     let line = if draft.line == 0 { "" } else { "<input type=\"hidden\" name=\"line\" value=\"${draft.line}\">" }
+    let target = if draft.line == 0 { "Ask $name" } else { "Ask $name · #${draft.line}" }
+    let history = answer_context(view, agent, draft.line, now)
+    if scope.thread == 0 || view.thread != scope.thread || history.is_empty() {
+        return frame("${bar(csrf)}${flash("Reopen the thread to choose a reply.")}")
+    }
+    // No refresh here, including validation failures, edits and expired reviews.
     frame("""
-        ${bar(csrf)}${heading(view)}${flash(error)}${answer_context(view, agent, draft.line)}
+        ${bar(csrf)}
+        <section class="topic"><small>Thread #${view.thread} · Paused</small>
+        <h1 dir="auto">${html(view.title)}</h1>
+        <a class="quiet" href="#message">Question ↓</a></section>
+        $history
         <form method="post" action="$path" autocomplete="off" class="compose message follow">
         <input type="hidden" name="csrf" value="$csrf">$line
         <input type="hidden" name="client" value="${draft.client}">
-        <p class="selection"><strong>Ask $name</strong><span>$account</span></p>
-        <label for="message">Follow-up question</label>
-        <textarea id="message" name="body" dir="auto" rows="4" maxlength="${wire.PROMPT_LIMIT}" required autofocus
-            placeholder="What would you like to know?">${textarea_text(draft.body)}</textarea>
-        <p>Uses your paired login. Each login has its own session. $name may receive project data.</p>
-        <button type="submit" class="button">Review question <span aria-hidden="true">↑</span></button>
-        <a class="quiet" href="/mobile/">Cancel</a></form>
-        """)
+        ${flash(error)}
+        <div class="target"><label for="message">$target</label><span id="account">Paired · $account</span></div>
+        <textarea id="message" name="body" dir="auto" rows="3" maxlength="${wire.PROMPT_LIMIT}" required autofocus
+            aria-describedby="account sharing" placeholder="Ask a follow-up question…">${textarea_text(draft.body)}</textarea>
+        <p id="sharing">Everyone in this thread can read your question. $name may receive project data.</p>
+        <div class="question-actions">
+        <button type="submit" class="button">Review question <span aria-hidden="true">→</span></button>
+        <a class="quiet" href="/mobile/">Cancel</a></div>
+        </form>
+        """, false, 0, true)
 }

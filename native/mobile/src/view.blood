@@ -13,14 +13,15 @@ priv fn textarea_text(body: str) -> str {
     if body.starts_with("\n") { "\n${html(body)}" } else { html(body) }
 }
 
-priv fn frame(content: str, live: bool = false, seconds: u64 = 12) -> str {
+priv fn frame(content: str, live: bool = false, seconds: u64 = 12, conversation: bool = false) -> str {
+    let layout = if conversation { " class=\"thread\"" } else { "" }
     let refresh = if live { "<meta http-equiv=\"refresh\" content=\"$seconds\">" } else { "" }
     """
     <!doctype html><html lang="en"><head><meta charset="utf-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
     <meta name="theme-color" content="#101315"><title>Build Point</title>
     $refresh<link rel="stylesheet" href="/mobile/theme.css"></head>
-    <body><main>$content</main></body></html>
+    <body><main$layout>$content</main></body></html>
     """
 }
 
@@ -85,7 +86,7 @@ priv fn age(at: u64, now: u64) -> str {
     "${minutes / 1440}d ago"
 }
 
-priv fn entry(line: wire.Line, now: u64, owner: bool, csrf: str) -> str {
+priv fn entry(line: wire.Line, now: u64, owner: bool, csrf: str, selected: bool = false) -> str {
     let role = match line.kind { "user" => "host", "assistant" => "agent", _ => "guest" }
     let author = match line.kind {
         "user" => if owner { "You" } else { "Host" },
@@ -93,11 +94,14 @@ priv fn entry(line: wire.Line, now: u64, owner: bool, csrf: str) -> str {
         _ => html(line.author),
     }
     let kind = match line.kind { "assistant" => "Agent", "guest" => "Guest", _ => "" }
-    let reply = if owner { reply_to(line, csrf) } else { "" }
+    let reply = if owner && !csrf.is_empty() { reply_to(line, csrf) } else { "" }
+    let stamp = if now == 0 { "" } else { "<time>${age(line.at, now)}</time>" }
+    let current = if selected { " aria-current=\"true\"" } else { "" }
+    let badge = if selected { "Reply #${line.id}" } else { kind.clone() }
     """
-    <article class="$role"><div class="by"><strong><bdi>$author</bdi></strong>
-    <span>$kind</span><time>${age(line.at, now)}</time>$reply</div>
-    <div class="text" dir="auto">${html(line.body)}</div></article>
+    <article class="$role"$current><div class="by"><strong><bdi>$author</bdi></strong>
+    <span>$badge</span>$stamp$reply</div>
+    ${reading_text(line.body)}</article>
     """
 }
 
@@ -110,6 +114,42 @@ priv fn guest_activity(count: u64) -> str {
     "<p class=\"activity\" role=\"status\">${activity_label(count)}</p>"
 }
 
+// The core returns a chronological page. The single inner wrapper preserves
+// that order for reading, selection and Tab while the viewport opens at its end.
+// Editors get a read-only history with no competing forms or page navigation.
+priv fn transcript(view: wire.Response, now: u64, owner: bool, csrf: str, selected: u64 = 0) -> str {
+    let content = """
+        <section id="conversation" class="conversation" tabindex="0" aria-label="Conversation, oldest first">
+        <div class="turns">
+        """
+    if view.before > 0 && !csrf.is_empty() {
+        content.push("""
+            <form method="post" action="/mobile/older">
+            <input type="hidden" name="csrf" value="$csrf">
+            <input type="hidden" name="before" value="${view.before}">
+            <button type="submit" class="quiet">↑ Show older messages</button></form>
+            """)
+    }
+    if view.lines.is_empty() {
+        content.push(r#"<p class="empty">No messages yet.</p>"#)
+    }
+    for line in view.lines {
+        let current = selected != 0 && line.id == selected
+        content.push(entry(line, now, owner, csrf, current))
+        if current { break }
+        if owner && !csrf.is_empty() && line.kind == "guest" {
+            content.push("""
+                <form method="post" action="/mobile/review" class="assign">
+                <input type="hidden" name="csrf" value="$csrf">
+                <input type="hidden" name="line" value="${line.id}">
+                <button type="submit" class="quiet">Review &amp; assign →</button></form>
+                """)
+        }
+    }
+    content.push("</div></section>")
+    content
+}
+
 priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route, scope: Owner = Owner {}) -> str {
     let live = route == .Feed
     let section = if route == .Older { "Earlier messages" } else { "Latest messages" }
@@ -119,41 +159,18 @@ priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route
         r#"<a class="quiet" href="/mobile/">Resume live</a>"#
     }
     let summary = if scope.thread == 0 { guest_activity(view.active_tasks) } else { task_summary(view) }
-    // Keep a message field off the refreshing page. The link is before the
-    // transcript in keyboard and document order and stays available on scroll.
+    // Only this live reading view can reload. Opening a question pauses it.
     let write = reply_actions(view, scope, csrf)
     let content = """
         ${bar(csrf)}${heading(view)}${flash(notice)}$summary$write
         <nav><h2>$section</h2>$toggle</nav>
         """
-    if view.lines.is_empty() {
-        content.push(r#"<p class="empty">No messages yet.</p>"#)
-    }
-    let n = view.lines.len()
-    while n > 0 {
-        n -= 1
-        content.push(entry(view.lines[n], now, scope.thread != 0 && view.role == "owner", csrf))
-        if scope.thread != 0 && view.lines[n].kind == "guest" {
-            content.push("""
-                <form method="post" action="/mobile/review" class="assign">
-                <input type="hidden" name="csrf" value="$csrf">
-                <input type="hidden" name="line" value="${view.lines[n].id}">
-                <button type="submit" class="quiet">Review &amp; assign →</button></form>
-                """)
-        }
-    }
-    if view.before > 0 {
-        content.push("""
-            <form method="post" action="/mobile/older">
-            <input type="hidden" name="csrf" value="$csrf">
-            <input type="hidden" name="before" value="${view.before}">
-            <button type="submit" class="quiet">Show older messages ↓</button></form>
-            """)
-    }
+    let owner = scope.thread != 0 && scope.thread == view.thread && view.role == "owner"
+    content.push(transcript(view, now, owner, csrf))
     if write.is_empty() {
         content.push(r#"<footer><p>View only</p><a class="quiet" href="/mobile/">Refresh</a></footer>"#)
     }
-    frame(content, live, refresh_interval(view, now))
+    frame(content, live, refresh_interval(view, now), true)
 }
 
 priv fn compose(view: wire.Response, csrf: str, draft: Form, error: str, scope: Owner = Owner {}) -> str {

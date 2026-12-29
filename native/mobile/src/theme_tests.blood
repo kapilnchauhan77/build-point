@@ -1,6 +1,6 @@
 namespace mobile
 
-test "Reply comes before the mobile transcript and opens a separate non-refreshing form" {
+test "Write a message precedes the mobile transcript and opens a non-refreshing composer" {
     let view = wire.Response { thread: 4, role: "owner", title: "Follow <up>", active_tasks: 1 }
     let scope = Owner { thread: 4, write: true, claude: "editor", codex: "work" }
     let page = feed(view, "csrf", "", 1, .Feed, scope)

@@ -170,6 +170,9 @@ priv fn confirmation(view: wire.Response, csrf: str, pending: Pending) -> str {
         submit = if guest { "Approve and run" } else { "Send and run" }
         if q.op == "post_read_only" { submit = "Send read-only question" }
         content.push("<h2 class=\"section\">$title</h2>${preview(name, q.body)}")
+        if q.op == "post_read_only" && pending.reply != 0 {
+            content.push("<p>Following up on reply #${pending.reply}. Only your question is sent.</p>")
+        }
         for agent in q.agents {
             content.push("""
                 <p class="selection"><strong>${display_agent(agent)}</strong>

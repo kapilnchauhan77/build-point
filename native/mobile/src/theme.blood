@@ -47,8 +47,8 @@ priv fn theme() -> str {
     .by{gap:8px;font-size:.88rem;margin-bottom:7px}
     .by time{font-size:.76rem;white-space:nowrap;margin-left:auto;font-variant-numeric:tabular-nums}
     .by span{font-size:.72rem}
-    .guest strong{color:#b1ceff}
-    .agent strong{color:var(--accent)}
+    .guest .by strong{color:#b1ceff}
+    .agent .by strong{color:var(--accent)}
     .agent .by{flex-wrap:wrap}
     .reply-to{margin:-10px -6px -8px 0}
     .reply-to button{min-height:44px;color:var(--accent);font-weight:650;padding:0 8px}
@@ -94,20 +94,12 @@ priv fn theme() -> str {
     .pair .button.ask{flex-direction:column;line-height:1.2;gap:1px;padding-block:7px}
     .pair form,.pair .ask{height:100%}
     .pair .ask em{font-size:.77rem;font-style:normal;font-weight:500;letter-spacing:normal}
-    .prior{border-left:3px solid var(--accent);margin-top:14px;padding:8px 13px;background:var(--paper);border-radius:0 10px 10px 0}
-    .prior strong{font-size:.82rem;color:var(--accent)}
-    .prior .text{max-height:7.5rem;max-height:min(15svh,7.5rem);overflow:auto;font-size:.94rem;line-height:1.42;margin-top:3px}
-    .prior .text:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-    .prior+.compose.follow{margin-top:4px}
-    .follow p{margin-bottom:12px}
     .revisit{text-align:center;margin-top:-12px}
     .revisit+.discard{margin-top:0}
     .expiry{font-size:.82rem;margin-top:8px}
     .revisit .quiet{color:var(--accent)}
-    @media(max-height:680px){.prior .text{max-height:4.2rem}.follow p{margin-bottom:8px}}
     @media(max-width:359px){.pair .button span{display:none}.pair .button{padding-inline:7px;font-size:.88rem}}
     @media(max-width:279px){.reply.pair{grid-template-columns:1fr;position:static}}
-    .reply~article,.reply~form,.reply~nav{scroll-margin-top:calc(74px + env(safe-area-inset-top))}
     .delivery{margin:0 0 12px}
     .send-note,.ask-agents{display:none}
     @supports selector(form:has(input:checked)){
@@ -147,6 +139,65 @@ priv fn theme() -> str {
       .tasks{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;padding:12px}
       .tasks span{grid-column:1;margin-left:0}
       .tasks b{grid-area:1/2/3/3}
+    }
+    /* Scroll one chronological list from its newest edge. No DOM reversal. */
+    .thread{height:100vh;height:100dvh;min-height:28rem}
+    .thread>*{flex:none;min-width:0}
+    .conversation{display:flex;flex-direction:column-reverse;overflow:auto;flex:1 0 10rem;padding-block:4px;
+      scrollbar-color:#596469 transparent;scrollbar-width:thin}
+    .conversation:focus-visible,.prose pre:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+    .turns{flex:none;min-width:0}
+    .turns article{padding:12px 14px}
+    .turns article:last-child{margin-bottom:3px}
+    .turns .by{flex-wrap:wrap}
+    .turns .by strong{min-width:0}
+    .turns .host{background:#21282b;margin-left:5%}
+    .turns article[aria-current]{border-color:#6e8855}
+    .turns article[aria-current] .by span{color:var(--accent)}
+    .prose{line-height:1.5}
+    .prose p,.prose blockquote,.prose li{color:inherit;white-space:pre-wrap;unicode-bidi:plaintext;font-size:1rem}
+    .prose h3{font-size:1.06rem;margin:.65em 0 .3em;line-height:1.35}
+    .prose p.break{margin-top:.65em}
+    .prose :first-child{margin-top:0}
+    .prose ul,.prose ol{margin:.4em 0;padding-inline-start:1.6em}
+    .prose li+li{margin-top:.2em}
+    .prose li::marker{color:var(--accent)}
+    .prose blockquote{margin:.5em 0;border-inline-start:3px solid #67777d;padding-inline-start:.7em;color:#c7d1d5}
+    .prose code,.language{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+    .prose code{font-size:.9em;padding:.12em .28em;border-radius:5px;background:#0e1214;color:#dde8fc}
+    .prose pre{margin:.55em 0;padding:12px;overflow:auto;border-radius:10px;background:#0e1214;
+      font:inherit;white-space:pre;tab-size:4;text-align:left}
+    .prose pre code{font-size:.88rem;padding:0}
+    .language{font-size:.8rem;background:#101619;color:#adc5d0;padding:7px 12px 0;margin-top:.7em;border-radius:10px 10px 0 0}
+    .language+pre{margin-top:0;border-radius:0 0 10px 10px}
+    .prose>:last-child{margin-bottom:0}
+    .topic{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;align-items:center;padding:10px 0}
+    .topic h1{font-size:1.12rem;letter-spacing:-.02em;margin:2px 0 0}
+    .topic .quiet{grid-area:1/2/3/3;color:var(--accent)}
+    .compose.message.follow{margin-top:4px;border-top:1px solid #384246;padding:10px 2px calc(env(safe-area-inset-bottom) + 10px)}
+    .target,.question-actions{display:flex;gap:8px;align-items:center;justify-content:space-between}
+    .target span,.follow p{font-size:.82rem;line-height:1.35;color:var(--dim)}
+    .target span{text-align:right}
+    .target label,.target span{min-width:0}
+    .follow p.notice{margin:0 0 8px;padding:8px 10px;color:#ffcd97}
+    .message.follow textarea{padding:9px 11px;margin:8px 0;min-height:4.4rem;max-height:30dvh;scroll-margin:4rem}
+    .question-actions{margin-top:10px}
+    .question-actions .quiet{width:auto;padding-inline:9px;margin:0}
+    .question-actions .button{width:auto;min-width:0;min-height:46px;flex:1;gap:8px;justify-content:center}
+    @media(max-width:370px),(max-height:680px){
+      .thread header{padding-block:calc(env(safe-area-inset-top) + 2px) 2px}
+      .thread nav{padding-top:3px}
+      .topic{padding:5px 0}
+      .topic .quiet{font-size:.83rem;padding-inline:3px}
+      .turns article{padding:10px 12px}
+      .question-actions .button{font-size:.94rem;padding-inline:8px}
+    }
+    @media(max-height:510px){
+      .thread{min-height:0}
+      .conversation{flex-basis:6rem}
+      .compose.message.follow{padding-top:6px;padding-bottom:calc(env(safe-area-inset-bottom) + 5px)}
+      .question-actions{margin-top:6px}
+      .message.follow textarea{min-height:3.8rem;margin:6px 0}
     }
     """
 }

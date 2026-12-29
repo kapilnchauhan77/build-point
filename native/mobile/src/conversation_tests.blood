@@ -1,0 +1,107 @@
+namespace mobile
+
+test "Mobile conversations keep the chosen reply in context, apart from the submitted question" {
+    let view = wire.Response { thread: 9, role: "owner", before: 80, active_tasks: 1, title: "Test & review", lines: [
+        wire.Line { id: 80, kind: "user", body: "Start here" },
+        wire.Line { id: 81, kind: "guest", author: "codex", body: "Guest says `hello`" },
+        wire.Line { id: 82, kind: "assistant", author: "claude", body: "First answer" },
+        wire.Line { id: 83, kind: "assistant", author: "codex", body: "**Chosen answer**" },
+        wire.Line { id: 84, kind: "assistant", author: "codex", body: "Later answer" },
+    ] }
+    let owner = Owner { thread: 9, write: true, codex: "paired", claude: "other" }
+    let live = feed(view, "csrf", "", 1, .Feed, owner)
+    let history = live.split_once("Start here")?.after
+    assert history.split_once("Guest says")?.after.split_once("First answer")?.after
+        .split_once("Chosen answer")?.after.contains("Later answer")
+    assert live.contains("Show older messages") && live.contains("/mobile/review")
+    assert live.contains("http-equiv") && !live.contains("<textarea")
+    let draft = Form { line: 83, body: "\nAsk <only> **this**" }
+    for warning in ["", "Review expired", "Enter a message"] {
+        let page = quick_form(view, "csrf", draft, warning, owner, .AskCodex, 100)
+        assert page.contains("id=\"conversation\"") && page.contains("tabindex=\"0\"")
+        assert page.contains("aria-current=\"true\"") && page.contains("Reply #83")
+        let split = page.split_once("action=\"/mobile/ask-codex\"")?
+        assert split.before.contains("Start here") && split.before.contains("Guest says <code>hello</code>")
+        assert split.before.contains("<strong>Chosen answer</strong>") && !page.contains("Later answer")
+        assert !split.after.contains("Chosen answer") && split.after.contains("paired · Read only")
+        assert split.after.contains("name=\"line\" value=\"83\"") && split.after.contains("required autofocus")
+        assert split.after.contains(">\n\nAsk &lt;only&gt; **this**</textarea>") && split.after.contains("Review question")
+        assert split.after.contains("aria-describedby=\"account sharing\"")
+        if !warning.is_empty() { assert split.after.contains(warning) }
+        for hidden in ["http-equiv", "/mobile/older", "/mobile/reply", "/mobile/review", "/mobile/confirm",
+                       "name=\"write\"", "name=\"codex\"", "other · Read only", "<script"] {
+            assert !page.contains(hidden)
+        }
+    }
+    let other = quick_form(view, "csrf", draft, "", owner, .AskClaude)
+    assert !other.contains("textarea") && !other.contains("Start here")
+    let wrong = quick_form(view, "csrf", draft, "", Owner { thread: 8 }, .AskCodex)
+    assert !wrong.contains("textarea") && !wrong.contains("Chosen answer")
+    view.role = "contributor"
+    assert !quick_form(view, "csrf", draft, "", owner, .AskCodex).contains("textarea")
+    let guest = feed(view, "csrf", "", 1, .Paused)
+    assert guest.contains("<bdi>Host</bdi>") && guest.contains("Write a message")
+    assert !guest.contains("/mobile/reply") && !guest.contains("/mobile/review") && !guest.contains("paired")
+}
+
+test "Mobile reading formats common Markdown while treating source, URLs and HTML as text" {
+    let text = "## Check 猫\n\n1. **Build** `A < B`\n2. *Read* _logs_\n- call_this_once\n+ Run\n> Done\n"
+    let rendered = reading_text("$text```ts\n  let node = '<img src=x>';\n  **literal** & `code`\n```\nAfter")
+    assert rendered.contains("<h3>Check 猫</h3>") && rendered.contains("<ol><li value=\"1\">")
+    assert rendered.contains("<strong>Build</strong> <code>A &lt; B</code>")
+    assert rendered.contains("<em>Read</em> <em>logs</em>")
+    assert rendered.contains("<ul><li>call_this_once</li><li>Run</li></ul>")
+    assert rendered.contains("<blockquote>Done</blockquote>") && rendered.contains("class=\"language\">ts")
+    assert rendered.contains("<code>  let node = &#39;&lt;img src=x&gt;&#39;;\n  **literal** &amp; `code`\n</code></pre>")
+    assert rendered.contains("<p>After</p>") && !rendered.contains("<img")
+    let hostile = "</code><script>alert(1)</script><img src='//x'><form><textarea>"
+    let page = reading_text("**$hostile**\n![alt](https://x)\n[open](javascript:x)\n~~~<svg/onload=x>\n$hostile")
+    assert page.contains(html(hostile)) && page.contains("&lt;svg/onload=x&gt;")
+    assert page.contains("[open](javascript:x)") && page.contains("![alt](https://x)")
+    for tag in ["<script", "<svg", "<a ", "<form", "<textarea", "<img", "<style", "<iframe"] {
+        assert !page.contains(tag)
+    }
+    assert page.ends_with("</code></pre></div>")
+    let literal = preview("You", "**Command**\n`echo <x>`")
+    assert literal.contains("**Command**\n`echo &lt;x&gt;`") && !literal.contains("<code>")
+}
+
+test "Mobile formatting has bounded markup and a complete escaped fallback" {
+    for body in ["<p>\n".repeat(500), "<p>\r".repeat(500), "a".repeat(65_537)] {
+        let page = reading_text(body)
+        assert page == "<div class=\"text\" dir=\"auto\">${html(body)}</div>"
+    }
+    let runs = reading_text("`a` ".repeat(500))
+    assert runs.contains("<code>a</code>") && runs.contains("`a` `a` ")
+    assert reading_text("猫 **unfinished <b>").contains("猫 **unfinished &lt;b&gt;")
+    assert reading_text("````\n```\n````\n**ok**").contains("<code>```\n</code></pre><p><strong>ok</strong></p>")
+}
+
+test "Mobile read-only confirmation resolves the original answer even after new arrivals" {
+    let owner = Owner { thread: 2, project: 7, write: true, codex: "paired" }
+    let pending = Pending { id: "active", reply: 4, request: wire.Request {
+        op: "post_read_only", thread: 2, agents: ["codex"], codex_account: "paired", body: "Follow up" } }
+    let session = Session { id: "id", csrf: "csrf", issued: 2, owner: owner.clone(), pending: pending.clone() }
+    assert review_page_end(session, .Confirm, Form {}) == 5
+    let view = wire.Response { thread: 2, project: 7, role: "owner", lines: [
+        wire.Line { id: 4, kind: "assistant", author: "codex", body: "Visible only in the editor" },
+        wire.Line { id: 9, kind: "assistant", author: "codex", body: "Newer" }] }
+    assert current_question(view, owner, pending)
+    let review = confirmation(view, "csrf", pending)
+    assert review.contains("Following up on reply #4") && !review.contains("Visible only in the editor")
+    assert !review.contains("name=\"write\"") && !review.contains("http-equiv")
+    view.lines[0].kind = "guest"
+    assert !current_question(view, owner, pending)
+    view.lines[0].kind = "assistant"
+    view.lines[0].author = "claude"
+    assert !current_question(view, owner, pending)
+    view.lines[0].author = "codex"
+    pending.request.write = true
+    assert !current_question(view, owner, pending)
+    pending.request.write = false
+    owner.codex = "another"
+    assert !current_question(view, owner, pending)
+    owner.codex = "paired"
+    view.thread = 3
+    assert !current_question(view, owner, pending)
+}
