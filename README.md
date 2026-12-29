@@ -64,7 +64,9 @@ If you already have a line number, press Ctrl+J and type `src/main.py:96` in **F
 
 **Returning after a restart?** Choose **Reopen** in the thread header or press Ctrl+Shift+L. Build Point checks access and opens the current file read-only. For one local project at a time, the owner's profile remembers up to two relative file paths, content hashes and reading positions. These shortcuts can follow you to other threads in that project. **Files → Forget positions** clears the saved locations. Unsaved file edits are never part of this shortcut.
 
-To check a fix in a trusted writable project, choose **Checks** above the file. Review and run your command. Click the filename by **Project checks** to reopen the same lines. Look below the source for the last result. It describes an earlier run and can be out of date. **Back to check** restores the output and its selection. After saving a fix, press Ctrl+R to review the command again. Each new run still needs approval.
+To check a fix in a trusted writable project, choose **Checks** above the file. Review and run your command. Click the filename by **Project checks** to reopen the same lines. Look below the source for the last result. It describes an earlier run and can be out of date. **Back to check** restores the output and its selection.
+
+After editing the file, choose **Save & review** below the code to save and review the last command together. If the file is already saved, press Ctrl+R. When space permits, the review shows up to three saved lines around the cursor alongside the folder and arguments. Read the command and choose **Run check** to approve it once.
 
 When space allows, two earlier short runs appear side by side above the current result. Choose **Recent checks** or press Ctrl+Shift+H for the history in this thread. Quote a selection within a single result. The draft keeps the selected lines, normalizes line breaks to LF and leaves out the labels between runs. Check the output for secrets before sharing it.
 
