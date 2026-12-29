@@ -208,7 +208,7 @@ priv fn workspace(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) n
                 else if s.page == .Messages { search_messages_view(s, mut v, width) }
                 else {
                     v.scroll("panel-${heading(s)}", ui.Box { h: .Fill, gap: 15.0 }) { mut v =>
-                        panel(s, mut v)
+                        panel(s, mut v, width)
                     }
                 }
             }

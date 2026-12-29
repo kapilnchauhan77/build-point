@@ -142,8 +142,8 @@ priv fn new_login(s: State, mut v: ui.View<Msg>, provider_id: str, account: str)
         .HandoffLogin(provider_id.clone()), .Plain, .Hug, 29.0, true)
 }
 
-priv fn handoff_view(s: State, mut v: ui.View<Msg>) {
-    let info = fitted(mut v, s.handoff.label, 490.0, 13.0, ui.FACE_MONO)
+priv fn handoff_view(s: State, mut v: ui.View<Msg>, width: f32) {
+    let info = fitted(mut v, s.handoff.label, width - 40.0, 13.0, ui.FACE_MONO)
     label(mut v, "from", info, 13.0, PRIMARY, ui.FACE_MONO)
     if s.handoff.parallel {
         help(mut v, "private", "Copy this draft to an independent session. Agents can read the project only. The original stays unsent.")
@@ -157,9 +157,16 @@ priv fn handoff_view(s: State, mut v: ui.View<Msg>) {
         agent_choices(s, mut v)
     }
     if s.handoff.agents.contains("claude") || s.handoff.agents.contains("codex") {
-        v.row("identity", row(8.0)) { mut v =>
-            new_login(s, mut v, "claude", s.handoff.claude)
-            new_login(s, mut v, "codex", s.handoff.codex)
+        if width < 538.0 {
+            v.col("identity", ui.Box { gap: 4.0 }) { mut v =>
+                new_login(s, mut v, "claude", s.handoff.claude)
+                new_login(s, mut v, "codex", s.handoff.codex)
+            }
+        } else {
+            v.row("identity", row(8.0)) { mut v =>
+                new_login(s, mut v, "claude", s.handoff.claude)
+                new_login(s, mut v, "codex", s.handoff.codex)
+            }
         }
         help(mut v, "accounts", "Choose an account above to cycle through saved logins.")
     }

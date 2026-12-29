@@ -4,7 +4,7 @@ priv fn help(mut v: ui.View<Msg>, key: str, value: str) {
     label(mut v, key, value, 13.5, MUTED)
 }
 
-priv fn entry(s: State, mut v: ui.View<Msg>) {
+priv fn entry(s: State, mut v: ui.View<Msg>, width: f32) {
     let style = card(mut v)
     v.col("entry", ui.Box { gap: 14.0, style, pad: ui.Insets.all(20.0) }) { mut v =>
         match s.page {
@@ -41,7 +41,7 @@ priv fn entry(s: State, mut v: ui.View<Msg>) {
                 let spec = field(mut v)
                 v.field("topic", "Name this thread", s.title, spec, |move text| .Title(move text))
                 v.on_key(.Enter, ui.Mods {}, .CreateThread)
-                if preparing(s) { handoff_view(s, mut v) }
+                if preparing(s) { handoff_view(s, mut v, width) }
                 v.row("cta", row()) { mut v =>
                     if preparing(s) {
                         action(mut v, "create", "Create with draft", .Fixed(158.0), .CreateThread, .Primary, 38.0)
@@ -109,12 +109,16 @@ priv fn entry(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn tasks(s: State, mut v: ui.View<Msg>, data: wire.Response) {
+priv fn tasks(s: State, mut v: ui.View<Msg>, data: wire.Response, width: f32) {
+    let narrow = width < 614.0
     v.row("queue", row(8.0)) { mut v =>
         title(mut v, "count", "${total_active(data)} active", 19.0)
         gap(mut v, "gap")
         if s.page == .Tasks { action(mut v, "archive", "Archive…", .Fixed(102.0), .Show(.Archive), .Quiet) }
-        if s.page != .Fleet || s.aux.peer == "" { action(mut v, "wake", "Run queued tasks", .Fixed(155.0), .Wake) }
+        if s.page != .Fleet || s.aux.peer == "" {
+            if narrow && s.page == .Tasks { action(mut v, "wake", "Run queued", .Fixed(112.0), .Wake) }
+            else { action(mut v, "wake", "Run queued tasks", .Fixed(155.0), .Wake) }
+        }
     }
     if data.jobs.is_empty() { help(mut v, "empty", "No tasks yet. Select an agent when sending a message.") }
     if data.active_tasks > active_count(data.jobs) {
@@ -126,14 +130,24 @@ priv fn tasks(s: State, mut v: ui.View<Msg>, data: wire.Response) {
         v.col("job-${job.id}", ui.Box { gap: 7.0, style, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
             v.row("status", row(9.0)) { mut v =>
                 label(mut v, "provider", agent_label(job.agent), 14.0, agent_color(job.agent), ui.FACE_SEMIBOLD)
-                if job.account != "" { help(mut v, "account", short(job.account, 18)) }
+                if job.account != "" {
+                    let max = if narrow { width - 226.0 } else { width - 525.0 }
+                    let login = fitted(mut v, "@${job.account}", std.num.max(32.0, max), 13.5, ui.FACE_REGULAR)
+                    help(mut v, "account", login)
+                }
+                if narrow { gap(mut v, "right") }
                 label(mut v, "state", job.state, 13.0, status_color(job.state))
-                gap(mut v, "gap")
-                task_identity(s, mut v, job, remote)
-                if !remote && (job.state == "failed" || job.state == "expired") {
-                    action(mut v, "retry", "Retry", .Fixed(67.0), .Retry(job.id), .Active, 28.0)
-                } else if !remote && (job.state == "running" || job.state == "queued") {
-                    action(mut v, "cancel", "Cancel", .Fixed(75.0), .Cancel(job.id), .Danger, 28.0)
+                if !narrow {
+                    gap(mut v, "gap")
+                    task_identity(s, mut v, job, remote)
+                    task_controls(mut v, job, remote)
+                }
+            }
+            if narrow {
+                v.row("manage", ui.Box { gap: 5.0, h: .Fixed(28.0), align: .Center }) { mut v =>
+                    task_identity(s, mut v, job, remote)
+                    gap(mut v, "gap")
+                    task_controls(mut v, job, remote)
                 }
             }
             if s.page == .Fleet {
@@ -153,12 +167,24 @@ priv fn active_alias(s: State, provider_id: str) -> str {
     if name.is_empty() { "Default" } else { "@$name" }
 }
 
-priv fn panel(s: State, mut v: ui.View<Msg>) {
+priv fn task_controls(mut v: ui.View<Msg>, job: wire.Job, remote: bool) {
+    if remote { return }
+    if job.state == "failed" || job.state == "expired" {
+        action(mut v, "retry", "Retry", .Fixed(75.0), .Retry(job.id), .Active, 28.0)
+    } else if job.state == "running" || job.state == "queued" {
+        action(mut v, "cancel", "Cancel", .Fixed(75.0), .Cancel(job.id), .Danger, 28.0)
+    } else if job.state == "cancelled" {
+        // Leave the slot occupied so a repeated click cannot open the prompt.
+        v.spacer("dismissed", .Fixed(75.0), .Fixed(28.0))
+    }
+}
+
+priv fn panel(s: State, mut v: ui.View<Msg>, width: f32) {
     match s.page {
-        .Project | .Thread | .Join | .Browser => entry(s, mut v),
+        .Project | .Thread | .Join | .Browser => entry(s, mut v, width),
         .Share => sharing(s, mut v),
-        .Fleet => fleet_view(s, mut v),
-        .Tasks => tasks(s, mut v, s.snapshot),
+        .Fleet => fleet_view(s, mut v, width),
+        .Tasks => tasks(s, mut v, s.snapshot, width),
         .Accounts => profiles(s, mut v),
         .Tools => toolbox(s, mut v),
         .Extensions => extension_view(s, mut v),

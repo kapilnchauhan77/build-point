@@ -1,5 +1,29 @@
 namespace studio
 
+test "fleet refresh preserves controls under the pointer after cancellation and keeps new states" {
+    let s = State { page: .Fleet, project: 3, thread: 9, live: true, reload: false }
+    let a = wire.Job { id: 8, state: "running", project: 3, thread: 9 }
+    let b = wire.Job { id: 7, state: "running", project: 3, thread: 10 }
+    s.fleet = wire.Response { ok: true, jobs: [a.clone(), b.clone()] }
+    let cancelled = b.clone()
+    cancelled.state = "cancelled"
+    let q = wire.Request { op: "fleet" }
+    let reply = wire.Response { ok: true, jobs: [cancelled.clone(), a.clone()] }
+    assert receive(mut s, q, move reply, 5)
+    assert s.fleet.jobs[0].id == 8 && s.fleet.jobs[0].state == "running"
+    assert s.fleet.jobs[1].id == 7 && s.fleet.jobs[1].state == "cancelled"
+    let c = wire.Job { id: 9, state: "running" }
+    let other = [c.clone(), cancelled.clone(), a.clone()]
+    keep_task_positions(s.fleet.jobs, mut other)
+    assert other[0].id == 8 && other[1].id == 7 && other[2].id == 9
+    let fewer = [cancelled.clone(), c.clone()]
+    keep_task_positions(s.fleet.jobs, mut fewer)
+    assert fewer[0].id == 9 && fewer[1].id == 7
+    let empty: Vec<wire.Job> = []
+    keep_task_positions(s.fleet.jobs, mut empty)
+    assert empty.is_empty()
+}
+
 priv fn same_provider_jobs() -> wire.Response {
     wire.Response { ok: true, thread: 8, project: 2, jobs: [
         wire.Job { id: 7, thread: 8, project: 2, line: 20, agent: "review", state: "running" },

@@ -82,6 +82,18 @@ priv fn archive_changed(old: wire.Response, fresh: wire.Response) -> bool {
     false
 }
 
+// A cancellation updates the job timestamp. Refresh data in place while
+// Fleet is open so another job's Cancel cannot move under a second click.
+// Opening Fleet again starts with the normal most-recent-first ordering.
+priv fn keep_task_positions(old: Vec<wire.Job>, mut fresh: Vec<wire.Job>) {
+    for i in 0..std.num.min(old.len(), fresh.len()) {
+        if old[i].id == fresh[i].id { continue }
+        for j in 0..fresh.len() {
+            if old[i].id == fresh[j].id { fresh.swap(i, j); break }
+        }
+    }
+}
+
 priv fn jobs_changed(a: Vec<wire.Job>, b: Vec<wire.Job>) -> bool {
     if a.len() != b.len() { return true }
     for i in 0..a.len() {
@@ -323,6 +335,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
         },
         "fleet" => {
             if s.page != .Fleet || s.aux.peer != "" { return false }
+            if s.fleet.ok { keep_task_positions(s.fleet.jobs, mut r.jobs) }
             let changed = !connected || !s.fleet.ok || s.fleet.active_tasks != r.active_tasks ||
                 jobs_changed(s.fleet.jobs, r.jobs)
             s.fleet = move r

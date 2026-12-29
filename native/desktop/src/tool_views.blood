@@ -271,7 +271,7 @@ priv fn remote_job(data: wire.Response, job: wire.Job) -> str {
     "$project   /   $thread"
 }
 
-priv fn fleet_view(s: State, mut v: ui.View<Msg>) {
+priv fn fleet_view(s: State, mut v: ui.View<Msg>, width: f32) {
     v.row("hosts", row()) { mut v =>
         action(mut v, "local", "This computer", .Fixed(131.0), .Peer(""), if s.aux.peer.is_empty() { .Active } else { .Plain })
         for name in s.trusted {
@@ -283,5 +283,5 @@ priv fn fleet_view(s: State, mut v: ui.View<Msg>) {
         help(mut v, "source", "Read-only SSH view. Manage these tasks on the host.")
         if !s.fleet.ok { help(mut v, "loading", "No snapshot available yet."); return }
     }
-    tasks(s, mut v, s.fleet)
+    tasks(s, mut v, s.fleet, width)
 }
