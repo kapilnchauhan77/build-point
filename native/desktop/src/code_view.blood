@@ -87,56 +87,61 @@ priv fn code_paint_run(mut v: ui.View<Msg>, f: CodeFrame, part: CodeSlice, y: f3
     })
 }
 
-priv fn code_paint_row(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: CodeLine, part: CodeSlice,
-                       y: f32, font: ui.Font, mut spans: Vec<syntax.Span>) {
-    if part.value.is_empty() { return }
-    let lexer = row.lexer
+priv fn code_paint_tone(mut v: ui.View<Msg>, f: CodeFrame, part: CodeSlice, y: f32, a: u64, z: u64,
+                        tone: u32, ascii: bool, font: ui.Font, mixed: bool) {
     // Linux chooses one fallback per run. The CJK face lacks the bundled
     // supplementary emoji. Retain the host's caret offsets and shape each
     // supplementary cluster in the other face when a plain row mixes both.
-    if lexer.language is .Plain && east_asian(part.value) {
-        let first = 0u64
-        let i = 0u64
-        while i < part.value.len() {
+    if mixed {
+        let first = a
+        let i = a
+        while i < z {
             let end = part.value.next_grapheme(i)
             if part.value.byte(i) >= 0xf0 {
-                code_paint_run(mut v, f, part, y, first, i, TEXT, false, font)
+                code_paint_run(mut v, f, part, y, first, i, tone, false, font)
                 let left = f.gutter + v.measure_text(part.value[0..i], font)
                 if left < f.width - CODE_EDGE {
                     let _ = v.paint_text(part.value[i..end], ui.PaintText {
                         at: ui.Rect.new(left, y, f.width - CODE_EDGE - left, CODE_LINE),
-                        font: ui.Font.sized(CODE_SIZE, code_face()), color: rgb(TEXT),
+                        font: ui.Font.sized(CODE_SIZE, code_face()), color: rgb(tone),
                     })
                 }
                 first = end
             }
             i = end
         }
-        if first > 0 {
-            code_paint_run(mut v, f, part, y, first, part.value.len(), TEXT, false, font)
-            return
-        }
-    }
+        code_paint_run(mut v, f, part, y, first, z, tone, false, font)
+    } else { code_paint_run(mut v, f, part, y, a, z, tone, ascii, font) }
+}
+
+priv fn code_paint_row(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: CodeLine, part: CodeSlice,
+                       y: f32, font: ui.Font, mut spans: Vec<syntax.Span>, prepared: bool = false) {
+    if part.value.is_empty() { return }
+    let lexer = row.lexer
+    let mixed = lexer.language is .Plain && east_asian(part.value)
     let ascii = std.text.is_ascii(part.value)
     // Lex the original physical line so a wrap inside a string, comment or
     // token never changes its color. Only paint the visible byte range.
     let start_of_line = if row.number > 0 { row.logical_start } else { row.start }
     let end_of_line = if row.number > 0 { row.logical_end } else { row.end }
-    code_lex(mut lexer, b.doc.text()[start_of_line..end_of_line], mut spans)
+    if !prepared { code_lex(mut lexer, b.doc.text()[start_of_line..end_of_line], mut spans) }
     let start = 0u64
     let tone = TEXT
     for token in spans {
         if start_of_line + token.end <= part.start || token.tone is .Space { continue }
         if start_of_line + token.start >= part.end { break }
-        let next = code_tone(token.tone)
+        // Match and selection backgrounds need a high contrast foreground.
+        let selected = prepared && !b.range.empty() && start_of_line + token.start < b.range.end() &&
+            start_of_line + token.end > b.range.start()
+        let next = if selected { TEXT } else { code_tone(token.tone) }
         if next != tone {
             let at = code_byte(part, start_of_line + token.start)
-            code_paint_run(mut v, f, part, y, start, at, tone, ascii, font)
+            code_paint_tone(mut v, f, part, y, start, at, tone, ascii, font, mixed)
             start = at
             tone = next
         }
     }
-    code_paint_run(mut v, f, part, y, start, part.value.len(), tone, ascii, font)
+    code_paint_tone(mut v, f, part, y, start, part.value.len(), tone, ascii, font, mixed)
 }
 
 priv fn code_highlight(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: CodeLine, part: CodeSlice,
@@ -169,7 +174,7 @@ priv fn code_scrollbars(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame) {
 // A single stable field routes focus, native caret and IME. Its text mirrors
 // the current visible slice. Syntax and selection are painted once beneath
 // it. Other visible rows have no retained controls.
-priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame) needs { ui.WindowHost } {
+priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame, check_output: bool = false) needs { ui.WindowHost } {
     let line_font = ui.Font.sized(12.0, ui.FACE_MONO)
     line_font.align = .Right
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 13.0, 0.0, 1.0, f.height),
@@ -188,12 +193,23 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame) 
                 fill: rgb(PANEL) })
         }
         // Source offsets survive both horizontal clipping and soft wraps.
+        let color_log = check_output && b.read_only
         for band in b.bands {
             if row.start < band.start || row.start >= band.end { continue }
+            color_log = false // Preserve the history heading and command verbatim.
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 12.0, y, f.width - f.gutter, CODE_LINE),
                 fill: rgb(band.fill) })
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 12.0, y, 3.0, CODE_LINE), fill: rgb(band.color) })
             break
+        }
+        if color_log {
+            let start = if row.number > 0 { row.logical_start } else { row.start }
+            let end = if row.number > 0 { row.logical_end } else { row.end }
+            if check_output_spans(b.doc.text()[start..end], mut spans) {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 12.0, y, f.width - f.gutter, CODE_LINE),
+                    fill: rgb(0x321f25) })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 12.0, y, 3.0, CODE_LINE), fill: rgb(DANGER) })
+            }
         }
         let source_row = if row.number > 0 { row.number - 1 } else { i }
         if source_row < b.patch.len() {
@@ -208,7 +224,7 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame) 
         if !marked || i != f.active {
             if source_row < b.patch.len() { paint_diff_marks(mut v, f, b.patch[source_row], part, y, font) }
             code_highlight(mut v, b, f, row, part, y, font)
-            code_paint_row(mut v, b, f, row, part, y, font, mut spans)
+            code_paint_row(mut v, b, f, row, part, y, font, mut spans, color_log)
         }
         if i == f.active && active {
             let caret = code_byte(part, b.range.caret)
@@ -317,7 +333,7 @@ priv fn code_footer(b: CodeBuffer, mut v: ui.View<Msg>, f: CodeFrame) {
 }
 
 priv fn code_view(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, height: f32,
-                  hint: str = "Find in file") needs { ui.WindowHost } {
+                  hint: str = "Find in file", check_output: bool = false) needs { ui.WindowHost } {
     let bg = fill(mut v, CANVAS)
     v.col("code", ui.Box { h: .Fixed(height), style: bg }) { mut v =>
         if !b.supported {
@@ -331,7 +347,7 @@ priv fn code_view(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, hei
         let font = ui.Font.sized(CODE_SIZE, code_face())
         let cell = std.num.max(1.0, v.measure_text("0000000000", font) / 10.0)
         let f = code_frame(b, width, sheet, cell)
-        v.col("sheet", ui.Box { h: .Fixed(sheet) }) { mut v => code_sheet(b, mut v, host, f) }
+        v.col("sheet", ui.Box { h: .Fixed(sheet) }) { mut v => code_sheet(b, mut v, host, f, check_output) }
         code_footer(b, mut v, f)
     }
 }

@@ -1,0 +1,69 @@
+namespace studio
+
+test "only complete diagnostic prefixes accent a check line" {
+    let spans: Vec<syntax.Span> = []
+    for text in ["PASS A", "  PASSED café", "PASS\t税", "PASS"] {
+        assert !check_output_spans(text, mut spans)
+        assert spans[0].tone == .Addition && spans.len() <= 2
+    }
+    for text in ["FAIL B", "FAILED: B", "ERROR\tB", "AssertionError: B", "  error: B"] {
+        assert check_output_spans(text, mut spans) && spans[0].tone == .Deletion
+    }
+    for text in ["", " ", "0 failed", "2 of 4 passed", "errors", "error handling", "PASSAGE", "FAILURE",
+                 "log FAIL C", "user: PASS", "PASS💫", "Now passing   label", "1".repeat(90_000)] {
+        assert !check_output_spans(text, mut spans) && spans.is_empty()
+    }
+}
+
+test "check diagnostic offsets preserve decomposed text, tabs and file locations" {
+    let spans: Vec<syntax.Span> = []
+    let line = "\tFAIL\tcafé 仕様 test/é.py:13:9 / expected 50, got 7"
+    assert check_output_spans(line, mut spans)
+    let labels: Vec<str> = []
+    let last = 0u64
+    for span in spans {
+        assert span.start >= last && span.end <= line.len()
+        if span.tone != .Plain { labels.push(line[span.start..span.end].clone()) }
+        last = span.end
+    }
+    assert labels == ["FAIL", "test/é.py:13:9", "50", "7"]
+    assert spans[3].tone == .Plain && spans[4].tone == .Info && spans[6].tone == .Deletion
+    for token in ["12:34", "https://a.test:7", "note.py:3:4:5", "x.py:line", "abc:2"] {
+        assert !check_file_reference(token)
+    }
+    for plain in ["FAIL expected behavior", "ERROR worker got interrupted"] {
+        assert check_output_spans(plain, mut spans) && spans.len() == 2
+    }
+    let dense = "x".repeat(90_000)
+    assert check_output_spans("FAIL $dense", mut spans) && spans.len() == 2
+}
+
+test "failed references are physical and excerpts favor the failure without changing copy or quote" {
+    let s = check_sample()
+    let _ = check_sample_plan(mut s)
+    let issue = "FAIL\tqty café 仕様 src/cart.py:38 / expected 50, got 7"
+    let text = "PASS tax\r\n$issue\r\n1 of 2 passed\r\n"
+    check_finish(mut s, wire.CheckResponse { state: "failed", output: text.clone() })
+    assert s.check.runs[0].failure_line == 2
+    let run = s.check.runs[0]
+    assert run.tail[check_excerpt_offset(run, 1)].starts_with(issue)
+    assert check_excerpt_offset(run, 2) == 0 && check_excerpt_offset(run, 0) == 0
+    let wrapped = review_rows(s.review.buffer, 10)
+    assert wrapped.lines.len() > s.review.buffer.rows.len()
+    assert s.review.buffer.doc.text() == text && s.check.runs[0].output == text
+    let .Some(sel) = code_address(s.review.buffer, "2-2") else { assert false; return }
+    s.review.buffer.range = sel
+    event(mut s, check_cmd(s, .Copy))
+    assert s.copy_now == issue
+    event(mut s, check_cmd(s, .Quote))
+    assert s.page == .Chat && s.draft.contains("\n$issue\n") && !s.draft.contains("PASS tax") && s.pending.op.is_empty()
+}
+
+test "a marker cannot manufacture a failed outcome or full-log reference" {
+    for state in ["passed", "failed", "limit"] {
+        let s = check_sample()
+        let _ = check_sample_plan(mut s)
+        check_finish(mut s, wire.CheckResponse { state: state.clone(), output: "FAIL example\n", truncated: state == "failed" })
+        assert s.check.status == state && s.check.runs[0].failure_line == 0
+    }
+}

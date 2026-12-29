@@ -1,0 +1,131 @@
+namespace studio
+
+// Presentation only. The helper's exit status, never a word in its log,
+// determines the result. Match a complete leading token on a physical line.
+priv fn check_marker(line: str) -> syntax.Span {
+    let none = syntax.Span { start: 0, end: 0, tone: .Plain }
+    let i = 0u64
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') {
+        if i == 32 { return none }
+        i += 1
+    }
+    let start = i
+    while i < line.len() {
+        let c = line.byte(i)
+        if c == ' ' || c == '\t' || c == ':' || c == '\r' { break }
+        if i - start >= 16 { return none }
+        i += 1
+    }
+    let name = line[start..i]
+    let colon = i < line.len() && line.byte(i) == ':'
+    let tone = match name {
+        "PASS" | "PASSED" => syntax.Tone.Addition,
+        "FAIL" | "FAILED" | "ERROR" => syntax.Tone.Deletion,
+        "Error" | "error" | "AssertionError" | "panic" => if colon { syntax.Tone.Deletion } else { syntax.Tone.Plain },
+        _ => syntax.Tone.Plain,
+    }
+    syntax.Span { start, end: i, tone }
+}
+
+// Recognize a file:line or file:line:column, never a clock or URL.
+// This is text emphasis only. No link or file action is synthesized.
+priv fn check_file_reference(value: str) -> bool {
+    let .Ok(pair) = try value.split_once(":") else { return false }
+    if !pair.before.contains(".") || pair.before.ends_with(".") { return false }
+    let digits = 0u64
+    let column = false
+    for i in 0..pair.after.len() {
+        let c = pair.after.byte(i)
+        if c == ':' && !column && digits > 0 { column = true; digits = 0 }
+        else if c >= '0' && c <= '9' { digits += 1 }
+        else { return false }
+    }
+    digits > 0
+}
+
+// Spans are ordered UTF-8 byte ranges in the original line. The existing
+// code renderer clips them at soft wraps and projects tabs for painting.
+priv fn check_output_spans(line: str, mut spans: Vec<syntax.Span>) -> bool {
+    spans.clear()
+    let mark = check_marker(line)
+    if mark.tone == .Plain { return false }
+    spans.push(mark)
+    let failed = mark.tone == .Deletion
+    let last = mark.end
+    if failed && line.len() <= 2048 {
+        let pair = (line.contains("expected") || line.contains("Expected")) &&
+            (line.contains("got") || line.contains("actual") || line.contains("received"))
+        let at = mark.end
+        let next = syntax.Tone.Plain
+        while at < line.len() && spans.len() < 9 {
+            if line.byte(at) == ' ' || line.byte(at) == '\t' { at += 1; continue }
+            let start = at
+            while at < line.len() && line.byte(at) != ' ' && line.byte(at) != '\t' { at += 1 }
+            let end = at
+            if line.byte(end - 1) == ',' || line.byte(end - 1) == ':' { end -= 1 }
+            if end == start { continue }
+            let word = line[start..end]
+            let tone = next
+            next = .Plain
+            if pair && (word == "expected" || word == "Expected") { next = .Info; continue }
+            if pair && (word == "got" || word == "actual" || word == "received") { next = .Deletion; continue }
+            if tone == .Plain && word.contains(":") && check_file_reference(word) { tone = .Info }
+            if tone == .Plain { continue }
+            spans.push(syntax.Span { start: last, end: start, tone: .Plain })
+            spans.push(syntax.Span { start, end, tone })
+            last = end
+        }
+    }
+    if last < line.len() { spans.push(syntax.Span { start: last, end: line.len(), tone: .Plain }) }
+    failed
+}
+
+// Keep success quiet and leave the case name legible in compact summaries.
+priv fn check_excerpt(mut v: ui.View<Msg>, text: str, face: u8) {
+    let mark = check_marker(text)
+    if mark.tone == .Plain && face != POINT_CJK_MONO {
+        label(mut v, "excerpt", text, 13.0, TEXT, face)
+        return
+    }
+    v.row("excerpt", ui.Box { align: .Center }) { mut v =>
+        let at = 0u64
+        if mark.tone != .Plain {
+            label(mut v, "result", text[0..mark.end], 13.0, code_tone(mark.tone), face)
+            at = mark.end
+        }
+        // Match the selectable log's fallback for emoji next to CJK.
+        while at < text.len() {
+            let end = text.len()
+            let mono = face == POINT_CJK_MONO && text.byte(at) >= 0xf0
+            if face == POINT_CJK_MONO {
+                end = text.next_grapheme(at)
+                while end < text.len() && (text.byte(end) >= 0xf0) == mono { end = text.next_grapheme(end) }
+            }
+            label(mut v, "body-$at", text[at..end], 13.0, TEXT, if mono { code_face() } else { face })
+            at = end
+        }
+    }
+    v.describe(0u8, text)
+}
+
+// Record a physical line number once per complete failed run. Neither a
+// partial tail nor an unrelated command can supply a line reference.
+priv fn check_failure_line(b: CodeBuffer) -> u64 {
+    for i in 0..b.rows.len() {
+        let row = b.rows[i]
+        if check_marker(b.doc.text()[row.start..row.end]).tone == .Deletion { return i + 1 }
+    }
+    0
+}
+
+// A crowded card may have just one row. Prefer a visible failure over
+// the summary count below it, keeping all displayed rows contiguous.
+priv fn check_excerpt_offset(run: RunOutput, rows: u64) -> u64 {
+    if run.status != "failed" || rows == 0 || rows >= run.tail.len() { return 0 }
+    for i in 0..run.tail.len() {
+        if check_marker(run.tail[i]).tone == .Deletion {
+            return if i < rows { 0u64 } else { i + 1 - rows }
+        }
+    }
+    0
+}

@@ -109,7 +109,7 @@ priv fn check_history_view(s: State, mut v: ui.View<Msg>, width: f32, height: f3
         }
     }
     history_steps(s, mut v, width)
-    flow_sheet(b, mut v, s.host, width, height - 115.0, s.review.wrap, s.review.top, "Find across checks")
+    flow_sheet(b, mut v, s.host, width, height - 115.0, s.review.wrap, s.review.top, "Find across checks", true)
     let dense = b.bands.len() < s.check.history.entries.len()
     let hint = if selected { "Check for secrets before sharing output." }
         else if dense { "Select a check to read the full log." }
@@ -161,7 +161,7 @@ priv fn prior_checks(s: State, mut v: ui.View<Msg>, width: f32, room: f32) -> f3
             }
             for j in 0..count {
                 v.row("line-$j", ui.Box { h: .Fixed(20.0), align: .Center }) { mut v =>
-                    label(mut v, "excerpt", lines[j], 13.0, TEXT, source_face(lines[j]))
+                    check_excerpt(mut v, lines[j], source_face(lines[j]))
                 }
             }
         }

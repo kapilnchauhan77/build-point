@@ -12,6 +12,7 @@ priv struct RunOutput {
     truncated: bool = false
     output: str = ""
     tail: Vec<str> = []
+    failure_line: u64 = 0
     transition: CheckTransition = CheckTransition {}
 }
 
@@ -52,6 +53,9 @@ priv fn remember_run(mut s: State) {
     if check_text(s, s.serial) {
         run.output = s.review.buffer.doc.to_str()
         run.tail = check_tail(run.output, 8)
+        if run.status == "failed" && !run.truncated {
+            run.failure_line = check_failure_line(s.review.buffer)
+        }
     }
     if n != 0 { run.transition = check_transition(s.check.runs[n-1], run) }
     if n == CHECK_RUN_LIMIT { let _ = s.check.runs.remove(0) catch { std.NotFound => return } }
@@ -101,10 +105,10 @@ priv fn run_selector(s: State, mut v: ui.View<Msg>, width: f32) {
             let caption = if last { "Latest" } else if compact { "$number" } else { "Run $number" }
             let size = if compact && !last { 39.0 } else { 68.0 }
             action(mut v, "run-$i", caption, .Fixed(size), check_cmd(s, .Inspect(i)),
-                if i == c.shown { .Active } else { .Plain }, 28.0)
+                if i != c.shown { .Plain } else if run.status == "failed" { .Danger } else { .Active }, 28.0)
             let description = if number == 0 { "Latest attempt" } else { "Run $number" }
             let active = if i == c.shown { " · selected" } else { "" }
-            v.describe(0u8, "$description · ${check_outcome(run.status)}$active")
+            v.describe(if i == c.shown { ui.SELECTED } else { 0u8 }, "$description · ${check_outcome(run.status)}$active")
         }
     }
 }
@@ -154,12 +158,13 @@ priv fn run_summary(s: State, mut v: ui.View<Msg>, index: u64, width: f32, cap: 
             action(mut v, "open", see, .Fixed(111.0), move msg, .Quiet, 28.0)
             if card.paired { v.describe(0u8, state) }
         }
+        let offset = check_excerpt_offset(run, rows)
         for i in 0..rows {
-            let text = run.tail[rows - i - 1]
+            let text = run.tail[offset + rows - i - 1]
             let font = source_face(text)
             let line = fitted(mut v, text, width - 28.0, 13.0, font)
             v.row("prior-$i", ui.Box { h: .Fixed(card.line), align: .Center }) { mut v =>
-                label(mut v, "excerpt", line, 13.0, TEXT, font)
+                check_excerpt(mut v, line, font)
             }
         }
     }
