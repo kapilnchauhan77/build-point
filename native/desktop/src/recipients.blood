@@ -219,7 +219,8 @@ priv fn composer(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHos
     }
     let style = v.style(ui.Style { bg: .Some(rgb(PANEL)), border: .Some(rgb(0x41444d)), border_w: 1.0, radius: 15.0 })
     let compare: Option<SnippetPair> = if v.height() >= 520.0 && width >= 300.0 { snippet_pair(s) } else { .None }
-    let layout = draft_sizing(s, mut v, width, compare.is_some())
+    let offer = width >= 294.0 && v.height() >= 490.0 && cut_available(s)
+    let layout = draft_sizing(s, mut v, width, offer || compare.is_some())
     // If text is out of view, give Expand the label before secondary
     // actions. Below 412px the recipient chips have their own row.
     let label_expand = !s.expanded_draft && layout.lines.len() > layout.count &&
@@ -233,7 +234,8 @@ priv fn composer(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHos
     }
     v.col("composer-${s.thread}", ui.Box { gap: 3.0 }) { mut v =>
         context_view(s, mut v, width)
-        if compare is .Some(pair) { snippet_strip(mut v, pair, width, s.thread) }
+        if offer { cut_strip(s, mut v, width) }
+        else if compare is .Some(pair) { snippet_strip(mut v, pair, width, s.thread) }
         v.col("entry", ui.Box { style, gap: 8.0, pad: ui.Insets { top: 4.0, left: 5.0, right: 5.0, bottom: 9.0 } }) { mut v =>
             compose_field(s, mut v, message_hint(s), layout)
             if width < 412.0 {

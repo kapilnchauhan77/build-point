@@ -42,6 +42,7 @@ priv fn entry(s: State, mut v: ui.View<Msg>, width: f32) {
                 v.field("topic", "Name this thread", s.title, spec, |move text| .Title(move text))
                 v.on_key(.Enter, ui.Mods {}, .CreateThread)
                 if preparing(s) { handoff_view(s, mut v, width) }
+                else if cut_available(s) { cut_strip(s, mut v, width - 40.0) }
                 v.row("cta", row()) { mut v =>
                     if preparing(s) {
                         action(mut v, "create", "Create with draft", .Fixed(158.0), .CreateThread, .Primary, 38.0)

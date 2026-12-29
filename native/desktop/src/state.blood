@@ -40,6 +40,7 @@ priv enum Msg {
     Compose { thread: u64, edit: ComposeEdit },
     FocusComposer, RecoverDraft { thread: u64 },
     HideComparison { thread: u64 },
+    UseCut { thread: u64, ticket: u64, dismiss: bool = false },
     Name { text: str },
     Account { text: str }, Login { action: LoginAction },
     Address { text: str },
@@ -266,6 +267,7 @@ priv fn show(mut s: State, page: Page) {
     if page == .Files && (guest(s) || s.ended || s.project == 0) { return }
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
+        if page != .Thread || s.page != .Chat { s.editor.cut = ThreadCut {} }
         s.handoff = Handoff {}
         if review_page(s) { s.review = TextReview {} }
         if s.page == .Checks { leave_check(mut s) }
@@ -821,6 +823,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if line.id == id { s.copy_now = line.body.clone(); break }
         },
         .HideComparison { thread } => if thread == s.thread { s.editor.pin = SnippetPin {} },
+        .UseCut { thread, ticket, dismiss } => use_cut(mut s, thread, ticket, dismiss),
         .CopyPart { id, start, end } => for line in s.snapshot.lines {
             if line.id == id && start < end && end <= line.body.len() {
                 s.copy_now = slice_text(line.body, start, end)

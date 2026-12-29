@@ -17,6 +17,7 @@ priv struct ComposeMetrics {
 
 priv struct Composer {
     pin: SnippetPin = SnippetPin {}
+    cut: ThreadCut = ThreadCut {}
     issue: DraftIssue = .None
     // Sending starts a fresh composer. A later failure must not take it
     // over once the user has started the next message, even if now empty.
@@ -112,6 +113,7 @@ priv fn compose_range(s: State) -> ui.FieldSelection {
 }
 
 priv fn compose_sync(mut s: State, delta: ui.doc.EditDelta) {
+    s.editor.cut = ThreadCut {}
     track_snippet(mut s, delta)
     accept_edit(mut s)
     s.editor.started = true
@@ -217,7 +219,10 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
             } else if !(edit is .Scroll) { return }
         }
         let sel = compose_range(s)
-        if edit is .Paste | .Copy | .Cut { s.editor.typing = DraftTyping {} }
+        if edit is .Paste | .Copy | .Cut {
+            s.editor.typing = DraftTyping {}
+            s.editor.cut = ThreadCut {}
+        }
         if edit is .Paste {
             close_context(mut s)
             let clip = ui.engine.host_clipboard_read(s.host)
@@ -231,7 +236,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
             let ok = ui.engine.host_clipboard_write(s.host, s.draft[sel.start()..sel.end()])
             if !ok && edit is .Cut { reject_edit(mut s, .Cut) }
             else if !ok { s.notice = "Clipboard unavailable." }
-            else if edit is .Cut { compose_edit(mut s, thread, .Delete { span: sel }) }
+            else if edit is .Cut { remove_cut(mut s, thread, sel) }
             return
         }
     }

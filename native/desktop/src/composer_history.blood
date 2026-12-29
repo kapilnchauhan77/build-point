@@ -16,6 +16,7 @@ priv struct DraftStep {
     count: u8 = 1
     backward: bool
     matched: bool = false
+    cut: bool = false
 }
 
 priv struct DraftHistory {
@@ -72,7 +73,10 @@ priv fn replay_draft(mut s: State, redo: bool) {
         // replacement joined a neighboring grapheme. Keep a caret on redo.
         // When the first key matched, the restored grapheme is just
         // before the splice. Read its boundary after undoing the suffix.
-        if !redo && delta.deleted_len > 0 && (delta.inserted_len > 0 || step.matched) {
+        // A native cut removes a deliberate selection. Restore its direction
+        // even if no text replaced it, without selecting an undone Backspace.
+        let selection = delta.inserted_len > 0 && (step.cut || delta.deleted_len > 0)
+        if !redo && (selection || (step.matched && delta.deleted_len > 0)) {
             let start = if step.matched { std.text.prev_grapheme(s.draft, delta.at) } else { delta.at }
             if step.backward { s.editor.range.caret = start }
             else { s.editor.range.anchor = start }

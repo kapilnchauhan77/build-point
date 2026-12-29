@@ -81,7 +81,8 @@ priv fn draft_sizing(s: State, mut v: ui.View<Msg>, width: f32, extra: bool = fa
         return compose_size(s, mut v, width - 10.0, std.num.min(rows, cap), metrics)
     }
     let preview = if replacement_preview(s, height) { 33.0 } else { 0.0 }
-    let available = std.num.max(90.0, room - 45.0 - preview)
+    let cut = if extra && cut_available(s) { 36.0 } else { 0.0 }
+    let available = std.num.max(90.0, room - 45.0 - preview - cut)
     let rows = ((available - 2.0 * metrics.inset) / metrics.line).to_u64()
     let layout = compose_size(s, mut v, width - 10.0, rows, metrics)
     layout.height = available

@@ -1,0 +1,76 @@
+namespace studio
+
+// The offer is local to this editor. Only a successful native cut populates
+// it. Never sample another application's clipboard, store it in preferences,
+// or use the contents of a private draft as a shared thread title.
+priv struct ThreadCut {
+    ticket: u64 = 0
+    project: u64 = 0
+    body: str = ""
+}
+
+priv fn remove_cut(mut s: State, thread: u64, span: ui.FieldSelection) {
+    let local = !guest(s) && s.remote.is_empty() && !s.ended && s.project != 0 &&
+        s.thread == thread && s.editor.marked.is_empty() && !span.empty()
+    let body = if local { s.draft[span.start()..span.end()].clone() } else { "" }
+    let before = s.draft.len()
+    compose_edit(mut s, thread, .Delete { span })
+    if span.empty() || s.draft.len() + (span.end() - span.start()) != before { return }
+    let cursor = s.editor.history.cursor
+    if cursor > 0 { s.editor.history.steps[cursor - 1].cut = true }
+    if local && !body.trim().is_empty() {
+        s.editor.cut = ThreadCut { project: s.project, ticket: s.editor.revision, body: move body }
+    }
+}
+
+priv fn cut_available(s: State) -> bool {
+    let cut = s.editor.cut
+    !cut.body.is_empty() && cut.project == s.project && cut.ticket != 0 &&
+        !guest(s) && s.remote.is_empty() && can_post(s) && !s.ended &&
+        s.editor.issue == .None && s.editor.marked.is_empty() && !draft_finding(s) &&
+        !s.nav.search && !context_open(s) && s.held.is_empty() &&
+        (s.page == .Chat || (s.page == .Thread && s.handoff.project == 0))
+}
+
+priv fn side_title(s: State) -> str {
+    let number = 1u64
+    for thread in s.catalog.threads {
+        if thread.project == s.project { number += 1 }
+    }
+    loop {
+        let title = "Side note $number"
+        let taken = for thread in s.catalog.threads {
+            if thread.project == s.project && thread.title == title { break true }
+        } else { false }
+        if !taken { return title }
+        number += 1
+    }
+}
+
+priv fn use_cut(mut s: State, thread: u64, ticket: u64, dismiss: bool) {
+    if s.thread != thread || s.editor.cut.ticket != ticket || !cut_available(s) { return }
+    if dismiss { s.editor.cut = ThreadCut {}; return }
+    if locked(s) { return }
+    let title = if s.page == .Thread && !s.title.trim().is_empty() { s.title.trim().clone() } else { side_title(s) }
+    let body = s.editor.cut.body.clone()
+    s.editor.cut = ThreadCut {}
+    show(mut s, .Thread)
+    s.title = move title
+    s.handoff = Handoff { project: s.project, source: s.thread,
+        label: "Cut text · ${body.len()} bytes", body: move body }
+    create_thread(mut s)
+}
+
+priv fn cut_strip(s: State, mut v: ui.View<Msg>, width: f32) {
+    let ticket = s.editor.cut.ticket
+    v.row("thread-cut", ui.Box { gap: 6.0, h: .Fixed(33.0), align: .Center }) { mut v =>
+        let caption = if width < 270.0 { "Use cut text" } else { "New thread with cut text" }
+        command_button(mut v, "move", "square-pen", caption, .UseCut { thread: s.thread, ticket }, .Active, .Hug, 32.0)
+        if width >= 428.0 {
+            label(mut v, "note", "Private draft · ${s.editor.cut.body.len()} bytes", 12.0, SUBTLE)
+        }
+        gap(mut v, "gap")
+        if width >= 570.0 { label(mut v, "key", shortcut("Shift+D"), 12.0, SUBTLE) }
+        icon_button(mut v, "hide", "x", "Dismiss cut text", .UseCut { thread: s.thread, ticket, dismiss: true }, .Quiet, 32.0, 15.0)
+    }
+}

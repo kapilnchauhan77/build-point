@@ -1,0 +1,115 @@
+namespace studio
+
+priv fn sample_cut() -> State {
+    let s = State { project: 8, thread: 4, targets: ["review"], codex: "desk", claude: "desk" }
+    s.snapshot = wire.Response { ok: true, project: 8, thread: 4, grants: [wire.Grant { id: 5 }] }
+    s.catalog.threads = [wire.Thread { project: 8, id: 4, title: "Side note 2" }]
+    compose_edit(mut s, 4, .Insert("Keep both\nConfidential · 北\nNext line"))
+    s.editor.range = ui.FieldSelection { anchor: "Keep both\nConfidential · 北\n".len(), caret: 10 }
+    let sel = compose_range(s)
+    remove_cut(mut s, 4, sel)
+    s
+}
+
+test "thread cut uses a neutral title and restores the original without sending" {
+    let s = sample_cut()
+    let ticket = s.editor.cut.ticket
+    assert cut_available(s) && s.draft == "Keep both\nNext line"
+    assert s.pending.op.is_empty() && ticket != 0
+    compose_edit(mut s, 4, .Blur)
+    event(mut s, .UseCut { thread: 4, ticket: ticket, dismiss: false })
+    let q = next_request(mut s, 0)
+    assert q.op == "fork_draft" && q.title == "Side note 3" && q.body == "Confidential · 北\n"
+    assert q.thread == 4 && q.project == 8 && q.token.is_empty() && q.agents.is_empty()
+    assert q.claude_account.is_empty() && q.codex_account.is_empty() && !q.write
+    event(mut s, .UseCut { thread: 4, ticket: ticket, dismiss: false })
+    assert s.pending.op.is_empty()
+    assert receive(mut s, q, wire.Response { ok: true, project: 8, thread: 7, draft_version: 1 }, 10)
+    assert s.thread == 7 && s.draft == q.body && s.targets.is_empty() && s.snapshot.grants.is_empty()
+    assert !cut_available(s)
+    switch_to(mut s, 8, 4)
+    assert s.draft == "Keep both\nNext line" && s.targets == ["review"] && !cut_available(s)
+    compose_edit(mut s, 4, .Undo)
+    assert s.draft == "Keep both\nConfidential · 北\nNext line" && s.pending.op.is_empty()
+}
+
+test "thread cut respects an explicit title and ordinary thread creation" {
+    let s = sample_cut()
+    let ticket = s.editor.cut.ticket
+    event(mut s, .NewThread(8))
+    assert cut_available(s) && !preparing(s) && s.title.is_empty()
+    event(mut s, .Title("Team note"))
+    event(mut s, .UseCut { thread: 4, ticket: ticket, dismiss: false })
+    assert s.pending.op == "fork_draft" && s.pending.title == "Team note" && s.pending.agents.is_empty()
+    let blank = sample_cut()
+    event(mut blank, .NewThread(8))
+    event(mut blank, .Title("Empty"))
+    event(mut blank, .CreateThread)
+    assert blank.pending.op == "thread" && blank.pending.body.is_empty()
+}
+
+test "thread cut cannot be replayed across edits authority changes or stale clicks" {
+    for mode in ["undo", "type", "guest", "remote", "archived", "busy", "dismiss", "other", "stale", "ended", "preedit"] {
+        let s = sample_cut()
+        let ticket = s.editor.cut.ticket
+        if mode == "undo" { compose_edit(mut s, 4, .Undo) }
+        if mode == "type" { compose_edit(mut s, 4, .Insert("edit")) }
+        if mode == "guest" { s.token = "contributor"; s.live = true; s.snapshot.role = "contributor" }
+        if mode == "remote" { s.remote = "remote" }
+        if mode == "archived" { s.deferred_archive = true }
+        if mode == "busy" { s.busy = "post" }
+        if mode == "dismiss" { event(mut s, .UseCut { thread: 4, ticket: ticket, dismiss: true }) }
+        if mode == "ended" { s.ended = true }
+        if mode == "preedit" { s.editor.marked = "文" }
+        let thread_id = if mode == "other" { 8u64 } else { 4u64 }
+        let stamp = if mode == "stale" { ticket + 1 } else { ticket }
+        event(mut s, .UseCut { thread: thread_id, ticket: stamp, dismiss: false })
+        assert s.pending.op.is_empty() && s.handoff.body.is_empty() && s.page == .Chat
+    }
+}
+
+test "thread cut ignores whitespace and never exports a guest selection" {
+    for local in [true, false] {
+        let s = State { thread: 5, project: 4 }
+        if !local { s.token = "guest"; s.live = true; s.snapshot.role = "contributor" }
+        compose_edit(mut s, 5, .Insert(if local { "  \n " } else { "private note" }))
+        let pick = ui.FieldSelection { anchor: 0, caret: s.draft.len() }
+        remove_cut(mut s, 5, pick)
+        assert !cut_available(s) && s.editor.cut.body.is_empty() && s.draft.is_empty()
+    }
+}
+
+test "thread cut can move an entire local draft and undo it on return" {
+    let s = State { thread: 4, project: 8 }
+    let body = "👩‍💻 Ready for a private review.\nNext line."
+    compose_edit(mut s, 4, .Insert(body.clone()))
+    let pick = ui.FieldSelection { anchor: body.len(), caret: 0 }
+    s.editor.range = pick
+    remove_cut(mut s, 4, pick)
+    assert s.draft.is_empty() && cut_available(s)
+    let ticket = s.editor.cut.ticket
+    event(mut s, .UseCut { thread: 4, ticket })
+    let q = next_request(mut s, 0)
+    assert q.body == body && q.title == "Side note 1" && q.agents.is_empty()
+    assert receive(mut s, q, wire.Response { ok: true, project: 8, thread: 7, draft_version: 1 }, 10)
+    switch_to(mut s, 8, 4)
+    assert s.draft.is_empty() && !cut_available(s)
+    compose_edit(mut s, 4, .Undo)
+    assert s.draft == body && s.editor.range.anchor == body.len() && s.editor.range.caret == 0
+}
+
+test "thread cut restores a forward selection and keeps undo of Backspace collapsed" {
+    let s = State { project: 8, thread: 4 }
+    compose_edit(mut s, 4, .Insert("ABCD"))
+    let span = ui.FieldSelection { anchor: 1, caret: 3 }
+    s.editor.range = span
+    remove_cut(mut s, 4, span)
+    assert s.draft == "AD"
+    compose_edit(mut s, 4, .Undo)
+    assert s.draft == "ABCD" && s.editor.range.anchor == 1 && s.editor.range.caret == 3
+    compose_edit(mut s, 4, .Redo)
+    assert s.draft == "AD" && s.editor.range.empty()
+    compose_edit(mut s, 4, .Delete { span: ui.FieldSelection { anchor: 0, caret: 1 } })
+    compose_edit(mut s, 4, .Undo)
+    assert s.draft == "AD" && s.editor.range.empty() && s.editor.range.caret == 1
+}

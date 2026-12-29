@@ -300,6 +300,10 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     }
     v.key(.Char('k'), mods, .Palette)
     v.key(.Char('n'), mods, .NewThread(s.project))
+    if cut_available(s) {
+        v.key(.Char('d'), ui.Mods { cmd: true, shift: true },
+            .UseCut { thread: s.thread, ticket: s.editor.cut.ticket })
+    }
     v.key(.Char('o'), mods, .Show(.Project))
     v.key(.Char(','), mods, .Show(.Accounts))
     let cycle = if std.os.macos() { ui.Mods { ctrl: true } } else { primary_mod() }
