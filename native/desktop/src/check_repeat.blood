@@ -17,8 +17,18 @@ priv fn repeat_count(s: State) -> u64 {
     count
 }
 
+// Switching conversations drops the full transcript. An approved project
+// command can still show the same bounded, owner-only status trail as Files.
+priv fn repeat_project_marks(s: State) -> bool {
+    let c = s.check
+    c.runs.is_empty() && !s.recent_command.marks.is_empty() &&
+        (c.phase == .Preparing || (c.phase == .Ready && check_text(s, s.serial))) &&
+        s.live && check_current(s, s.serial) && same_project_command(s, c) && !history_open(s)
+}
+
 priv fn can_focus_run(s: State) -> bool {
-    check_can_run(s) && !s.nav.drawer && s.resume_after.is_none() && repeat_count(s) > 0
+    check_can_run(s) && !s.nav.drawer && s.resume_after.is_none() &&
+        (repeat_count(s) > 0 || repeat_project_marks(s))
 }
 
 // Old output must never evict an argument that would otherwise be visible.

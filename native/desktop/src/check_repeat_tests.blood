@@ -146,6 +146,63 @@ test "repeat review never draws old output across a changed command, thread, per
     }
 }
 
+test "repeat review after a thread switch shows only project marks and still requires separate approval" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 620.0, 941.0] {
+            let s = history_fixture(1)
+            assert s.check.runs[0].output.contains("Café")
+            event(mut s, .Open { id: 11, project: 1 })
+            event(mut s, .Show(.Checks))
+            event(mut s, check_cmd(s, .ReviewLast))
+            assert repeat_project_marks(s) && repeat_count(s) == 0 && !can_focus_run(s)
+            let p = check_sample_plan(mut s)
+            assert repeat_project_marks(s) && can_focus_run(s) && !has_checks(s)
+            let w = ui.Scene.open<Msg>(4096, width, 605.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let root = review_parent(s)
+            let row = root.child("details")
+            let .Some(prior) = w.rect_of(row.child("project-marks").child("mark-0")) else { assert false; return }
+            let .Some(next) = w.rect_of(row.child("plan")) else { assert false; return }
+            let .Some(sheet) = w.rect_of(root.child("code").child("sheet")) else { assert false; return }
+            assert prior.right() < next.x && next.right() <= width && prior.bottom() < sheet.y
+            assert w.rect_of(root.child("prior")).is_none() && s.check.runs.is_empty()
+            assert p.displayed == s.review.buffer.doc.text() && !p.displayed.contains("Café")
+            for _ in 0..2 {
+                w.input_with(mut s, .Key { key: .Char('r'), mods: primary_mod() }, check_window_test_draw, composer_test_on)
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+                assert w.focused() == root.child("confirm").child("run") && !check_authorize(s, mut p, 400)
+            }
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+            assert !check_authorize(s, mut p, 420)
+            w.input_with(mut s, .Key { key: .Space }, check_window_test_draw, composer_test_on)
+            assert check_authorize(s, mut p, 500) && !check_authorize(s, mut p, 501)
+            assert !repeat_project_marks(s) && s.copy_now.is_empty() && s.pending.op.is_empty()
+        }
+    }
+}
+
+test "repeat review rejects project marks when the command, target or owner changes" {
+    for i in 0..8 {
+        let s = history_fixture(1)
+        event(mut s, .Open { id: 11, project: 1 })
+        event(mut s, .Show(.Checks))
+        event(mut s, check_cmd(s, .ReviewLast))
+        let _ = check_sample_plan(mut s)
+        assert repeat_project_marks(s)
+        if i == 0 { s.thread = 88 }
+        if i == 1 { s.recent_command.owner = "another" }
+        if i == 2 { s.check.timeout_ms = 60_000 }
+        if i == 3 { s.recent_command.text = "another" }
+        if i == 4 { s.recent_command.folder = "/elsewhere" }
+        if i == 5 { s.serial += 1 }
+        if i == 6 { s.recent_command.marks = [] }
+        if i == 7 { s.remote = "remote" }
+        assert !repeat_project_marks(s) && !can_focus_run(s)
+    }
+}
+
 test "repeat review keeps the entire plan viewport for long arguments and drops focus shortcuts during search or expiry" {
     provide { ui.WindowHost } {
         let s = check_sample()
