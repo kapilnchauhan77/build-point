@@ -21,6 +21,48 @@ priv fn review_title(s: State) -> str {
     ""
 }
 
+priv fn review_compact(width: f32) -> bool { width < 610.0 }
+
+// Keep the document controls separate from actions that use the selection.
+// Both rows remain outside the scrolled text, including while Find is open.
+priv fn review_compact_header(s: State, mut v: ui.View<Msg>, width: f32) {
+    let r = s.review
+    let b = r.buffer
+    let quote = s.page == .Detail && can_post(s)
+    let links = !guest(s) && r.links > 0
+    v.row("toolbar", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
+        let name = review_title(s)
+        let display = fitted(mut v, name, width - 186.0, 16.0, ui.FACE_SEMIBOLD)
+        title(mut v, "identity", display, 16.0)
+        v.describe(0u8, name)
+        gap(mut v, "gap")
+        if r.show_links {
+            command_button(mut v, "text", "arrow-left", "Message text", review_cmd(s, .Links), .Active, .Hug, 32.0)
+            return
+        }
+        command_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
+            if b.finding { .Active } else { .Quiet }, .Hug, 32.0)
+        command_button(mut v, "wrap", "wrap-text", "Wrap", review_cmd(s, .Wrap),
+            if r.wrap { .Active } else { .Quiet }, .Hug, 32.0)
+    }
+    if r.show_links { return }
+    v.row("tools", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
+        if links { command_button(mut v, "links", "", "Links ${r.links}", review_cmd(s, .Links), .Quiet, .Hug, 32.0) }
+        if quote {
+            command_button(mut v, "quote", "", if b.range.empty() { "Quote" } else { "Add to draft" },
+                review_cmd(s, .Quote), .Quiet, .Hug, 32.0)
+        }
+        if !quote && !links {
+            let bytes = if b.range.empty() { "${b.doc.len()} bytes" }
+                else { "${b.range.end() - b.range.start()} bytes selected" }
+            label(mut v, "length", bytes, 12.0, MUTED)
+        }
+        gap(mut v, "gap")
+        command_button(mut v, "copy", "copy", if b.range.empty() { "Copy all" } else { "Copy selection" },
+            review_cmd(s, .Copy), .Plain, .Hug, 32.0, true)
+    }
+}
+
 priv fn review_header(s: State, mut v: ui.View<Msg>, width: f32) {
     let r = s.review
     let b = r.buffer
@@ -59,37 +101,95 @@ priv fn review_header(s: State, mut v: ui.View<Msg>, width: f32) {
     }
 }
 
-priv fn review_delivery(s: State, mut v: ui.View<Msg>, width: f32) {
+priv fn review_route(s: State, width: f32) -> Vec<str> {
+    let destination = if s.page == .Detail && s.targets.is_empty() { "No agents selected" } else { recipients(s) }
+    let columns = std.num.max(30u64, ((width - 24.0) / 8.4).to_u64())
+    if review_compact(width) && destination.len() > columns {
+        // Keep each provider beside its alias when both will not fit.
+        destination = destination.replace("  ·  ", "\n")
+    }
+    let route = if guest(s) { destination.clone() }
+        else if review_compact(width) { "$destination\n${project_name(s, s.project)}  ·  ${thread_name(s, s.thread)}" }
+        else { "${project_name(s, s.project)}  ·  $destination" }
+    wrap(route, columns, route.len() + 1)
+}
+
+priv fn review_route_height(width: f32, count: u64, room: f32) -> f32 {
+    if !review_compact(width) { return 40.0 }
+    // Let long names use spare height, while keeping room for the document.
+    let rows = (std.num.max(20.0f32, room - 125.0) / 20.0).to_u64()
+    20.0 * std.num.min(count, rows).to_f32()
+}
+
+priv fn review_access(s: State) -> str {
+    if s.targets.is_empty() || guest(s) { return "" }
+    if approval_mode(s) == .Some(true) { return "Codex can edit this project." }
+    if approval_mode(s).is_none() && (s.page == .Detail || s.targets.contains("codex")) {
+        return "Project access not verified."
+    }
+    "Read-only access to project files."
+}
+
+priv fn review_delivery_height(s: State, width: f32) -> f32 {
+    if !review_compact(width) { return 118.0 }
+    // Agent chips, gap after the route, audience, access warning and confirmation.
+    let audience = if s.page == .Detail { 36.0f32 } else { 20.0f32 }
+    let access = if review_access(s).is_empty() { 0.0f32 } else { 28.0f32 }
+    40.0 + 8.0 + audience + 8.0 + access + 44.0
+}
+
+priv fn review_delivery(s: State, mut v: ui.View<Msg>, width: f32, lines: Vec<str>, route: f32) {
+    let compact = review_compact(width)
+    let overflow = compact && lines.len().to_f32() * 20.0 > route
     let approving = s.page == .Detail
     let write = approval_mode(s) == .Some(true)
     v.row("agents", ui.Box { h: .Fixed(32.0), gap: 6.0, align: .Center }) { mut v =>
-        label(mut v, "label", if approving { "Ask agents" } else { "Send to" }, 13.0, MUTED, ui.FACE_MEDIUM)
+        if !overflow {
+            label(mut v, "label", if approving { "Ask agents" } else { "Send to" }, 13.0, MUTED, ui.FACE_MEDIUM)
+        }
         if guest(s) && s.snapshot.agents.is_empty() { label(mut v, "team", "Thread participants", 13.0, TEXT) }
         else { agent_choices(s, mut v) }
         gap(mut v, "gap")
-        if s.targets.is_empty() && !approving { badge(mut v, "note", "Note only") }
+        if overflow { label(mut v, "more", "Scroll route ↓", 12.0, BLUE) }
+        if !compact && s.targets.is_empty() && !approving { badge(mut v, "note", "Note only") }
     }
-    let destination = if approving && s.targets.is_empty() { "No agents selected" } else { recipients(s) }
-    let route = if guest(s) { destination.clone() } else { "${project_name(s, s.project)}  ·  $destination" }
-    let columns = std.num.max(30u64, ((width - 24.0) / 8.4).to_u64())
-    let lines = wrap(route, columns, route.len() + 1)
-    v.scroll("route", ui.Box { h: .Fixed(40.0), gap: 2.0 }) { mut v =>
+    v.scroll("route", ui.Box { h: .Fixed(route), gap: 2.0 }) { mut v =>
         for i in 0..lines.len() { label(mut v, "name-$i", lines[i], 13.0, TEXT, ui.FACE_MONO) }
     }
-    let audience = if approving { "Agents use your host and accounts. Everyone in the thread can read their replies." }
-        else if guest(s) || !s.snapshot.grants.is_empty() { "Everyone with thread access can read this message and its replies." }
-        else if s.targets.is_empty() { "No agent will run when you post this note." }
-        else { "Selected agents receive the full message." }
-    v.row("scope", ui.Box { h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
-        icon(mut v, "who", if approving || guest(s) || !s.snapshot.grants.is_empty() { "users" } else { "message-square" }, 14.0, MUTED)
-        label(mut v, "audience", audience, 12.5, MUTED)
+    if compact {
+        let shared = guest(s) || !s.snapshot.grants.is_empty()
+        let visibility = if approving { "Everyone in this thread can read their replies." }
+            else if shared { "Everyone here can read this post and replies." }
+            else if s.targets.is_empty() { "No agent will run when you post this note." }
+            else { "Selected agents receive the full message." }
+        v.col("scope", ui.Box { h: .Fixed(if approving { 36.0 } else { 20.0 }), gap: 2.0 }) { mut v =>
+            if approving { label(mut v, "host", "Agents use your host and accounts.", 12.5, MUTED) }
+            label(mut v, "audience", visibility, 12.5, MUTED)
+        }
+        let access = review_access(s)
+        if !access.is_empty() {
+            let ink = if write || approval_mode(s).is_none() { WARNING } else { TEXT }
+            v.row("access", ui.Box { h: .Fixed(20.0), gap: 6.0, align: .Center }) { mut v =>
+                icon(mut v, "warning", if write { "triangle-alert" } else { "lock" }, 15.0, ink)
+                label(mut v, "mode", access, 13.0, ink, ui.FACE_MEDIUM)
+            }
+        }
+    } else {
+        let audience = if approving { "Agents use your host and accounts. Everyone in the thread can read their replies." }
+            else if guest(s) || !s.snapshot.grants.is_empty() { "Everyone with thread access can read this message and its replies." }
+            else if s.targets.is_empty() { "No agent will run when you post this note." }
+            else { "Selected agents receive the full message." }
+        v.row("scope", ui.Box { h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
+            icon(mut v, "who", if approving || guest(s) || !s.snapshot.grants.is_empty() { "users" } else { "message-square" }, 14.0, MUTED)
+            label(mut v, "audience", audience, 12.5, MUTED)
+        }
     }
+    let block = review_block(s)
     v.row("actions", ui.Box { h: .Fixed(36.0), gap: 10.0, align: .Center }) { mut v =>
-        command_button(mut v, "back", "arrow-left", if approving { "Back" } else { "Back to editor" }, .Back, .Quiet)
+        command_button(mut v, "back", "arrow-left", if approving || (compact && !block.is_empty()) { "Back" } else { "Back to editor" }, .Back, .Quiet)
         gap(mut v, "gap")
-        let block = review_block(s)
         if !block.is_empty() { label(mut v, "why", block, 13.0, MUTED, ui.FACE_MEDIUM); return }
-        if write {
+        if write && !compact {
             icon(mut v, "warning", "triangle-alert", 15.0, WARNING)
             label(mut v, "write", "Codex can edit this project.", 13.0, WARNING, ui.FACE_MEDIUM)
         }
@@ -113,20 +213,25 @@ priv fn review_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
     // Fixed chrome keeps Back and the explicit confirmation outside the
     // virtualized document, including at the minimum window size.
     let height = v.height() - 98.0 - 42.0 - if s.notice.is_empty() { 0.0 } else { 47.0 }
-    if delivery { height -= 158.0 }
+    let lines = if delivery { review_route(s, width) } else { [] }
+    if review_compact(width) { height -= 42.0 }
+    if delivery { height -= review_delivery_height(s, width) }
+    let route = if delivery { review_route_height(width, lines.len(), height) } else { 0.0f32 }
+    height -= route
     v.col("review-${s.serial}", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
-        review_header(s, mut v, width)
+        if review_compact(width) { review_compact_header(s, mut v, width) }
+        else { review_header(s, mut v, width) }
         if s.review.show_links {
             v.scroll("links", ui.Box { h: .Fill, gap: 13.0 }) { mut v =>
                 for line in s.snapshot.lines { if line.id == s.review.message { link_options(line, mut v); break } }
             }
             return
         }
-        if height < 125.0 || width < 360.0 {
+        if height < 125.0 || width < 350.0 {
             help(mut v, "compact", "Enlarge the window to review the full text.")
             return
         }
         review_sheet(s, mut v, width, height)
-        if delivery { review_delivery(s, mut v, width) }
+        if delivery { review_delivery(s, mut v, width, lines, route) }
     }
 }

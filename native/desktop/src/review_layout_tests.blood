@@ -1,0 +1,100 @@
+namespace studio
+
+priv fn review_window_draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    draw(ui.app.MAIN, s, mut v)
+}
+
+priv fn review_window_fixture(write: bool, preview: bool) -> State {
+    let text = "Please review the change.\nhttps://example.org/first\nhttps://example.org/second"
+    let s = review_fixture(text)
+    s.catalog.projects[0].write = write
+    s.catalog.threads = [wire.Thread { id: 3, project: 9, title: "Night review" }]
+    s.snapshot.grants = [wire.Grant { id: 5 }]
+    s.targets = ["claude", "codex"]
+    s.claude = "night-ops-team"
+    s.codex = "desk-platform-reviews"
+    s.accounts = ["claude/night-ops-team", "codex/desk-platform-reviews"]
+    if preview {
+        s.draft = text.clone()
+        show(mut s, .Preview)
+    }
+    s
+}
+
+test "Narrow review keeps the full account route and the project access in view" {
+    for write in [true, false] {
+        let s = review_window_fixture(write, false)
+        for width in [390.0f32, 471.0, 620.0] {
+            let room = panel_width(.Detail, width)
+            let lines = review_route(s, room)
+            let route = std.text.join(lines, " ")
+            assert lines.len() <= 4 && route.contains("Claude") && route.contains("Codex")
+            assert route.contains("@night-ops-team") && route.contains("@desk-platform-reviews")
+            assert route.contains("Calendar") && route.contains("Night review")
+            assert review_access(s).contains(if write { "Codex can edit" } else { "Read-only" })
+            assert review_block(s).is_empty()
+        }
+    }
+}
+
+test "Review tiles keep source, quote, audience and explicit confirmation within bounds" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 620.0, 1140.0] {
+            for preview in [false, true] {
+                for write in [false, true] {
+                    let s = review_window_fixture(write, preview)
+                    let w = ui.Scene.open<Msg>(2048, width, 605.0)
+                    let shell = ui.Window.headless(.Dark)
+                    w.prefer(.Instant)
+                    let _ = w.step_with(s, mut shell, ui.OutlineText {}, review_window_draw)
+                    let root = review_parent(s)
+                    let .Some(back) = w.rect_of(root.child("actions").child("back")) else { assert false; return }
+                    let .Some(confirm) = w.rect_of(root.child("actions").child("confirm")) else { assert false; return }
+                    let .Some(audience) = w.rect_of(root.child("scope").child("audience")) else { assert false; return }
+                    assert back.x >= 0.0 && back.right() <= confirm.x && confirm.right() <= width
+                    assert audience.right() <= width && audience.bottom() <= back.y
+                    assert confirm.h == 36.0 && confirm.bottom() <= 605.0
+                    if width <= 620.0 {
+                        let .Some(access) = w.rect_of(root.child("access").child("mode")) else { assert false; return }
+                        assert access.right() <= width && access.bottom() <= confirm.y
+                        if !preview {
+                            let tools = root.child("tools")
+                            let .Some(links) = w.rect_of(tools.child("links")) else { assert false; return }
+                            let .Some(quote) = w.rect_of(tools.child("quote")) else { assert false; return }
+                            let .Some(copy) = w.rect_of(tools.child("copy")) else { assert false; return }
+                            assert links.x >= 0.0 && links.right() <= quote.x && quote.right() <= copy.x && copy.right() <= width
+                        }
+                    }
+                    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, review_window_draw, composer_test_on)
+                    assert s.pending.op.is_empty()
+                }
+            }
+        }
+    }
+}
+
+test "A long route remains scrollable above explicit approval and an unverified account blocks it" {
+    provide { ui.WindowHost } {
+        let s = review_window_fixture(true, false)
+        s.catalog.projects[0].title = "North Desk and accessible transport ".repeat(3)
+        s.catalog.threads[0].title = "Late service review ".repeat(5)
+        s.notice = "Review the changed destination."
+        let w = ui.Scene.open<Msg>(2048, 390.0, 605.0)
+        let shell = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, review_window_draw)
+        let root = review_parent(s)
+        let .Some(route) = w.rect_of(root.child("route")) else { assert false; return }
+        let .Some(code) = w.rect_of(root.child("code")) else { assert false; return }
+        assert route.h >= 40.0 && code.h >= 125.0 && code.bottom() < route.y
+        assert w.rect_of(root.child("agents").child("more")).is_some()
+        let .Some(confirm) = w.rect_of(root.child("actions").child("confirm")) else { assert false; return }
+        assert confirm.right() <= 390.0 && confirm.bottom() <= 605.0
+        s.accounts = []
+        w.invalidate()
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, review_window_draw)
+        assert w.rect_of(root.child("actions").child("why")).is_some()
+        assert w.rect_of(root.child("actions").child("confirm")).is_none()
+        assert s.pending.op.is_empty()
+    }
+}
