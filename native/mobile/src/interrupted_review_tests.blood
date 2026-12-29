@@ -1,0 +1,133 @@
+namespace mobile
+
+test "a temporary read failure retains one owner draft without displaying any private data" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-review-reconnect")?
+        defer tmp.close_quiet()
+        let repo = tmp.join("project")?
+        std.sys.Fs.create_dir(repo)?
+        let state = State { home: tmp.join("profile")? }
+        let grant = grant_for(state.home, repo, "viewer")
+        let thread = grant.thread
+        let code = issue(mut state, Control { op: "pair", thread, codex_account: "work" }, 100)
+        let cookie = sign_in_for(mut state, wire.Response { token: code.token.clone() }, 101)?
+        assert point.request(wire.Request { op: "post", thread, body: "Context", client: "first",
+            agents: ["codex"], codex_account: "work" }, state.home, false).ok
+        let job = point.request(wire.Request { op: "claim" }, state.home, false).job
+        assert point.request(wire.Request { op: "complete", job: job.id, lease: job.lease.clone(),
+            body: "Previous answer", session: "01234567-89ab-4def-8123-456789abcdef" }, state.home, false).ok
+        let view = owner_read(state.home, state.sessions[0].owner, 0)?
+        let id = last_answer(view, "codex")
+        assert id != 0
+        let db = std.path.join(state.home, "point.sqlite3")
+        let parked = tmp.join("hold")?
+        let head = Head { route: .ReviewCodex, cookie }
+        let form = Form { csrf: state.sessions[0].csrf.clone(), line: id,
+            client: random_id()?, body: "\nPrivate <question> 猫" }
+        std.sys.Fs.rename(db, parked)?
+        let page = respond(mut state, head, form, 102)?
+        assert page.status == 503 && !page.wake && page.body.contains("Reopen draft")
+        for text in ["Previous answer", "Private", "work ·", "&lt;script&gt;hidden", form.client.clone(), "/mobile/confirm", "http-equiv"] {
+            assert !page.body.contains(text)
+        }
+        assert state.sessions[0].pending.id.is_empty() && state.sessions[0].expired.reply == id
+        assert (try respond(mut state, head, form, 103)).is_err()
+        head.route = .Revise
+        let edit = Form { csrf: state.sessions[0].csrf.clone(), action: state.sessions[0].expired.id.clone() }
+        assert respond(mut state, head, edit, 104)?.status == 503
+        std.sys.Fs.rename(parked, db)?
+        assert (try respond(mut state, head, edit, 105)).is_err()
+        edit.csrf = state.sessions[0].csrf.clone()
+        edit.action = state.sessions[0].expired.id.clone()
+        let draft = respond(mut state, head, edit, 106)?
+        assert draft.body.contains("Previous answer") && draft.body.contains("Reply #$id")
+        assert draft.body.contains(">\n\nPrivate &lt;question&gt; 猫</textarea>") && draft.body.contains("work · Read only")
+        assert !draft.wake && !draft.body.contains("/mobile/confirm") && !draft.body.contains(form.client)
+        head.route = .ReviewCodex
+        form.csrf = state.sessions[0].csrf.clone()
+        let _ = respond(mut state, head, form, 107)?
+        head.route = .Confirm
+        let confirm = Form { csrf: state.sessions[0].csrf.clone(),
+            action: state.sessions[0].pending.id.clone(), confirmed: true }
+        std.sys.Fs.rename(db, parked)?
+        assert respond(mut state, head, confirm, 108)?.status == 503
+        assert state.sessions[0].pending.id.is_empty() && state.sessions[0].expired.body == form.body
+        std.sys.Fs.rename(parked, db)?
+        assert (try respond(mut state, head, confirm, 109)).is_err()
+        assert owner_read(state.home, state.sessions[0].owner, 0)?.jobs.len() == 1
+        unpair(mut state)
+        assert state.sessions.is_empty()
+    }
+}
+
+test "a failed dispatch renews consent and preserves the original client for an idempotent retry" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-review-retry")?
+        defer tmp.close_quiet()
+        let repo = tmp.join("project")?
+        std.sys.Fs.create_dir(repo)?
+        let state = State { home: tmp.join("profile")? }
+        let grant = grant_for(state.home, repo, "viewer")
+        let code = issue(mut state, Control { op: "pair", thread: grant.thread, claude_account: "team" }, 100)
+        let cookie = sign_in_for(mut state, wire.Response { token: code.token.clone() }, 101)?
+        let head = Head { route: .ReviewClaude, cookie }
+        let draft = Form { csrf: state.sessions[0].csrf.clone(), client: random_id()?, body: "What changed?" }
+        let _ = respond(mut state, head, draft, 102)?
+        let old = state.sessions[0].pending.clone()
+        let send = Form { csrf: state.sessions[0].csrf.clone(), action: old.id.clone(), confirmed: true }
+        let view = owner_read(state.home, state.sessions[0].owner, 0)?
+        // Force an open error after a successful read. A file is never a profile.
+        let file = std.path.join(state.home, "point.sqlite3")
+        let failure = confirm(file, view, mut state.sessions[0], send, .Confirm, 103)?
+        assert failure.status == 503 && !failure.wake && failure.body.contains("What changed?")
+        assert failure.body.contains("team · Read only") && !failure.body.contains("name=\"write\"")
+        assert old.id != state.sessions[0].pending.id && state.sessions[0].pending.request.client == old.request.client
+        assert !failure.body.contains(old.id) && !failure.body.contains(old.request.client)
+        head.route = .Confirm
+        // Simulate delivery with a missing receipt. Only the same request can replay it.
+        assert point.request(old.request, state.home, false).ok
+        send.action = state.sessions[0].pending.id.clone()
+        let success = respond(mut state, head, send, 104)?
+        assert success.wake && success.status == 303 && state.sessions[0].pending.id.is_empty()
+        assert (try respond(mut state, head, send, 105)).is_err()
+        let after = owner_read(state.home, state.sessions[0].owner, 0)?
+        assert after.lines.len() == view.lines.len() + 1 && after.jobs.len() == 1
+        assert after.jobs[0].account == "team" && !after.jobs[0].write
+    }
+}
+
+test "an interrupted owner message can only reopen on the original database and never carries consent" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-reopen-scope")?
+        defer tmp.close_quiet()
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let state = State { home: tmp.join("db")? }
+        let project = point.request(wire.Request { op: "project", path: repo.clone(), write: true }, state.home, false)
+        let thread = point.request(wire.Request { op: "thread", project: project.project, title: "Original" }, state.home, false)
+        let code = issue(mut state, Control { op: "pair", thread: thread.thread, codex_account: "chosen" }, 100)
+        let cookie = sign_in_for(mut state, wire.Response { token: code.token.clone() }, 101)?
+        assert state.sessions[0].owner.write
+        let db = std.path.join(state.home, "point.sqlite3")
+        let parked = tmp.join("original")?
+        std.sys.Fs.rename(db, parked)?
+        let head = Head { route: .Send, cookie }
+        let draft = Form { csrf: state.sessions[0].csrf.clone(), client: random_id()?,
+            body: "Make changes", agents: ["codex", "navigator"] }
+        let paused = respond(mut state, head, draft, 102)?
+        assert paused.status == 503 && !paused.body.contains("chosen") && !paused.body.contains("Make changes")
+        head.route = .Revise
+        let edit = Form { csrf: state.sessions[0].csrf.clone(), action: state.sessions[0].expired.id.clone() }
+        let _ = std.sys.Fs.copy_file_with(parked, db, std.sys.CopyOptions {})?
+        assert (try respond(mut state, head, edit, 103)).is_err()
+        std.sys.Fs.rename(parked, db)?
+        let opened = respond(mut state, head, edit, 104)?
+        assert !opened.wake && opened.body.contains("Make changes</textarea>") && opened.body.contains("chosen")
+        assert opened.body.contains("name=\"codex\" value=\"1\" checked")
+        assert opened.body.contains("name=\"navigator\" value=\"1\" checked")
+        assert !opened.body.contains("name=\"write\"") && !opened.body.contains("/mobile/confirm")
+        assert (try respond(mut state, head, edit, 105)).is_err()
+        let view = owner_read(state.home, state.sessions[0].owner, 0)?
+        assert view.lines.is_empty() && view.jobs.is_empty()
+    }
+}

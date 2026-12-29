@@ -125,6 +125,13 @@ priv fn confirm(home: str, view: wire.Response, mut session: Session, form: Form
     } else if q.op != "approve" && q.op != "post" && q.op != "post_read_only" { fail .Forbidden }
     let result = point.request(q, home, false)
     if !result.ok {
+        if !result.archived && (q.op == "post_read_only" || q.op == "post") {
+            // Require a fresh confirmation of this exact request. The client
+            // still identifies the original send if only the receipt was lost.
+            pending.id = random_id()?
+            session.pending = move pending
+            return Page { status: 503, body: confirmation(view, session.csrf, session.pending, result.error) }
+        }
         session.notice = result.error.clone()
         return Page { status: 303, back_to_tasks }
     }
@@ -153,6 +160,7 @@ priv fn owner_page(home: str, mut session: Session, route: Route, form: Form, no
             }
             return Page { body: archived_page(session.csrf) }
         },
+        Problem.Unavailable => return interrupted_review(mut session, route, form)?,
         problem => fail problem,
     }
     match route {

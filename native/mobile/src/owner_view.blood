@@ -143,13 +143,13 @@ priv fn choose(view: wire.Response, csrf: str, line: wire.Line, scope: Owner) ->
         """)
 }
 
-priv fn confirmation(view: wire.Response, csrf: str, pending: Pending) -> str {
+priv fn confirmation(view: wire.Response, csrf: str, pending: Pending, error: str = "") -> str {
     let q = pending.request
     let token = """
         <input type="hidden" name="csrf" value="$csrf">
         <input type="hidden" name="action" value="${pending.id}">
         """
-    let content = "${bar(csrf)}${heading(view)}"
+    let content = "${bar(csrf)}${heading(view)}${flash(error)}"
     let submit = ""
     if q.op == "cancel" {
         let job = pending.job

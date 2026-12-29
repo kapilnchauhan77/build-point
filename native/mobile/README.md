@@ -44,6 +44,8 @@ Choose the Claude and Codex accounts you want on the desktop. Open **Mobile cont
 
 Owner sessions last 15 minutes. Reviews expire after two minutes. If you try to send or edit your own expired question while still paired, the editor restores the text and asks for a new review. It cannot reuse any earlier approval. One unsent review can be recovered per session. A new request replaces it. Guest approvals and cancellations always require starting again after expiry.
 
+If the workspace becomes unavailable while you submit or review a message, choose **Reopen draft** before your pairing expires. The phone checks the original thread again before showing the draft. If sending to agents fails after review, check the message and confirm again. Retrying the same review keeps its delivery ID. Editing it starts a new request.
+
 **Sign out** on the phone or **End owner access** on the desktop clears pending confirmations and draft recovery. Existing guest invitations continue to work. Pairing does not grant access to account management, other projects, other threads, sharing controls or a shell.
 
 If the paired thread is archived, the phone offers **Sign out** or **Check again**. Restore the thread on the desktop and choose **Check again** to reopen it before the session expires. Reopen any pending review from the thread.
