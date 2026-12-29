@@ -64,7 +64,8 @@ priv fn append_line(db: u64, thread_id: u64, author: str, kind: str, body: str, 
     id
 }
 
-priv fn post(db: u64, q: wire.Request, who: Principal, now: u64) -> wire.Response needs { Native } fails { Issue } {
+priv fn post(db: u64, q: wire.Request, who: Principal, now: u64, owner_draft: bool = false)
+    -> wire.Response needs { Native } fails { Issue } {
     if !body_ok(q.body, wire.PROMPT_LIMIT) { fail .Body }
     if !body_ok(q.client, 128) || q.client.trim() != q.client { fail .Client }
     let agents = targets(q, who)?
@@ -82,7 +83,9 @@ priv fn post(db: u64, q: wire.Request, who: Principal, now: u64) -> wire.Respons
     if !prior.is_empty() {
         let receipt = prior[0]
         if receipt[1] != joined || receipt[2] != accounts || receipt[3] != q.body { fail .Client }
-        return wire.Response { ok: true, thread: thread_id, revision: number(receipt[0])? }
+        let sent = wire.Response { ok: true, thread: thread_id, revision: number(receipt[0])? }
+        if owner_draft && q.resume_draft { replay_private_draft(db, q, mut sent)? }
+        return sent
     }
     let kind = if who.id == 0 { "user" } else { "guest" }
     let id = append_line(db, thread_id, who.name, kind, q.body, now)?
@@ -92,7 +95,9 @@ priv fn post(db: u64, q: wire.Request, who: Principal, now: u64) -> wire.Respons
         project: number(project_row[0])?, thread: thread_id, line: id,
         write: who.id == 0 && project_row[1] == "1",
     }, q, agents, now)?
-    wire.Response { ok: true, thread: thread_id, revision: id }
+    let sent = wire.Response { ok: true, thread: thread_id, revision: id }
+    if owner_draft { retire_private_draft(db, q, mut sent)? }
+    sent
 }
 
 priv fn approve(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {

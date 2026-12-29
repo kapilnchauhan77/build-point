@@ -170,3 +170,39 @@ test "remembered recipients keep the login warning through background account di
         assert s.targets.is_empty() && s.notice.contains("Login changed") && s.pending.op.is_empty()
     }
 }
+
+test "remembered recipients reconcile only the unconfirmed client after a late autosave conflict" {
+    for changed in [false, true] {
+        let s = local_start()
+        s.accounts = ["codex/work"]
+        event(mut s, .Draft("sent before the next save"))
+        event(mut s, .Send)
+        let original = next_request(mut s, 10)
+        assert original.resume_draft && original.draft_version == 4
+        s.busy = "post"
+        offline(mut s)
+        assert s.client == original.client && s.draft == original.body && s.pending.op.is_empty()
+        track_draft(mut s, 11, true)
+        let save = next_request(mut s, 12)
+        assert save.op == "save_draft" && save.draft_version == 4
+        assert receive(mut s, save, wire.Response { draft_changed: true }, 13)
+        assert s.local_notes[0].conflict
+        let other = wire.Request { op: "post", thread: 22, client: "different" }
+        stamp_post(mut s, mut other)
+        assert !other.resume_draft
+        event(mut s, .Send)
+        let retry = next_request(mut s, 14)
+        assert retry.resume_draft && retry.client == original.client && retry.draft_version == 4
+        let result = wire.Response { ok: true, thread: 22, draft_changed: changed }
+        if !changed { result.draft_version = 5 }
+        assert receive(mut s, retry, move result, 15)
+        assert s.draft.is_empty() && s.local_notes[0].conflict == changed
+        event(mut s, .Draft("new edit"))
+        track_draft(mut s, 16, true)
+        if changed { assert pending_note(s, 17).is_none() }
+        else {
+            let next = next_request(mut s, 17)
+            assert next.op == "save_draft" && next.draft_version == 5 && next.body == "new edit"
+        }
+    }
+}

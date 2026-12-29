@@ -173,3 +173,46 @@ test "remembered recipients survive immediate posts and stop same-version late s
         assert done.draft_body.is_empty() && done.draft_agents == q.agents && done.lines.len() == 3
     }
 }
+
+test "remembered recipients reconcile lost post replies without retiring twice" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-replay")?
+        defer tmp.close_quiet()
+        let home = tmp.join("private/profile")?
+        let dir = tmp.join("repo")?
+        std.sys.Fs.create_dir(dir)?
+        let id = setup_test(home, dir, false)
+        let project = request(wire.Request { op: "list" }, home, false).projects[0].id
+        let login = wire.Request { op: "select_login", project, thread: id, agent: "codex", account: "team" }
+        assert request(login, home, false).ok
+        let q = wire.Request { op: "post", thread: id, project, resume_draft: true, body: "ready",
+            client: "same", agents: ["codex", "review"], codex_account: "team" }
+        let first = request(q, home, false)
+        assert first.ok && first.draft_version == 1
+        let replay = request(q, home, false)
+        assert replay.ok && replay.revision == first.revision && !replay.draft_changed && replay.draft_version == 1
+        let different = q.clone()
+        different.client = "different"
+        let independent = request(different, home, false)
+        assert independent.ok && independent.revision != first.revision && independent.draft_changed
+        let other = wire.Request { op: "save_draft", project, thread: id, draft_version: 1,
+            body: "other private edit", agents: q.agents.clone(), codex_account: "team" }
+        assert request(other, home, false).draft_version == 2
+        for version in [0u64, 1u64, 2u64] {
+            q.draft_version = version
+            let stale = request(q, home, false)
+            assert stale.ok && stale.draft_changed && stale.draft_version == 0 && stale.draft_body.is_empty()
+        }
+        let read = wire.Request { op: "read", thread: id, resume_draft: true }
+        let saved = request(read, home, false)
+        assert saved.draft_version == 2 && saved.draft_body == other.body && saved.lines.len() == 2 && saved.jobs.len() == 4
+        q.client = "next"
+        q.body = other.body.clone()
+        assert request(q, home, false).draft_version == 3
+        assert request(q, home, false).draft_version == 3
+        login.account = "personal"
+        assert request(login, home, false).ok && request(q, home, false).draft_changed
+        let final_state = request(read, home, false)
+        assert final_state.draft_version == 3 && final_state.draft_agents.is_empty() && final_state.lines.len() == 3
+    }
+}

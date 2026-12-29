@@ -98,6 +98,26 @@ priv fn save_private_draft(db: u64, q: wire.Request, retiring: bool = false) -> 
     r
 }
 
+// Receipt retries are read-only. Never retire a second time, even if the
+// caller supplies the current version of a different unsent draft.
+priv fn replay_private_draft(db: u64, q: wire.Request, mut sent: wire.Response) needs { Native } fails { Issue } {
+    sent.draft_changed = true
+    if !has_private_drafts(db)? { return }
+    let rows = query(db, """
+        SELECT d.version FROM desktop_drafts d JOIN threads t ON d.thread=t.id
+        WHERE d.thread=? AND t.project=? AND d.body='' AND d.agents=? AND d.claude=? AND d.codex=?
+        """, ["${q.thread}", "${q.project}", std.text.join(q.agents, ","), q.claude_account.clone(), q.codex_account.clone()])?
+    if rows.is_empty() { return }
+    let version = number(rows[0][0])?
+    if version == 0 || version - 1 != q.draft_version { return }
+    let current = wire.Response {}
+    read_logins(db, q.thread, mut current)?
+    if (q.agents.contains("claude") && current.claude_account != q.claude_account) ||
+        (q.agents.contains("codex") && current.codex_account != q.codex_account) { return }
+    sent.draft_changed = false
+    sent.draft_version = version
+}
+
 // Called after queuing a local post and before committing the receipt.
 // Tombstones stop a late save from bringing back text that was just sent.
 priv fn retire_private_draft(db: u64, q: wire.Request, mut sent: wire.Response) needs { Native } fails { Issue } {
