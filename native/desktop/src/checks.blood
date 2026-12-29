@@ -251,6 +251,7 @@ priv fn check_action(mut s: State, serial: u64, move action: CheckAction, mut cm
             cmds.focus(check_input_id(s))
         },
         .Run => if check_can_run(s) {
+            s.review.check_source = CheckSource {}
             s.check.phase = .Starting
             s.notice = ""
         },

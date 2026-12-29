@@ -56,7 +56,9 @@ priv fn check_ready(mut s: State, mut p: CheckPipe, move reply: wire.CheckRespon
     p.consent_until = now + 120_000_000_000
     p.deadline = p.consent_until + 4_000_000_000
     s.check.phase = .Ready
+    let source = std.mem.replace(mut s.review.check_source, CheckSource {})
     check_document(mut s, move text)
+    s.review.check_source = move source
     check_text(s, p.serial)
 }
 
@@ -161,6 +163,7 @@ priv fn check_step(mut child: std.sys.IoChild, mut s: State, mut p: CheckPipe, n
     if s.check.phase == .Ready {
         let end = std.num.max(p.consent_until, now)
         s.check.remaining = (end - now + 999_999_999) / 1_000_000_000
+        if s.check.remaining == 0 { s.review.check_source = CheckSource {} }
     }
     for _ in 0..16 {
         if p.eof { break }

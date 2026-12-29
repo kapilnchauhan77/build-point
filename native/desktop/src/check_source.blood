@@ -1,0 +1,61 @@
+namespace studio
+
+// A passive snapshot for this review only. Copy up to three short lines
+// before leaving the clean reader. Never keep a document, permission, path
+// or command in this sample, or add these lines to the helper's plan.
+priv struct CheckSource {
+    visit: u64 = 0
+    first: u64 = 0
+    focus: u64 = 0
+    lines: Vec<str> = []
+}
+
+priv fn saved_check_source(s: State) -> CheckSource {
+    let b = s.reader.buffer
+    if b.rows.is_empty() || file_dirty(s) || saving_file(s) || !file_check_available(s) ||
+        !file_check_idle(s) || hidden_format(s.reader.path) { return CheckSource {} }
+    let at = code_index(b.rows, b.range.caret)
+    let first = if at > 0 { at - 1 } else { 0u64 }
+    let sample = CheckSource { visit: s.serial, first: first + 1, focus: at + 1 }
+    for i in first..std.num.min(at + 2, b.rows.len()) {
+        let row = b.rows[i]
+        if row.end - row.start > 320 { return CheckSource {} }
+        let text = b.doc.text()[row.start..row.end]
+        if hidden_format(text) { return CheckSource {} }
+        // A slice must not retain the rest of the file after the reader closes.
+        let .Ok(copy) = try std.bytes.of_str(text).to_str() else { return CheckSource {} }
+        sample.lines.push(move copy)
+    }
+    move sample
+}
+
+priv fn check_source_view(s: State, mut v: ui.View<Msg>, width: f32, room: f32) -> f32 {
+    let c = s.review.check_source
+    if c.lines.is_empty() || c.visit != s.recent_file.serial || !file_visit_valid(s) ||
+        !s.live || !check_text(s, s.serial) || s.check.phase != .Ready || s.check.remaining == 0 ||
+        !same_project_command(s, s.check) || s.review.buffer.finding || s.review.buffer.locating ||
+        s.nav.search || s.nav.drawer || width < 310.0 { return 0.0 }
+    let h = REPEAT_HEAD + REPEAT_LINE * c.lines.len().to_f32()
+    if room < h + 10.0 { return 0.0 }
+    let .Ok(name) = try std.path.file_name(s.recent_file.path) else { return 0.0 }
+    let style = fill(mut v, PANEL, 8.0)
+    v.col("source", ui.Box { style, h: .Fixed(h), pad: ui.Insets.xy(10.0, 3.0) }) { mut v =>
+        let heading = fitted(mut v, "Saved snapshot · $name", width - 28.0, 12.5, ui.FACE_SEMIBOLD)
+        v.row("heading", ui.Box { h: .Fixed(REPEAT_LINE), align: .Center }) { mut v =>
+            label(mut v, "file", heading, 12.5, MUTED, ui.FACE_SEMIBOLD)
+        }
+        for i in 0..c.lines.len() {
+            let n = c.first + i
+            let text = c.lines[i].replace("\t", "    ")
+            let face = source_face(text)
+            let line = fitted(mut v, text, width - 84.0, 13.0, face)
+            v.row("line-$n", ui.Box { h: .Fixed(REPEAT_LINE), align: .Center, gap: 8.0 }) { mut v =>
+                v.row("gutter", ui.Box { w: .Fixed(44.0), justify: .End }) { mut v =>
+                    label(mut v, "number", "$n", 12.0, if n == c.focus { PRIMARY } else { SUBTLE }, code_face())
+                }
+                label(mut v, "text", line, 13.0, if n == c.focus { TEXT } else { MUTED }, face)
+            }
+        }
+    }
+    h + 10.0
+}

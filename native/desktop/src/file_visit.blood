@@ -40,6 +40,7 @@ priv fn file_visit_scope(s: State, mark: FileVisit) -> bool {
 priv fn file_visit_valid(s: State) -> bool { file_visit_scope(s, s.recent_file) }
 
 priv fn forget_file_visits(mut s: State) {
+    s.review.check_source = CheckSource {}
     s.recent_file = FileVisit {}
     s.alternate_file = FileVisit {}
     if s.files.recall { stop_browse(mut s) }

@@ -81,9 +81,10 @@ priv fn check_ready_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32)
         let expires = if compact { "$limit limit  ·  Confirm in $n s" } else { "$limit limit   ·   Confirm within $n s" }
         label(mut v, "expires", expires, if compact { 12.0 } else { 13.0 }, MUTED)
     }
-    if count > 0 {
-        let room = sheet - repeat_plan_height(s, mut v, width)
-        sheet -= repeat_summaries(s, mut v, width, room, count)
+    if count > 0 || !s.review.check_source.lines.is_empty() {
+        let plan = repeat_plan_height(s, mut v, width)
+        if count > 0 { sheet -= repeat_summaries(s, mut v, width, sheet - plan, count) }
+        sheet -= check_source_view(s, mut v, width, sheet - plan)
     }
     let trust = if compact { "Runs as you. Can change files and use the network." }
         else { "Runs as you. Project scripts can change files and use the network." }

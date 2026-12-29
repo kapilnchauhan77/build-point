@@ -7,7 +7,7 @@ priv const FILE_CHECK_HEIGHT: f32 = 36.0
 
 priv fn file_check_available(s: State) -> bool {
     let r = s.reader
-    if s.page != .Reader || r.diff || r.message != 0 || r.shared || !r.buffer.supported ||
+    if !local_project_labels(s) || s.page != .Reader || r.diff || r.message != 0 || r.shared || !r.buffer.supported ||
         has_reference(s) || grid_active(s) || !s.live || !file_scope(s) || !reader_allowed(s, s.serial) ||
         s.recent_command.marks.is_empty() || !command_scope(s) || !active_visit(s.catalog, current_visit(s)) {
         return false
@@ -56,15 +56,28 @@ priv fn file_check_idle(s: State) -> bool {
         s.files.queued.op.is_empty() && s.aux.queued.is_empty() && s.reader.buffer.mark.is_empty()
 }
 
+// Saving is a separate, explicit action. Ctrl+R still only reviews a clean
+// file. Reuse the ordinary version check and its success-only continuation.
+priv fn save_file_check(mut s: State, serial: u64, revision: u64, stamp: u64) {
+    if serial != s.serial || revision != s.reader.buffer.doc.rev() || stamp != s.file_stamp ||
+        s.aux.running || !file_dirty(s) || !file_check_available(s) || !file_check_idle(s) { return }
+    save_file(mut s, serial)
+    if saving_file(s) { s.resume_after = .Some(.ReviewFileCheck(serial)) }
+}
+
 priv fn review_file_check(mut s: State, serial: u64, mut cmds: ui.Cmds<Msg>) {
     if serial != s.serial || !file_check_available(s) || !file_check_idle(s) { return }
     if file_dirty(s) { s.notice = "Save the file before reviewing a rerun."; return }
+    let source = saved_check_source(s)
     show(mut s, .Checks)
     if !check_current(s, s.serial) { return }
     if history_open(s) { toggle_history(mut s, mut cmds) }
     if s.check.phase == .Finished && same_project_command(s, s.check) {
         check_action(mut s, s.serial, .Repeat, mut cmds)
     } else if offer_command(s) { review_recent_command(mut s) }
+    if s.check.phase == .Preparing && file_visit_valid(s) && s.recent_file.serial == serial {
+        s.review.check_source = move source
+    }
 }
 
 priv fn file_check_excerpt(s: State, mut v: ui.View<Msg>, budget: f32, previous: bool = false) {
@@ -122,7 +135,16 @@ priv fn file_check_strip(s: State, mut v: ui.View<Msg>, width: f32) {
     v.row("file-check", ui.Box { style, h: .Fixed(FILE_CHECK_HEIGHT), align: .Center,
         gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         let budget: f32 = width - 40.0
-        budget -= if dirty { 105.0 } else if narrow { 79.0 } else if key { 204.0 } else { 145.0 }
+        budget -= if dirty { 126.0 } else if narrow { 79.0 } else if key { 204.0 } else { 145.0 }
+        // Keep the save target on the opposite side from the upcoming
+        // Run button. A second click here cannot approve the new plan.
+        if dirty {
+            if file_check_idle(s) && !s.aux.running && file_authorized(s) {
+                action(mut v, "save", "Save & review", .Fixed(118.0),
+                    .SaveFileCheck { serial: s.serial, revision: s.reader.buffer.doc.rev(), stamp: s.file_stamp }, .Active, 30.0)
+                v.describe(0u8, "Save file and review the last check. Run still requires approval.")
+            } else { label(mut v, "pending", "Save to review", 12.5, MUTED, ui.FACE_MEDIUM) }
+        }
         if marks.len() > 1 {
             if trail {
                 let compact = width < 890.0
@@ -140,8 +162,7 @@ priv fn file_check_strip(s: State, mut v: ui.View<Msg>, width: f32) {
             file_check_excerpt(s, mut v, budget - taken - 36.0)
         }
         gap(mut v, "gap")
-        if dirty { label(mut v, "save", "Save to review", 12.5, MUTED, ui.FACE_MEDIUM) }
-        else {
+        if !dirty {
             if logs {
                 action(mut v, "logs", "Logs", .Fixed(62.0), .Show(.Checks), .Quiet, 30.0)
                 v.describe(0u8, "Back to this thread’s check output · ${shortcut("Shift+J")}")

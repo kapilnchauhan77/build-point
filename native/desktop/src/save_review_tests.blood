@@ -1,0 +1,200 @@
+namespace studio
+
+priv fn review_dirty_file() -> State {
+    let s = file_check_sample()
+    event(mut s, .BeginEdit(s.serial))
+    let edit = "before\nreturn café + 東京\nafter\nprivate tail"
+    code_replace(mut s.reader.buffer, ui.FieldSelection { caret: s.reader.buffer.doc.len() }, edit)
+    code_move(mut s.reader.buffer, 14, false)
+    assert file_dirty(s) && file_check_available(s)
+    s
+}
+
+priv fn save_review_request(s: State) -> Msg {
+    .SaveFileCheck { serial: s.serial, revision: s.reader.buffer.doc.rev(), stamp: s.file_stamp }
+}
+
+priv fn saved_review_reply(mut s: State) {
+    let prior = s.serial
+    let task = configure(s, "browse")
+    assert task.name == "project" && saving_file(s)
+    browse_reply(mut s, task, std.json.encode(wire.ProjectResponse {
+        ok: true, writable: true, version: "c".repeat(64) }))
+    assert !file_dirty(s) && !saving_file(s) && s.reader.just_saved
+    assert reader_followup(s, task, prior) is .Some(.ResumeAfterSave)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .ResumeAfterSave, mut cmds)
+    let .Some(.Send { msg }) = cmds.pop() else { assert false; return }
+    assert msg is .ReviewFileCheck { serial } && serial == prior
+    update(mut s, move msg, mut cmds)
+    assert s.page == .Checks && s.serial != prior && s.check.phase == .Preparing
+}
+
+priv fn saved_review_ready(mut s: State, extra: str = "") -> CheckPipe {
+    let p = check_request(s, 100)
+    let args: Vec<str> = ["/usr/bin/make", "test"]
+    if !extra.is_empty() { args.push(extra.clone()) }
+    let reply = wire.CheckResponse { ok: true, project: s.project, state: "ready", cwd: s.check.folder.clone(),
+        ticket: "a".repeat(32), timeout_ms: s.check.timeout_ms, argv: move args }
+    let exact = check_plan(reply)
+    assert check_reply(mut s, mut p, move reply, 200)
+    assert s.review.buffer.doc.text() == exact && p.displayed == exact && !p.displayed.contains("café")
+    assert !check_authorize(s, mut p, 300)
+    move p
+}
+
+test "save and review rejects stale actions, lost access, other work and uncommitted typing" {
+    for i in 0..13 {
+        let s = review_dirty_file()
+        let action = save_review_request(s)
+        match i {
+            0 => s.serial += 1,
+            1 => code_replace(mut s.reader.buffer, ui.FieldSelection {}, "another change"),
+            2 => s.file_stamp += 1,
+            3 => s.catalog.projects[0].path = "/other",
+            4 => s.catalog.projects[0].write = false,
+            5 => s.snapshot.role = "viewer",
+            6 => s.thread += 1,
+            7 => s.reader.buffer.mark = "あ",
+            8 => s.nav.search = true,
+            9 => s.busy = "post",
+            10 => s.recent_command.text = "other",
+            11 => s.aux.running = true,
+            _ => s.aux.queued = "browse",
+        }
+        event(mut s, move action)
+        assert !saving_file(s) && s.page == .Reader && file_dirty(s) && s.resume_after.is_none()
+        assert s.pending.op.is_empty() && s.review.check_source.lines.is_empty()
+    }
+}
+
+test "save and review only follows a current confirmed save, never a stale reply, error or cleanup warning" {
+    for i in 0..5 {
+        let s = review_dirty_file()
+        let action = save_review_request(s)
+        event(mut s, move action)
+        assert saving_file(s) && s.resume_after is .Some(.ReviewFileCheck { .. })
+        let task = configure(s, "browse")
+        let reply = wire.ProjectResponse { ok: true, writable: true, version: "b".repeat(64) }
+        if i == 0 { reply.note = "Private cleanup could not be confirmed." }
+        if i == 1 { reply.ok = false; reply.error = "Version conflict." }
+        if i == 2 { reply.version = "" }
+        if i == 3 { code_replace(mut s.reader.buffer, ui.FieldSelection {}, "newer") }
+        if i == 4 {
+            let stale = configure(s, "browse")
+            stale.revision -= 1
+            browse_reply(mut s, stale, std.json.encode(reply))
+            assert saving_file(s) && file_dirty(s) && s.page == .Reader
+            s.catalog.projects[0].write = false
+        }
+        browse_reply(mut s, task, std.json.encode(reply))
+        assert s.page == .Reader && s.resume_after.is_none() && !saving_file(s)
+        assert !s.notice.is_empty() && file_dirty(s) == (i != 0)
+        assert reader_followup(s, task, s.serial).is_none() && s.review.check_source.lines.is_empty()
+        event(mut s, .ResumeAfterSave)
+        assert s.page == .Reader && !check_can_run(s)
+    }
+}
+
+test "save and review keeps three passive saved lines out of the request, transcript, draft and next review" {
+    for outcome in ["edit", "leave", "finish", "offline", "revoke", "run"] {
+        let s = review_dirty_file()
+        let draft = s.draft.clone()
+        let old = s.serial
+        let action = save_review_request(s)
+        event(mut s, move action)
+        assert s.files.queued.text == .Some(s.reader.buffer.doc.to_str())
+        saved_review_reply(mut s)
+        assert s.reader.buffer.doc.len() == 0 && s.review.check_source.visit == old
+        assert s.review.check_source.lines == ["before", "return café + 東京", "after"]
+        assert s.review.check_source.focus == 2 && s.review.check_source.first == 1
+        let p = saved_review_ready(mut s)
+        let .Ok(raw) = try p.out.to_str() else { assert false; return }
+        assert !raw.contains("café") && !raw.contains("private tail")
+        assert s.review.check_source.lines.len() == 3
+        event(mut s, .Check { serial: old, action: .Run })
+        event(mut s, check_cmd(s, .Copy))
+        assert !check_authorize(s, mut p, 500) && s.copy_now.is_empty() && s.pending.op.is_empty()
+        if outcome == "edit" { event(mut s, check_cmd(s, .Edit)) }
+        if outcome == "leave" { event(mut s, .Show(.Chat)) }
+        if outcome == "finish" { check_finish(mut s, wire.CheckResponse { state: "error", error: "expired" }) }
+        if outcome == "offline" { offline(mut s) }
+        if outcome == "revoke" { forget_file_visits(mut s) }
+        if outcome == "run" {
+            event(mut s, check_cmd(s, .Run))
+            assert check_authorize(s, mut p, 600) && !check_authorize(s, mut p, 601)
+        }
+        assert s.review.check_source.lines.is_empty() && s.draft == draft && s.pending.op.is_empty()
+        if s.saved_check is .Some(saved) { assert saved.review.check_source.lines.is_empty() }
+    }
+}
+
+test "save and review fits narrow tiles, preserves the plan and keeps Ctrl+R and Enter distinct from Run" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 540.0, 690.0, 941.0, 1140.0] {
+            let s = review_dirty_file()
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let strip = chat_id().child("file-check")
+            let action = strip.child("save")
+            let .Some(button) = w.rect_of(action) else { assert false; return }
+            let .Some(box) = w.rect_of(strip) else { assert false; return }
+            assert button.x > box.x && button.right() <= box.right() && button.h >= 30.0
+            assert button.w >= 110.0 && box.bottom() <= 700.0
+            if w.rect_of(strip.child("excerpt")) is .Some(excerpt) { assert button.right() < excerpt.x && excerpt.right() <= box.right() }
+            w.input_with(mut s, .Focus { id: code_id(reader_parent(s)) }, check_window_test_draw, draft_scene_dispatch)
+            w.input_with(mut s, .Key { key: .Char('r'), mods: primary_mod() }, check_window_test_draw, draft_scene_dispatch)
+            assert s.page == .Reader && !saving_file(s) && s.resume_after.is_none() && s.notice.contains("Save")
+            w.input_with(mut s, .Focus { id: action }, check_window_test_draw, draft_scene_dispatch)
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, draft_scene_dispatch)
+            assert saving_file(s)
+            saved_review_reply(mut s)
+            let p = saved_review_ready(mut s)
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let root = review_parent(s)
+            let .Some(context) = w.rect_of(root.child("source")) else { assert false; return }
+            let .Some(ink) = w.rect_of(root.child("source").child("line-2").child("text")) else { assert false; return }
+            let .Some(trust) = w.rect_of(root.child("trust")) else { assert false; return }
+            let .Some(sheet) = w.rect_of(root.child("code").child("sheet")) else { assert false; return }
+            let .Some(run) = w.rect_of(root.child("confirm").child("run")) else { assert false; return }
+            assert ink.right() <= context.right() && context.right() <= width && context.bottom() < trust.y
+            assert trust.bottom() < sheet.y && sheet.h >= 120.0 && sheet.bottom() < run.y
+            assert run.right() <= width && run.bottom() <= 700.0
+            assert button.right() < run.x
+            w.input_with(mut s, .Focus { id: code_id(root) }, check_window_test_draw, draft_scene_dispatch)
+            w.input_with(mut s, .Key { key: .Char('r'), mods: primary_mod() }, check_window_test_draw, draft_scene_dispatch)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            assert w.focused() == root.child("confirm").child("run")
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, draft_scene_dispatch)
+            assert s.check.phase == .Ready && !check_authorize(s, mut p, 400)
+        }
+    }
+}
+
+test "save and review omits source for long arguments, control characters and oversized source lines" {
+    provide { ui.WindowHost } {
+        for edit in ["x".repeat(321), "a\u{202e}b"] {
+            let s = review_dirty_file()
+            code_replace(mut s.reader.buffer, ui.FieldSelection { caret: s.reader.buffer.doc.len() }, edit.clone())
+            let action = save_review_request(s)
+            event(mut s, move action)
+            saved_review_reply(mut s)
+            assert s.review.check_source.lines.is_empty()
+        }
+        let s = review_dirty_file()
+        let action = save_review_request(s)
+        event(mut s, move action)
+        saved_review_reply(mut s)
+        let p = saved_review_ready(mut s, "longargument".repeat(100))
+        assert !s.review.check_source.lines.is_empty()
+        let w = ui.Scene.open<Msg>(4096, 390.0, 605.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+        let root = review_parent(s)
+        assert w.rect_of(root.child("source")).is_none() && w.rect_of(root.child("trust")).is_some()
+        assert w.rect_of(root.child("confirm").child("run")).is_some() && s.review.buffer.doc.text() == p.displayed
+    }
+}

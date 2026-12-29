@@ -3,6 +3,7 @@ namespace studio
 // The document owns the exact bytes. A review has no file authority and is
 // discarded on a page or thread change.
 priv struct TextReview {
+    check_source: CheckSource = CheckSource {}
     buffer: CodeBuffer = CodeBuffer {}
     thread: u64 = 0
     project: u64 = 0

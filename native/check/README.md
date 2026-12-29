@@ -20,9 +20,18 @@ as `FAIL` takes priority over the summary count. **Logs** reopens the
 saved check without starting a review. File locations and common failure
 labels get visual emphasis without changing the text you copy. Only the
 command's exit status determines the result. The last result can predate
-your edits. Save the file and press Ctrl+R to review a rerun. Read the
-directory and arguments before choosing **Run check**. A guest cannot
-review or run a local check.
+your edits. A guest cannot review or run a local check.
+
+Choose **Save & review** under the edited source to save the file and
+open the previous command for review. A conflict or a warning stops the
+transition. To save without opening a review, press Ctrl+S. On a saved
+file, Ctrl+R opens the review without changing the file.
+
+When there is room for the full plan, a **Saved snapshot** can show up
+to three short lines near the cursor. This is the version you just saw.
+The file can still change on disk. The snapshot stays out of the command,
+run history and shared thread. Read the directory and arguments before
+choosing **Run check**.
 
 Press Escape to cancel. Leaving the page also requests cancellation.
 The result supports search, selection and copying. In a thread, **Add to
