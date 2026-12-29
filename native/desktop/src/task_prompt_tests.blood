@@ -13,10 +13,10 @@ test "fleet refresh preserves controls under the pointer after cancellation and 
     assert s.fleet.jobs[0].id == 8 && s.fleet.jobs[0].state == "running"
     assert s.fleet.jobs[1].id == 7 && s.fleet.jobs[1].state == "cancelled"
     let c = wire.Job { id: 9, state: "running" }
-    let other = [c.clone(), cancelled.clone(), a.clone()]
+    let other: Vec<wire.Job> = [c.clone(), cancelled.clone(), a.clone()]
     keep_task_positions(s.fleet.jobs, mut other)
     assert other[0].id == 8 && other[1].id == 7 && other[2].id == 9
-    let fewer = [cancelled.clone(), c.clone()]
+    let fewer: Vec<wire.Job> = [cancelled.clone(), c.clone()]
     keep_task_positions(s.fleet.jobs, mut fewer)
     assert fewer[0].id == 9 && fewer[1].id == 7
     let empty: Vec<wire.Job> = []
