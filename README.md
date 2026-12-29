@@ -28,6 +28,10 @@ Use a disposable project to try this preview. Keep backups of important work. Th
 
 ## Write a prompt and read code
 
+**Closing the desktop with unsaved work**
+
+On a normal quit, Build Point waits for confirmation of local owner draft saves. If a save stalls or another window changed the draft, the app stays open. Choose **Keep editing** or press Escape to return. Copy your unsaved text before resolving a conflict. **Retry save** is available after a failed save. **Quit without saving** can discard your latest edits. If you already pressed Send and see **A message is queued**, keeping the window open resumes that send. Quitting drops the queued message. A crash or forced stop can still lose edits.
+
 Long drafts grow as you type. To correct one occurrence, expand the prompt and use **Find**. Move to the occurrence you want and choose **Replace**. Type the replacement or leave it empty to delete the match. In windows at least 470 points tall, a preview shows the selected occurrence and the proposed change. An ellipsis marks a shortened excerpt. Click the action or press Tab then Enter. Check the highlighted change and use **Undo** or **Redo**. The editor stays open and nothing is sent.
 
 Open a thread and focus the prompt. Enter sends by default. Shift+Enter adds a line. To write longer requests, click **Enter to send** below the prompt. Enter now adds a line and Ctrl+Enter sends. Click the shortcut again to switch back. This preference persists for the local owner. In **Expand**, Enter always adds a line. Use Command in place of Ctrl on macOS. Check the recipients in **Preview** before sending.
@@ -50,7 +54,7 @@ Type **@** at a word boundary in a local project to find a file. Select a match 
 
 Select text in a reply or open a code block in the reader. **Add to draft** carries the selection back to your prompt with its source. For a local project, open **Files & changes** to read a file, inspect a staged or unstaged diff, or search across files. Open a search result to select the match in the source. Use Escape to go back.
 
-**Editing an example?** Choose **Copy code** on a short, single-line block and paste it into the same thread. The compact prompt keeps the original in view. If both versions fit, you can compare them as you type. The comparison works for up to 240 bytes without tabs. Hide it with **×**. Only the text in your draft goes into the message.
+**Editing an example?** Choose **Copy code** on a short, single-line block and paste it into the same thread. The compact prompt shows the original beside your edit when both fit. In a narrow window the comparison centers on the first change. An ellipsis marks omitted text. If even the excerpts do not fit, the strip shows the start of the original. The comparison works for up to 240 bytes without tabs. Hide it with **×**. Only the text in your draft goes into the message.
 
 If you already have a line number, press Ctrl+J and type `src/main.py:96` in **Files**. Press Enter to open the matching file. A single line opens near the center of the editor so you can see the surrounding code. Add a column with `:96:5` or select a range with `:96-105`. Long ranges open at their start. If several files match, pick the one you mean. In an open file, choose **Go to line** in the footer or press Ctrl+G.
 
@@ -84,9 +88,9 @@ Select text in both files and choose **Add both**. The expanded draft shows two 
 
 To ask another agent about specific lines, select them in the reader or a completed check. Choose **New thread**, name the thread and pick agents. **Create with draft** keeps your original prompt intact. Review the selected text and add your instructions before sending.
 
-In **Files → Changes**, choose **Review together** to compare related changes in one read-only document. A file filter limits the review to matching paths. Select lines across files and choose **Add to draft** to include the filenames and signed changes. Use **Full diff** on a file to inspect all of its changes or preview an undo. **Thread** returns directly to the original draft. The back arrow returns to the file list.
+In **Files → Changes**, choose **Review together** to compare related changes in one read-only document. Each file header shows its additions and deletions when available. The review includes up to three lines of context on either side. For supported source files, a heading such as `L3  def quiet` identifies a nearby declaration above the change. The line number comes from the new version. The hint can point to an earlier function, so check the surrounding lines. A file filter limits the review to matching paths. Select lines across files and choose **Add to draft** to include the filenames and signed changes. Use **Full diff** on a file to inspect all of its changes or preview an undo. **Thread** returns directly to the original draft. The back arrow returns to the file list.
 
-After running a local check, choose **Review rerun** to see the command and folder again. If space allows, the review shows up to two previous results from this thread. Check the arguments, then click **Run check**. For a repeat run you can press Ctrl+R in the review to focus **Run check**, then press Space to approve. **Recent checks** shows up to six completed runs from this thread, even if you edited the command. Select a run number to find it in the log. Press Escape to return to your original output. See [local checks](native/check/README.md) for quoting and retention.
+After running a local check, choose **Review rerun** to see the command and folder again. If space allows, the review shows up to two previous results from this thread. After switching threads, you can still see recent outcomes for the same project command. The output stays private to the original thread. Check the arguments, then click **Run check**. For a repeat run you can press Ctrl+R in the review to focus **Run check**, then press Space to approve. **Recent checks** shows up to six completed runs from this thread, even if you edited the command. Select a run number to find it in the log. Press Escape to return to your original output. See [local checks](native/check/README.md) for quoting and retention.
 
 | Shortcut on Linux | Action |
 | --- | --- |
@@ -152,7 +156,7 @@ In **Join shared thread**, choose **Check access** to test SSH before joining. W
 | [Accounts](native/profiles/README.md) | Separate Claude and Codex sign-ins per agent. The app saves references to existing provider folders. |
 | Threads | Viewers can read and see the number of active tasks. Contributors can also post and run permitted offline scans. The owner reviews a guest's exact message before dispatching it to an external provider. |
 | Fleet | Inspect local tasks and check a configured SSH peer. Active counts include work beyond the 80 visible rows. Running and queued tasks take priority over finished work. |
-| [Mobile](native/mobile/README.md) | Pair an owner phone with a one-use code to approve work, watch tasks and cancel jobs. Type below an answer, review your exact question and paired login, then send it read-only. Give guests separate invitations. |
+| [Mobile](native/mobile/README.md) | Pair an owner phone with a one-use code to approve work, watch tasks and cancel jobs. Type below an answer, check the original reply beside your question and paired login, then send just the question read-only. Give guests separate invitations. |
 | [Project checks](native/check/README.md) | In a trusted writable project, preview a command, inspect its arguments and run it as the local owner. Commands can modify files and use the network. Guests and agents have no access to this control. |
 | [Event bots](native/autopilot/README.md) | Watch Git and task changes, post context, optionally queue offline scans. |
 | [Skills and plugins](native/extensions/README.md) | Preview skill text and manually run trusted local executables. |
