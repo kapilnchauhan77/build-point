@@ -69,6 +69,34 @@ test "a clean editor resumes only with fresh permission, never restoring offsets
     }
 }
 
+test "changed source reopens at line one with keyboard focus and an intact warning" {
+    let s = visit_sample()
+    let original = s.serial
+    event(mut s, .Show(.Chat))
+    event(mut s, .ResumeFile(original))
+    let task = configure(s, "browse")
+    let prior = s.serial
+    let reply = wire.ProjectResponse { ok: true, text: "New first line\nnext\n", writable: true,
+        version: "d".repeat(64) }
+    browse_reply(mut s, task, std.json.encode(reply))
+    assert s.page == .Reader && s.reader.buffer.read_only && s.serial != prior
+    let warning = s.notice.clone()
+    assert warning.contains("changed on disk") && s.reader.buffer.range.empty() && s.reader.buffer.range.caret == 0
+    assert reader_followup(s, task, prior) is .Some(.Browse { action: .Focus })
+    assert reader_followup(s, task, s.serial).is_none()
+    event(mut s, .Browse(.Focus))
+    assert s.notice == warning && s.draft == "Use the shared style guide."
+    assert s.reader.buffer.read_only && !s.resume_after.is_some() && s.pending.op.is_empty()
+    s.nav.search = true
+    assert reader_followup(s, task, prior).is_none()
+    s.nav.search = false
+    s.nav.drawer = true
+    assert reader_followup(s, task, prior).is_none()
+    s.nav.drawer = false
+    s.token = "guest"
+    assert reader_followup(s, task, prior).is_none()
+}
+
 test "stale owner, folder, thread, guest and cancelled return visits cannot reopen a local source" {
     for mode in 0..9 {
         let s = visit_sample()

@@ -120,6 +120,7 @@ test "editing requires both registry permissions and a valid version from this e
         version: "c".repeat(64), note: "Saved. Private cleanup could not be synced." }))
     assert !file_dirty(s) && s.reader.version == "c".repeat(64) && s.reader.just_saved
     assert s.notice.contains("cleanup") && s.resume_after.is_none()
+    assert reader_followup(s, task, s.serial).is_none()
     event(mut s, .Back)
     assert s.page == .Files && s.files.queued.op == "tree"
 }
@@ -134,6 +135,7 @@ test "a refused save preserves the edit and cancels the pending navigation" {
     assert saving_file(s)
     browse_reply(mut s, task, std.json.encode(wire.ProjectResponse { error: "conflict" }))
     assert file_dirty(s) && s.notice == "conflict" && !saving_file(s)
+    assert reader_followup(s, task, s.serial).is_none()
     assert s.reader.buffer.doc.text() == "//hello\n" && !s.resume_after.is_some()
     close_archived(mut s)
     assert s.deferred_archive && s.page == .Reader && file_dirty(s) && !can_post(s)

@@ -199,6 +199,20 @@ priv fn current_browse(s: State, task: Task) -> bool {
         task.page == s.page && task.thread == s.thread && s.files.queued.project == s.project
 }
 
+priv fn reader_followup(s: State, task: Task, previous: u64) -> Option<Msg> {
+    if task.op != "browse" || s.page != .Reader || task.thread != s.thread { return .None }
+    if !s.notice.is_empty() {
+        // An updated document can open successfully with a warning. Let
+        // keyboard users read it while the warning remains visible. Never
+        // continue a save, focus stale content or take focus from a menu.
+        if task.page != .Files || s.serial == previous || !s.reader.buffer.read_only ||
+            !s.reader.buffer.supported || !file_scope(s) || !reader_allowed(s, s.serial) ||
+            s.nav.drawer || s.nav.search || s.resume_after.is_some() { return .None }
+    }
+    if s.resume_after.is_some() && !file_dirty(s) && !saving_file(s) { return .Some(.ResumeAfterSave) }
+    .Some(.Browse(.Focus))
+}
+
 priv fn browse_failed(mut s: State, task: Task) {
     if !current_browse(s, task) { return }
     let writing = saving_file(s)

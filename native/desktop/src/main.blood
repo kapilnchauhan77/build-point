@@ -202,11 +202,10 @@ priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
                 return .More
             }
             let text = p.out.to_str() ?? ""
+            let previous = s.serial
             consume(mut s, task, text)
-            if task.op == "browse" && s.page == .Reader && s.notice.is_empty() {
-                if s.resume_after.is_some() && !file_dirty(s) && !saving_file(s) {
-                    let _ = r.send(mut s, ui.app.MAIN, .ResumeAfterSave, dispatch)
-                } else { let _ = r.send(mut s, ui.app.MAIN, .Browse(.Focus), dispatch) }
+            if reader_followup(s, task, previous) is .Some(next) {
+                let _ = r.send(mut s, ui.app.MAIN, move next, dispatch)
             }
         } else if task.op == "browse" {
             browse_failed(mut s, task)
