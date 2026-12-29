@@ -1,0 +1,98 @@
+namespace studio
+
+// Two final results for one exact command. This is window state only. The
+// normal LocalCheck scope check discards both on owner or thread changes.
+// In particular a review document (argv, paths, etc.) is never a result.
+priv struct RunOutput {
+    status: str = ""
+    note: str = ""
+    elapsed_ms: u64 = 0
+    truncated: bool = false
+    output: str = ""
+    tail: Vec<str> = []
+}
+
+priv fn check_tail(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let end = text.len()
+    while end > 0 && lines.len() < 4 {
+        if text.byte(end - 1) == 10 { end -= 1; continue }
+        let at = end
+        while at > 0 && text.byte(at - 1) != 10 { at -= 1 }
+        let cap = std.num.min(end, at + 512)
+        while cap < end && (text.byte(cap) & 192) == 128 { cap += 1 }
+        let part = text[at..cap].clone()
+        if cap < end { part.push("…") }
+        lines.push(move part)
+        end = at
+    }
+    lines
+}
+
+priv fn current_run(s: State) -> RunOutput {
+    let r = RunOutput { status: s.check.status.clone(), elapsed_ms: s.check.elapsed_ms,
+        note: s.check.note.clone(), truncated: s.check.truncated }
+    if check_text(s, s.serial) {
+        r.output = s.review.buffer.doc.to_str()
+        r.tail = check_tail(r.output)
+    }
+    move r
+}
+
+priv fn check_to_keep(mut s: State) -> RunOutput {
+    if s.check.phase != .Finished || s.check.previous ||
+        (s.check.status != "passed" && s.check.status != "failed" &&
+            s.check.status != "timed_out" && s.check.status != "limit") {
+        return std.mem.replace(mut s.check.other, RunOutput {})
+    }
+    current_run(s)
+}
+
+priv fn compare_check(mut s: State) {
+    let current = current_run(s)
+    let other = std.mem.replace(mut s.check.other, move current)
+    s.serial += 1
+    s.check.previous = !s.check.previous
+    s.check.status = move other.status
+    s.check.elapsed_ms = other.elapsed_ms
+    s.check.note = move other.note
+    s.check.truncated = other.truncated
+    s.notice = ""
+    check_document(mut s, move other.output)
+    if s.review.buffer.rows.len() > 12 || s.check.truncated {
+        let end = s.review.buffer.doc.len()
+        code_move(mut s.review.buffer, end, false)
+    }
+}
+
+priv fn alternate_check(s: State, mut v: ui.View<Msg>, width: f32, room: f32) -> f32 {
+    let other = s.check.other
+    let before = !s.check.previous
+    let name = if before { "Previous" } else { "Latest" }
+    let state = check_outcome(other.status)
+    let status = "$name  ·  $state"
+    let color = if other.status == "passed" { PRIMARY } else if other.status == "failed" { DANGER } else { WARNING }
+    let cap = if room < 360.0 { 0u64 } else if room < 455.0 { 2u64 } else { 4u64 }
+    let rows = std.num.min(cap, other.tail.len())
+    let height = 41.0 + 20.0 * rows.to_f32()
+    let style = fill(mut v, PANEL, 8.0)
+    v.col("comparison", ui.Box { style, h: .Fixed(height), pad: ui.Insets.xy(11.0, 5.0) }) { mut v =>
+        v.row("title", ui.Box { h: .Fixed(29.0), align: .Center, gap: 8.0 }) { mut v =>
+            let heading = fitted(mut v, status, width - 144.0, 13.0, ui.FACE_MEDIUM)
+            label(mut v, "state", heading, 13.0, color, ui.FACE_MEDIUM)
+            if width >= 480.0 && other.elapsed_ms > 0 {
+                label(mut v, "when", check_time(other.elapsed_ms), 12.5, MUTED)
+            }
+            gap(mut v, "space")
+            action(mut v, "compare", if before { "See previous" } else { "See latest" }, .Fixed(111.0),
+                check_cmd(s, .Compare), .Quiet, 28.0)
+        }
+        for i in 0..rows {
+            let line = fitted(mut v, other.tail[rows - i - 1], width - 28.0, 13.0, code_face())
+            v.row("prior-$i", ui.Box { h: .Fixed(20.0), align: .Center }) { mut v =>
+                label(mut v, "excerpt", line, 13.0, TEXT, code_face())
+            }
+        }
+    }
+    height + 10.0
+}

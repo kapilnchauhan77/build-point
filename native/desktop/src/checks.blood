@@ -7,7 +7,7 @@ namespace studio
 priv enum CheckPhase { Input, Preparing, Ready, Starting, Running, Stopping, Finished }
 
 priv enum CheckAction {
-    Text { value: str }, Timeout, Preview, Edit, Run, Cancel, Copy, Quote, Fork, Hint, Focus, Changes, Clear
+    Text { value: str }, Timeout, Preview, Edit, Repeat, Compare, Run, Cancel, Copy, Quote, Fork, Hint, Focus, Changes, Clear
 }
 
 priv struct LocalCheck {
@@ -24,6 +24,8 @@ priv struct LocalCheck {
     note: str = ""
     recent: str = ""
     truncated: bool = false
+    other: RunOutput = RunOutput {}
+    previous: bool = false
 }
 
 priv fn check_owner(s: State) -> bool {
@@ -101,11 +103,13 @@ priv fn resume_check(mut s: State) {
 }
 
 priv fn edit_check(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let previous = check_to_keep(mut s)
     let command = std.mem.take(mut s.check.command)
     let limit = s.check.timeout_ms
     open_check(mut s)
     s.check.command = move command
     s.check.timeout_ms = limit
+    s.check.other = move previous
     s.notice = ""
     cmds.focus(check_input_id(s))
 }
@@ -141,7 +145,8 @@ priv fn check_add(mut s: State, fork: bool, mut cmds: ui.Cmds<Msg>) {
         return
     }
     let where = if pick.first == pick.last { "line ${pick.first}" } else { "lines ${pick.first}–${pick.last}" }
-    let label = Excerpt { source: "Local check output", where, lang: "text" }
+    let source = if s.check.previous { "Previous local check output" } else { "Local check output" }
+    let label = Excerpt { source, where, lang: "text" }
     if fork { prepare_excerpt(mut s, label, pick.text, mut cmds) }
     else { insert_excerpt(mut s, label, pick.text) }
 }
@@ -151,10 +156,12 @@ priv fn check_action(mut s: State, serial: u64, move action: CheckAction, mut cm
     let phase = s.check.phase
     match move action {
         .Text { value } => if phase == .Input {
+            if value != s.check.command { s.check.other = RunOutput {} }
             s.check.command = move value
             s.notice = ""
         },
         .Timeout => if phase == .Input {
+            s.check.other = RunOutput {}
             let ms = s.check.timeout_ms
             s.check.timeout_ms = if ms == 120_000 { 600_000 } else if ms == 600_000 { 30_000 } else { 120_000 }
         },
@@ -171,6 +178,17 @@ priv fn check_action(mut s: State, serial: u64, move action: CheckAction, mut cm
         },
         .Edit => if phase == .Ready || phase == .Finished || phase == .Preparing {
             edit_check(mut s, mut cmds)
+        },
+        .Repeat => if phase == .Finished && !locked(s) && s.live && !s.check.command.trim().is_empty() &&
+            s.check.command.len() <= 2048 {
+            // This only asks the helper for a fresh review. A previous
+            // ticket can never be reused to authorize the next run.
+            edit_check(mut s, mut cmds)
+            s.check.phase = .Preparing
+        },
+        .Compare => if phase == .Finished && !locked(s) && !s.check.other.status.is_empty() {
+            compare_check(mut s)
+            if check_text(s, s.serial) { review_focus(s, mut cmds) }
         },
         .Changes => if phase == .Finished && !locked(s) {
             show(mut s, .Files)
