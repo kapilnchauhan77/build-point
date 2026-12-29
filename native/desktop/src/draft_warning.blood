@@ -17,6 +17,10 @@ priv fn edit_reason(issue: DraftIssue) -> str {
 }
 
 priv fn reject_edit(mut s: State, issue: DraftIssue) {
+    // The first read may still be in flight. An attempted edit means the
+    // owner has started a new prompt, even when it inserted no text.
+    if s.loading_logins { s.early_input = true }
+    s.editor.started = true
     s.editor.issue = issue
     s.editor.revision += 1
     s.notice = edit_reason(issue)

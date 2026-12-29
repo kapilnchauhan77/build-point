@@ -54,6 +54,14 @@ priv fn track_draft(mut s: State, now: u64, leaving: bool = false) {
         s.deferred_archive || s.submitting is .Some(_) { return }
     let i = draft_index(s, s.thread)
     if i >= s.local_notes.len() || s.local_notes[i].conflict { return }
+    // The first read can arrive after a rejected paste or after an edit
+    // and a deletion. A blank field is not a request to erase the stored
+    // body while its only other copy is waiting for explicit recovery.
+    if s.draft.is_empty() && !s.local_notes[i].text.is_empty() {
+        for saved in s.held {
+            if saved.body == s.local_notes[i].text { return }
+        }
+    }
     let claude = s.targets.contains("claude")
     let codex = s.targets.contains("codex")
     if s.local_notes[i].text != s.draft || s.local_notes[i].agents != s.targets ||

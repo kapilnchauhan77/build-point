@@ -1,0 +1,149 @@
+namespace studio
+
+test "a failed early paste never imports old recipients or the saved body into an active composer" {
+    for mode in ["body", "oversize", "already-kept", "targets"] {
+        let s = State { instance: "owner", reload: false }
+        switch_to(mut s, 2, 3)
+        let q = next_request(mut s, 1)
+        assert s.loading_logins && q.resume_draft
+        if mode == "oversize" { compose_edit(mut s, 3, .Insert("x".repeat(wire.PROMPT_LIMIT + 1))) }
+        else { compose_edit(mut s, 3, .NoText) }
+        assert draft_warning(s)
+        if mode == "already-kept" { event(mut s, keep_text(s)) }
+        let r = recipient_read()
+        if mode != "targets" { r.draft_body = "Earlier owner draft" }
+        assert receive(mut s, q, move r, 2)
+        assert s.draft.is_empty() && s.targets.is_empty()
+        event(mut s, .Send)
+        assert s.pending.op.is_empty() && s.submitting.is_none()
+        if mode == "targets" {
+            assert s.held.is_empty()
+            compose_edit(mut s, 3, .Insert("Thread note"))
+            event(mut s, .Send)
+            assert s.pending.op == "post" && s.pending.body == "Thread note" && s.pending.agents.is_empty()
+        } else {
+            assert s.held.len() == 1 && s.held[0].body == "Earlier owner draft"
+            assert s.held[0].targets == ["claude", "codex", "navigator"]
+            track_draft(mut s, 3, true)
+            assert pending_note(s, 5_000_000_000).is_none()
+            switch_to(mut s, 2, 8)
+            switch_to(mut s, 2, 3)
+            assert s.draft.is_empty() && s.held.len() == 1 && s.targets.is_empty()
+            event(mut s, .RecoverDraft(3))
+            assert s.draft == "Earlier owner draft" && s.targets == ["claude", "codex", "navigator"]
+            assert s.held.is_empty() && s.pending.op.is_empty()
+            compose_edit(mut s, 3, .Delete(ui.FieldSelection { caret: s.draft.len() }))
+            track_draft(mut s, 9, true)
+            assert pending_note(s, 5_000_000_000).is_some()
+        }
+    }
+}
+
+test "recoverable stored text survives closing an empty composer after early typing and deletion" {
+    let s = State { reload: false }
+    switch_to(mut s, 2, 3)
+    let q = next_request(mut s, 1)
+    compose_edit(mut s, 3, .Insert("new"))
+    compose_edit(mut s, 3, .Delete(ui.FieldSelection { caret: 3 }))
+    let r = recipient_read()
+    r.draft_body = "Prior document"
+    assert receive(mut s, q, move r, 2)
+    assert s.draft.is_empty() && s.held.len() == 1
+    track_draft(mut s, 3, true)
+    assert pending_note(s, 5_000_000_000).is_none()
+    compose_edit(mut s, 3, .Insert("New draft"))
+    track_draft(mut s, 4, true)
+    let .Some(save) = pending_note(s, 5_000_000_000) else { assert false; return }
+    assert save.body == "New draft" && save.agents.is_empty()
+}
+
+test "a rejected paste while sending leaves the old request for review on disconnect or error" {
+    for disconnect in [true, false] {
+        let s = State { thread: 4, project: 8, instance: "a", targets: ["review"], reload: false }
+        event(mut s, .Draft("Original review"))
+        event(mut s, .Send)
+        let q = next_request(mut s, 1)
+        assert q.op == "post" && !q.client.is_empty() && s.draft.is_empty()
+        compose_edit(mut s, 4, .NoText)
+        if disconnect { offline(mut s) }
+        else { assert receive(mut s, q, wire.Response { error: "Unavailable" }, 2) }
+        event(mut s, .Send)
+        assert s.pending.op.is_empty() && s.submitting.is_none() && s.draft.is_empty()
+        assert s.held.len() == 1 && s.held[0].client == q.client && s.editor.issue == .NoText
+        event(mut s, .RecoverDraft(4))
+        assert s.draft == "Original review" && s.page == .Preview
+        assert s.pending.op.is_empty() && s.client == q.client
+        event(mut s, review_confirm(s))
+        let retry = next_request(mut s, 3)
+        assert retry.op == "post" && retry.body == q.body && retry.client == q.client
+    }
+}
+
+test "no private or parallel copy of a paused prompt until an edit or explicit acknowledgement" {
+    for issue in [DraftIssue.NoText, DraftIssue.Cut, DraftIssue.Limit] {
+        for parallel in [true, false] {
+            let s = parallel_sample()
+            s.snapshot.grants = [wire.Grant { id: 21 }]
+            reject_edit(mut s, issue)
+            assert !private_available(s) && !parallel_available(s)
+            event(mut s, .PrivateThread(8))
+            event(mut s, .ParallelDraft(current_visit(s)))
+            assert s.page == .Chat && !s.handoff.from_prompt && s.pending.op.is_empty()
+            if issue == .Limit { compose_edit(mut s, 8, .Insert(" revised")) }
+            else { event(mut s, keep_text(s)) }
+            assert private_available(s) && parallel_available(s)
+            if parallel { event(mut s, .ParallelDraft(current_visit(s))) }
+            else { event(mut s, .PrivateThread(8)) }
+            assert preparing(s) && s.handoff.body == s.draft && s.handoff.parallel == parallel
+            assert s.pending.op.is_empty()
+        }
+    }
+}
+
+test "a rejected paste into an empty composer still permits a new private thread with no draft" {
+    let s = State { thread: 4, project: 8, snapshot: wire.Response { thread: 4, grants: [wire.Grant { id: 21 }] } }
+    compose_edit(mut s, 4, .NoText)
+    event(mut s, .PrivateThread(4))
+    assert s.page == .Thread && !preparing(s) && s.handoff.body.is_empty()
+    event(mut s, .Title("Spare"))
+    event(mut s, .CreateThread)
+    assert s.pending.op == "thread" && s.pending.body.is_empty() && s.pending.agents.is_empty()
+}
+
+test "reviewing a held draft after a login change cannot send to an unintended login" {
+    for receipt in ["", "older-receipt"] {
+        let s = State { instance: "retry", thread: 8, project: 3, codex: "personal", accounts: ["codex/personal"] }
+        s.held.push(HeldDraft { body: "Review with work", targets: ["codex", "review"], codex: "work",
+            claude: "", client: receipt.clone() })
+        event(mut s, .RecoverDraft(8))
+        assert s.draft == "Review with work" && s.targets.is_empty() && s.client.is_empty()
+        assert s.page == .Preview && s.pending.op.is_empty() && s.notice.contains("Login")
+        event(mut s, .Back)
+        event(mut s, .Agent("codex"))
+        event(mut s, .Send)
+        assert s.pending.op == "post" && s.pending.agents == ["codex"]
+        assert s.pending.codex_account == "personal" && s.pending.client != receipt
+    }
+}
+
+test "a delivery error never takes over an explicitly kept blank draft or an active IME composition" {
+    for mode in ["kept", "cleared", "ime"] {
+        let s = State { thread: 4, project: 8, instance: "a", targets: ["review"], reload: false }
+        event(mut s, .Draft("Previous post"))
+        event(mut s, .Send)
+        let q = next_request(mut s, 1)
+        if mode == "kept" {
+            compose_edit(mut s, 4, .NoText)
+            event(mut s, keep_text(s))
+        } else if mode == "cleared" {
+            compose_edit(mut s, 4, .Insert("draft"))
+            compose_edit(mut s, 4, .Delete(ui.FieldSelection { caret: 5 }))
+        } else { compose_edit(mut s, 4, .Mark { text: "試", caret: 3 }) }
+        assert s.draft.is_empty() && s.editor.issue == .None
+        assert receive(mut s, q, wire.Response { error: "Unavailable" }, 2)
+        assert s.draft.is_empty() && s.held.len() == 1 && s.held[0].client == q.client
+        if mode == "ime" { assert s.editor.marked == "試" }
+        event(mut s, .Send)
+        assert s.pending.op.is_empty()
+    }
+}

@@ -27,7 +27,8 @@ priv fn same_logins(s: State, item: HeldDraft) -> bool {
 priv fn recover_delivery(mut s: State) {
     let pending = std.mem.replace(mut s.submitting, .None)
     let .Some(item) = move pending else { return }
-    if s.draft.is_empty() && item.targets == s.targets && same_logins(s, item) {
+    if !s.editor.started && s.editor.issue == .None && s.editor.marked.is_empty() &&
+        s.draft.is_empty() && item.targets == s.targets && same_logins(s, item) {
         s.editor = Composer { issue: item.issue }
         s.draft = move item.body
         s.client = move item.client
@@ -43,12 +44,12 @@ priv fn review_held(mut s: State) {
     let .Ok(item) = try s.held.remove(0) else { return }
     if !s.draft.is_empty() { s.held.push(hold_draft(s)) }
     let changed = !same_logins(s, item)
-    let review = !item.client.is_empty()
+    let review = changed || !item.client.is_empty()
     s.editor = Composer { issue: item.issue }
     s.draft = move item.body
-    s.targets = move item.targets
+    s.targets = if changed { [] } else { move item.targets }
     s.client = if changed { "" } else { item.client.clone() }
     if review { show(mut s, .Preview) }
-    s.notice = if changed { "Login selection changed. Review the recipients before sending." }
+    s.notice = if changed { "Login changed. Agents cleared. Check recipients before sending." }
         else if review { "Review the saved message before retrying." } else { "Draft restored." }
 }

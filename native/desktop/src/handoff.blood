@@ -22,7 +22,8 @@ priv fn preparing(s: State) -> bool {
 priv fn private_available(s: State) -> bool {
     s.page == .Chat && can_post(s) && !s.ended && !guest(s) && s.remote.is_empty() &&
         s.project != 0 && s.snapshot.thread == s.thread && !s.snapshot.grants.is_empty() &&
-        !context_open(s) && !draft_finding(s) && s.editor.marked.is_empty()
+        !context_open(s) && !draft_finding(s) && s.editor.marked.is_empty() &&
+        (s.editor.issue == .None || s.draft.trim().is_empty())
 }
 
 // Deliberately copy only unsent text. Recipients, messages and invitation
