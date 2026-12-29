@@ -4,7 +4,8 @@ namespace studio
 // bounded undo log. Reuse neither IME preedit nor pointer/find state on return.
 priv struct RecentThread {
     visit: Visit = Visit {}
-    doc: ui.doc.Document = ui.doc.Document.new("", ui.doc.HistoryLimit {})
+    doc: ui.doc.Document = draft_document("")
+    history: DraftHistory = DraftHistory {}
 }
 
 @derive(Copy)
@@ -29,7 +30,8 @@ priv fn park_thread(mut s: State, next: u64) -> RecentThread {
     if s.thread != 0 && s.project != 0 {
         s.last_thread.visit = current_visit(s)
         if s.editor.doc.text() == s.draft {
-            s.last_thread.doc = std.mem.replace(mut s.editor.doc, ui.doc.Document.new("", ui.doc.HistoryLimit {}))
+            s.last_thread.doc = std.mem.replace(mut s.editor.doc, draft_document(""))
+            s.last_thread.history = std.mem.replace(mut s.editor.history, DraftHistory {})
         }
     }
     move older
@@ -37,8 +39,9 @@ priv fn park_thread(mut s: State, next: u64) -> RecentThread {
 
 priv fn resumed_editor(d: Draft, move last: RecentThread) -> Composer {
     let reuse = last.visit.thread == d.id && last.visit.project == d.project && last.doc.text() == d.body
-    let doc = if reuse { move last.doc } else { ui.doc.Document.new(d.body.clone(), ui.doc.HistoryLimit {}) }
-    Composer { doc: move doc, range: d.cursor.range, first: d.cursor.first, scroll: d.cursor.scroll,
+    let doc = if reuse { move last.doc } else { draft_document(d.body.clone()) }
+    let history = if reuse { move last.history } else { DraftHistory {} }
+    Composer { doc: move doc, history: move history, range: d.cursor.range, first: d.cursor.first, scroll: d.cursor.scroll,
         trailing: d.cursor.trailing }
 }
 

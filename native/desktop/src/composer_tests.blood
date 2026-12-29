@@ -13,11 +13,12 @@ test "long prompt paste is atomic at the byte budget including CRLF and Unicode"
     assert s.draft.len() == wire.PROMPT_LIMIT
 }
 
-priv fn mock_compose(mut s: State, move e: ui.InputKind, mods: ui.Mods = ui.Mods {}) needs { ui.WindowHost } {
+priv fn mock_compose(mut s: State, move e: ui.InputKind, mods: ui.Mods = ui.Mods {},
+                     time_ns: u64 = 0) needs { ui.WindowHost } {
     let v = ui.View.empty<Msg>(700.0, 500.0)
     let layout = compose_size(s, mut v, 660.0, 5)
     let result = compose_input(s, layout, ui.InputEvent {
-        kind: move e, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 660.0, layout.height), mods, time_ns: 0,
+        kind: move e, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 660.0, layout.height), mods, time_ns,
     })
     if result is .Send(message) { event(mut s, message.clone()) }
 }

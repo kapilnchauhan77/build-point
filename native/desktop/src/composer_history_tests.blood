@@ -1,0 +1,148 @@
+namespace studio
+
+priv fn type_draft(mut s: State, text: str, when: u64) {
+    let i = 0u64
+    while i < text.len() {
+        let end = text.next_grapheme(i)
+        compose_edit(mut s, s.thread, .Type { text: text[i..end].clone(), when })
+        i = end
+    }
+}
+
+test "prompt typing groups native keys through spaces until a pause or a hard break" {
+    provide { ui.WindowHost } {
+        let s = State { project: 2, thread: 3 }
+        let normal = ui.Mods {}
+        let undo = ui.Mods { cmd: true }
+        let redo = ui.Mods { cmd: true, shift: true }
+        mock_compose(mut s, .Text("O"), normal, 1)
+        mock_compose(mut s, .Text("K"), normal, 2)
+        mock_compose(mut s, .Key { key: .Space, repeat: false }, normal, 3)
+        mock_compose(mut s, .Text("👩‍💻"), normal, 4)
+        mock_compose(mut s, .Text("!"), normal, 4 + DRAFT_PAUSE_NS)
+        mock_compose(mut s, .Text("x"), normal, 5 + 2 * DRAFT_PAUSE_NS)
+        let z = ui.KeyIn.Char { ch: 'z' }
+        mock_compose(mut s, .Key { key: z, repeat: false }, undo)
+        assert s.draft == "OK 👩‍💻!"
+        mock_compose(mut s, .Key { key: z, repeat: false }, undo)
+        assert s.draft.is_empty() && compose_range(s).caret == 0
+        mock_compose(mut s, .Key { key: z, repeat: false }, redo)
+        assert s.draft == "OK 👩‍💻!" && compose_range(s).caret == s.draft.len()
+        mock_compose(mut s, .Key { key: .Enter, repeat: false }, ui.Mods { shift: true }, 2_000_000_000)
+        type_draft(mut s, "new", 2_000_000_001)
+        mock_compose(mut s, .Key { key: z, repeat: false }, undo)
+        assert s.draft == "OK 👩‍💻!\n" && s.pending.op.is_empty()
+        mock_compose(mut s, .Key { key: z, repeat: false }, undo)
+        assert s.draft == "OK 👩‍💻!"
+        mock_compose(mut s, .Key { key: z, repeat: false }, redo)
+        mock_compose(mut s, .Key { key: z, repeat: false }, redo)
+        mock_compose(mut s, .Key { key: z, repeat: false }, redo)
+        assert s.draft == "OK 👩‍💻!\nnew" && s.counter == 0
+    }
+}
+
+test "a backward selection replaced by typing is a single correction over a large paste" {
+    let s = State { project: 3, thread: 8 }
+    let prefix = "α\n".repeat(20_000)
+    let tail = "\nkeep 👋"
+    let old = "${prefix}private$tail"
+    compose_edit(mut s, 8, .Insert(old.clone()))
+    compose_edit(mut s, 8, .Move { selection: ui.FieldSelection { anchor: prefix.len() + 7, caret: prefix.len() },
+        trailing: false, preferred: -1.0, dragging: false })
+    type_draft(mut s, "[REDACTED]", 20)
+    assert s.draft == "$prefix[REDACTED]$tail"
+    compose_edit(mut s, 8, .Undo)
+    assert s.draft == old && compose_range(s).caret == prefix.len() + 7
+    compose_edit(mut s, 8, .Redo)
+    assert s.draft == "$prefix[REDACTED]$tail" && compose_range(s).caret == prefix.len() + 10
+    compose_edit(mut s, 8, .Undo)
+    compose_edit(mut s, 8, .Undo)
+    assert s.draft.is_empty()
+    compose_edit(mut s, 8, .Redo)
+    assert s.draft == old
+    type_draft(mut s, " edited", 21)
+    compose_edit(mut s, 8, .Redo)
+    assert s.draft == "$old edited" && s.pending.op.is_empty()
+}
+
+test "paste, IME, movement, blur, breaks and deletion separate adjacent runs" {
+    provide { ui.WindowHost } {
+        let s = State { project: 3, thread: 8 }
+        let normal = ui.Mods {}
+        type_draft(mut s, "ab", 1)
+        event(mut s, compose_fallback(8, ui.FieldChange { operation: .Paste, selection: compose_range(s),
+            text: "X", time_ns: 2 }))
+        type_draft(mut s, "cd", 3)
+        mock_compose(mut s, .Key { key: .Left, repeat: false }, normal, 4)
+        mock_compose(mut s, .Key { key: .Right, repeat: false }, normal, 5)
+        type_draft(mut s, "ef", 6)
+        mock_compose(mut s, .Blur, normal, 7)
+        mock_compose(mut s, .Text("e"), normal, 8)
+        mock_compose(mut s, .Text("́"), normal, 9)
+        mock_compose(mut s, .Composing { text: "ni", caret: 2 }, normal, 10)
+        mock_compose(mut s, .Text("你"), normal, 11)
+        type_draft(mut s, "gh", 12)
+        mock_compose(mut s, .Key { key: .Backspace, repeat: false }, normal, 13)
+        type_draft(mut s, "ij", 14)
+        assert s.draft == "abXcdefé你gij"
+        for wanted in ["abXcdefé你g", "abXcdefé你gh", "abXcdefé你", "abXcdefé", "abXcdef",
+                       "abXcd", "abX", "ab", ""] {
+            compose_edit(mut s, 8, .Undo)
+            assert s.draft == wanted && s.editor.doc.text() == wanted && compose_range(s).caret == wanted.len()
+        }
+    }
+}
+
+test "focus and parked threads retain steps without joining an older run" {
+    let s = State { project: 3, thread: 8, catalog: visit_catalog(), live: true, expanded_draft: true }
+    type_draft(mut s, "first", 1)
+    event(mut s, draft_cmd(8, .Open))
+    event(mut s, draft_cmd(8, .Close))
+    type_draft(mut s, " second", 2)
+    event(mut s, .Open { project: 4, id: 9 })
+    type_draft(mut s, "other", 3)
+    event(mut s, .Open { project: 3, id: 8 })
+    type_draft(mut s, " third", 4)
+    compose_edit(mut s, 8, .Undo)
+    assert s.draft == "first second"
+    compose_edit(mut s, 8, .Undo)
+    assert s.draft == "first"
+    event(mut s, .Open { project: 4, id: 9 })
+    compose_edit(mut s, 9, .Undo)
+    assert s.draft.is_empty()
+    event(mut s, .Open { project: 3, id: 8 })
+    compose_edit(mut s, 8, .Redo)
+    assert s.draft == "first second"
+    event(mut s, .Draft("external"))
+    type_draft(mut s, "!", 5)
+    compose_edit(mut s, 8, .Undo)
+    compose_edit(mut s, 8, .Undo)
+    assert s.draft == "external" && s.pending.op.is_empty()
+}
+
+test "typing keeps complete undo steps across count and byte eviction" {
+    let s = State { project: 2, thread: 3 }
+    compose_edit(mut s, 3, .Insert("pasted text"))
+    type_draft(mut s, "z".repeat(DRAFT_RUN + 2), 1)
+    compose_edit(mut s, 3, .Undo)
+    let run = "z".repeat(DRAFT_RUN)
+    assert s.draft == "pasted text$run"
+    compose_edit(mut s, 3, .Undo)
+    assert s.draft == "pasted text"
+    compose_edit(mut s, 3, .Undo)
+    assert s.draft.is_empty()
+    for i in 0..DRAFT_STEPS + 1 { type_draft(mut s, "xy", 1 + i * (DRAFT_PAUSE_NS + 1)) }
+    for _ in 0..DRAFT_STEPS + 1 { compose_edit(mut s, 3, .Undo) }
+    assert s.draft == "xy"
+    // Evict only the first letter of a run from the document's physical log.
+    s.editor = Composer { doc: ui.doc.Document.new("", ui.doc.HistoryLimit { bytes: 4 }) }
+    s.draft = ""
+    type_draft(mut s, "abc", 1)
+    compose_edit(mut s, 3, .Insert("XY"))
+    assert s.editor.doc.undo_len() == 3
+    compose_edit(mut s, 3, .Undo)
+    compose_edit(mut s, 3, .Undo)
+    assert s.draft == "abc"
+    compose_edit(mut s, 3, .Redo)
+    assert s.draft == "abcXY"
+}

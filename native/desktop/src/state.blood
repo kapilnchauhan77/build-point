@@ -275,6 +275,7 @@ priv fn show(mut s: State, page: Page) {
         close_lookup(mut s)
         s.editor.find = DraftFind {}
         s.editor.marked = ""
+        s.editor.typing = DraftTyping {}
         s.editor.dragging = false
         if s.page == .Accounts {
             if s.logins.busy || s.aux.queued == "accounts" { s.aux.queued = "" }
@@ -564,6 +565,9 @@ priv fn job_control(mut s: State, id: u64, op: str) {
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is .Send && (draft_finding(s) || context_open(s)) { return }
+    if msg is .FindDraft | .FindThread | .FocusComposer | .ExpandDraft | .Drawer | .Palette {
+        s.editor.typing = DraftTyping {}
+    }
     if s.context.kind != .Closed && !(msg is .Context | .Compose | .CloseNotice | .ScrollHistory) {
         close_context(mut s)
     }

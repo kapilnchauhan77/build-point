@@ -10,7 +10,9 @@ priv const COMPOSE_Y: f32 = 10.0
 priv const COMPOSE_SIZE: f32 = 15.0
 
 priv struct Composer {
-    doc: ui.doc.Document = ui.doc.Document.new("", ui.doc.HistoryLimit {})
+    doc: ui.doc.Document = draft_document("")
+    history: DraftHistory = DraftHistory {}
+    typing: DraftTyping = DraftTyping {}
     range: ui.FieldSelection = ui.FieldSelection {}
     revision: u64 = 1
     find: DraftFind = DraftFind {}
@@ -26,6 +28,7 @@ priv struct Composer {
 
 priv enum ComposeEdit {
     Insert { text: str }
+    Type { text: str, when: u64 }
     Mark { text: str, caret: u64 }
     Move { selection: ui.FieldSelection, trailing: bool, preferred: f32, dragging: bool, first: u64 = 0 }
     Scroll { top: u64, wheel: f32 = 0.0 }
@@ -96,9 +99,7 @@ priv fn compose_range(s: State) -> ui.FieldSelection {
     ui.FieldSelection { anchor: s.draft.len(), caret: s.draft.len() }
 }
 
-priv fn compose_apply(mut s: State, move change: ui.doc.Edit) {
-    let rev = s.editor.doc.rev()
-    let .Some(delta) = s.editor.doc.apply(rev, change) else { return }
+priv fn compose_sync(mut s: State, delta: ui.doc.EditDelta) {
     if s.loading_logins { s.early_input = true }
     s.draft = s.editor.doc.to_str()
     let next = ui.doc.boundary(s.draft, delta.at + delta.inserted_len, .After)
@@ -106,7 +107,9 @@ priv fn compose_apply(mut s: State, move change: ui.doc.Edit) {
     s.client = ""
 }
 
-priv fn compose_replace(mut s: State, span: ui.FieldSelection, value: str) {
+priv fn compose_replace(mut s: State, span: ui.FieldSelection, value: str, when: u64 = 0) {
+    let prior = s.editor.typing
+    s.editor.typing = DraftTyping {}
     if value.len() > 2 * wire.PROMPT_LIMIT {
         s.notice = "No text inserted. The message would exceed 64 KiB."
         return
@@ -122,7 +125,19 @@ priv fn compose_replace(mut s: State, span: ui.FieldSelection, value: str) {
         return
     }
     let selection = ui.doc.Selection { anchor: span.anchor, caret: span.caret }
-    compose_apply(mut s, .Replace { selection, text: move text })
+    let single = when > 0 && !text.is_empty() && text != "\n" && text != "\t" && text.next_grapheme(0) == text.len()
+    let join = single && span.empty() && span.caret == prior.end && prior.when > 0 &&
+        when >= prior.when && when - prior.when <= DRAFT_PAUSE_NS
+    let rev = s.editor.doc.rev()
+    let .Some(delta) = s.editor.doc.apply(rev, .Replace { selection, text: move text }) else { return }
+    let available = s.editor.doc.undo_len()
+    record_draft_step(mut s.editor.history, join, available)
+    compose_sync(mut s, delta)
+    // A typed selection replacement starts its own run. If an insertion
+    // joined a following cluster, the caret may have advanced past it.
+    if single && s.editor.range.caret == delta.at + delta.inserted_len {
+        s.editor.typing = DraftTyping { when, end: s.editor.range.caret }
+    }
 }
 
 priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
@@ -177,6 +192,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
             } else if !(edit is .Scroll) { return }
         }
         let sel = compose_range(s)
+        if edit is .Paste | .Copy | .Cut { s.editor.typing = DraftTyping {} }
         if edit is .Paste {
             close_context(mut s)
             let clip = ui.engine.host_clipboard_read(s.host)
@@ -206,6 +222,8 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
 
 priv fn compose_edit(mut s: State, thread: u64, move edit: ComposeEdit) {
     if s.thread != thread || !can_post(s) || s.page != .Chat { return }
+    let typed = edit is .Type && s.editor.marked.is_empty()
+    if !typed { s.editor.typing = DraftTyping {} }
     if draft_finding(s) {
         if edit is .Scroll { top, wheel } {
             s.editor.find.scroll = true
@@ -217,7 +235,7 @@ priv fn compose_edit(mut s: State, thread: u64, move edit: ComposeEdit) {
     if !(edit is .Blur) { s.passage = Passage {} }
     let sel = compose_range(s)
     if s.editor.doc.text() != s.draft {
-        s.editor = Composer { doc: ui.doc.Document.new(s.draft.clone(), ui.doc.HistoryLimit {}), range: sel }
+        s.editor = Composer { doc: draft_document(s.draft.clone()), range: sel }
     }
     if edit is .Release { s.editor.dragging = false; return }
     if edit is .Scroll { top, wheel } {
@@ -245,8 +263,9 @@ priv fn compose_edit(mut s: State, thread: u64, move edit: ComposeEdit) {
             s.editor.clause = ui.doc.boundary(text, caret, .Before)
             s.editor.marked = move text
         },
-        .Undo => compose_apply(mut s, .Undo),
-        .Redo => compose_apply(mut s, .Redo),
+        .Undo => replay_draft(mut s, false),
+        .Redo => replay_draft(mut s, true),
+        .Type { text, when } => compose_replace(mut s, sel, text, if typed { when } else { 0u64 }),
         .Delete { span } => compose_replace(mut s, span, ""),
         .Insert { text } => compose_replace(mut s, sel, text),
         .Paste | .Copy | .Cut => {},
@@ -353,7 +372,7 @@ priv fn compose_move(s: State, layout: ComposeLayout, at: u64, extend: bool, tra
     compose_reply(s, .Move { selection, trailing, preferred, dragging, first: layout.first })
 }
 
-priv fn compose_key(s: State, layout: ComposeLayout, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> ui.Reply<Msg> needs { ui.WindowHost } {
+priv fn compose_key(s: State, layout: ComposeLayout, key: ui.KeyIn, mods: ui.Mods, repeat: bool, when: u64) -> ui.Reply<Msg> needs { ui.WindowHost } {
     if draft_finding(s) {
         if s.editor.find.correction is .Some(change) {
             let edit = ui.edit_key(key, mods)
@@ -388,7 +407,7 @@ priv fn compose_key(s: State, layout: ComposeLayout, key: ui.KeyIn, mods: ui.Mod
         if key is .Insert && mods.cmd && !mods.shift { return compose_reply(s, .Copy) }
         if key is .Delete && mods.shift && !mods.cmd && !sel.empty() { return compose_reply(s, .Cut) }
     }
-    if key is .Space && !mods.cmd && !mods.ctrl && !mods.opt { return compose_reply(s, .Insert(" ")) }
+    if key is .Space && !mods.cmd && !mods.ctrl && !mods.opt { return compose_reply(s, .Type { text: " ", when }) }
     if key is .Escape && !sel.empty() { return compose_move(s, layout, sel.caret, false) }
     if key is .End && mods.cmd && s.draft.is_empty() && (s.history.id != 0 || s.previous) {
         return .Send(.Latest)
@@ -457,9 +476,9 @@ priv fn compose_pointer(s: State, layout: ComposeLayout, e: ui.InputEvent, click
 
 priv fn compose_input(s: State, layout: ComposeLayout, move e: ui.InputEvent) -> ui.Reply<Msg> needs { ui.WindowHost } {
     match e.kind {
-        .Text { text } => compose_reply(s, .Insert(text.clone())),
+        .Text { text } => compose_reply(s, .Type { text: text.clone(), when: e.time_ns }),
         .Composing { text, caret } => compose_reply(s, .Mark { text: text.clone(), caret }),
-        .Key { key, repeat } => compose_key(s, layout, key, e.mods, repeat),
+        .Key { key, repeat } => compose_key(s, layout, key, e.mods, repeat, e.time_ns),
         .Down { button: .Left, clicks } => compose_pointer(s, layout, e, clicks),
         .Move => if s.editor.dragging { compose_pointer(s, layout, e, 0) } else { .Pass },
         .Up | .Cancel => if s.editor.dragging { compose_reply(s, .Release) } else { .Pass },
@@ -482,7 +501,8 @@ priv fn compose_input(s: State, layout: ComposeLayout, move e: ui.InputEvent) ->
 
 priv fn compose_fallback(thread: u64, move change: ui.FieldChange) -> Msg {
     let edit: ComposeEdit = match change.operation {
-        .Type | .Paste | .Commit => .Insert(move change.text),
+        .Type => .Type { text: move change.text, when: change.time_ns },
+        .Paste | .Commit => .Insert(move change.text),
         .Undo => .Undo,
         .Redo => .Redo,
         _ => .Release,

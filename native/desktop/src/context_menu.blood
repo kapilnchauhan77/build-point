@@ -73,8 +73,12 @@ priv fn context_query(mut s: State, start: u64, mut cmds: ui.Cmds<Msg>) {
 priv fn context_typing(mut s: State, thread: u64, move edit: ComposeEdit, mut cmds: ui.Cmds<Msg>) {
     if s.page != .Chat || thread != s.thread || !can_post(s) { return }
     let start = s.context.start
-    let at = if edit is .Insert { text } { text == "@" && s.editor.marked.is_empty() } else { false }
-    let updating = s.context.kind == .Paths && context_open(s) && (edit is .Insert | .Delete)
+    let at = s.editor.marked.is_empty() && match edit {
+        .Insert { text } => text == "@",
+        .Type { text, .. } => text == "@",
+        _ => false,
+    }
+    let updating = s.context.kind == .Paths && context_open(s) && (edit is .Insert | .Type | .Delete)
     let keep = edit is .Blur | .Release | .Scroll | .Copy
     let old = compose_range(s)
     compose_edit(mut s, thread, move edit)

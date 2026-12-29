@@ -1,0 +1,57 @@
+namespace studio
+
+// A run uses the same pause and length limits as the source editor.
+// Document stores all changed bytes, including grapheme seams. Only the
+// number of splices in each user-visible undo step is recorded here.
+priv const DRAFT_STEPS: u64 = 64
+priv const DRAFT_RUN: u64 = 64
+priv const DRAFT_PAUSE_NS: u64 = 750_000_000
+
+priv fn draft_document(move text: str) -> ui.doc.Document {
+    ui.doc.Document.new(move text, ui.doc.HistoryLimit { edits: DRAFT_STEPS * DRAFT_RUN })
+}
+
+priv struct DraftHistory {
+    steps: Vec<u64> = []
+    cursor: u64 = 0
+}
+
+@derive(Copy)
+priv struct DraftTyping {
+    when: u64 = 0
+    end: u64 = 0
+}
+
+priv fn record_draft_step(mut log: DraftHistory, join: bool, available: u64) {
+    log.steps.truncate(log.cursor)
+    if join && log.cursor > 0 && log.steps[log.cursor - 1] < DRAFT_RUN {
+        log.steps[log.cursor - 1] += 1
+    } else { log.steps.push(1) }
+    // The document can evict individual splices at its 1 MiB byte limit.
+    // Expose only the newest complete steps, never part of an older run.
+    let i = log.steps.len()
+    let left = available
+    while i > 0 && log.steps.len() - i < DRAFT_STEPS && log.steps[i - 1] <= left {
+        i -= 1
+        left -= log.steps[i]
+    }
+    if i > 0 { log.steps.drop_front(i) }
+    log.cursor = log.steps.len()
+}
+
+priv fn replay_draft(mut s: State, redo: bool) {
+    let n = s.editor.history.cursor
+    if (redo && n == s.editor.history.steps.len()) || (!redo && n == 0) { return }
+    let count = s.editor.history.steps[if redo { n } else { n - 1 }]
+    let available = if redo { s.editor.doc.redo_len() } else { s.editor.doc.undo_len() }
+    if count > available { return }
+    // Publish the final caret, draft and client invalidation once. A long
+    // draft should not be copied on every intermediate keystroke.
+    for i in 0..count {
+        let rev = s.editor.doc.rev()
+        let op = if redo { ui.doc.Edit.Redo } else { ui.doc.Edit.Undo }
+        let .Some(delta) = s.editor.doc.apply(rev, op) else { return }
+        if i + 1 == count { compose_sync(mut s, delta) }
+    }
+    s.editor.history.cursor = if redo { n + 1 } else { n - 1 }
+}
