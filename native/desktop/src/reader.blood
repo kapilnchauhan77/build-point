@@ -172,6 +172,8 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
     let b = s.reader.buffer
     let one = single_toolbar(s, width)
     let height = reader_height(s, v.height(), one)
+    let show_check = height >= 395.0 && width >= 300.0 && file_check_available(s)
+    if show_check { height -= FILE_CHECK_HEIGHT + READER_GAP }
     let selected = !b.range.empty()
     let grid = grid_active(s)
     if !one && s.reader.project != 0 { project_toolbar(s, mut v, width) }
@@ -250,4 +252,5 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
             else { flow_sheet(b, mut v, s.host, width, height, s.reader.wrapping, s.reader.top, "Find in file") }
         }
     }
+    if show_check { file_check_strip(s, mut v, width) }
 }

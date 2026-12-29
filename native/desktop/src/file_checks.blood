@@ -1,0 +1,89 @@
+namespace studio
+
+// The strip describes a previous command, never the state of an edited file.
+// Only the active local thread can contribute an excerpt, and then only from
+// its most recent completed result. Other threads get project outcomes alone.
+priv const FILE_CHECK_HEIGHT: f32 = 36.0
+
+priv fn file_check_available(s: State) -> bool {
+    let r = s.reader
+    if s.page != .Reader || r.diff || r.message != 0 || r.shared || !r.buffer.supported ||
+        has_reference(s) || grid_active(s) || !s.live || !file_scope(s) || !reader_allowed(s, s.serial) ||
+        s.recent_command.marks.is_empty() || !command_scope(s) || !active_visit(s.catalog, current_visit(s)) {
+        return false
+    }
+    if s.saved_check is .Some(saved) {
+        if !can_resume_check(s) { return false }
+        let c = saved.check
+        if c.phase == .Input { return c.command.is_empty() && c.runs.is_empty() && c.timeout_ms == s.recent_command.timeout_ms }
+        return c.phase == .Finished && same_project_command(s, c) && !c.runs.is_empty() &&
+            c.runs[c.runs.len() - 1].number != 0
+    }
+    true
+}
+
+priv fn file_check_line(s: State) -> str {
+    if !file_check_available(s) { return "" }
+    if s.saved_check is .Some(saved) && saved.check.phase == .Finished {
+        let runs = saved.check.runs
+        let run = runs[runs.len() - 1]
+        if !run.tail.is_empty() {
+            let line = run.tail[check_excerpt_offset(run, 1)].trim()
+            if !line.is_empty() { return line.replace("\r", " ").replace("\t", " ") }
+        }
+    }
+    s.recent_command.text.replace("\n", " ").replace("\r", " ").replace("\t", " ")
+}
+
+priv fn review_file_check(mut s: State, serial: u64, mut cmds: ui.Cmds<Msg>) {
+    if serial != s.serial || !file_check_available(s) || locked(s) || s.nav.drawer || s.nav.search ||
+        s.resume_after.is_some() || !s.files.queued.op.is_empty() || !s.aux.queued.is_empty() ||
+        !s.reader.buffer.mark.is_empty() { return }
+    if file_dirty(s) { s.notice = "Save the file before reviewing a rerun."; return }
+    show(mut s, .Checks)
+    if !check_current(s, s.serial) { return }
+    if history_open(s) { toggle_history(mut s, mut cmds) }
+    if s.check.phase == .Finished && same_project_command(s, s.check) {
+        check_action(mut s, s.serial, .Repeat, mut cmds)
+    } else if offer_command(s) { review_recent_command(mut s) }
+}
+
+priv fn file_check_strip(s: State, mut v: ui.View<Msg>, width: f32) {
+    let marks = s.recent_command.marks
+    let last = marks[marks.len() - 1]
+    let dirty = file_dirty(s)
+    let narrow = width < 522.0
+    let trail = marks.len() > 1 && width >= 466.0
+    let key = width >= 665.0 && !dirty
+    let style = fill(mut v, PANEL, 8.0)
+    v.row("file-check", ui.Box { style, h: .Fixed(FILE_CHECK_HEIGHT), align: .Center,
+        gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        let budget: f32 = width - 40.0
+        if trail {
+            mark_strip(mut v, marks, false)
+            budget -= 166.0
+        } else {
+            icon(mut v, "outcome", mark_name(last), 16.0, mark_ink(last))
+            let caption = if !narrow { "Last check" } else { "Last" }
+            label(mut v, "caption", caption, 12.5, MUTED, ui.FACE_MEDIUM)
+            v.describe(0u8, "Last project check · ${mark_word(last)}")
+            budget -= if narrow { 57.0 } else { 100.0 }
+        }
+        budget -= if dirty { 105.0 } else if narrow { 79.0 } else if key { 204.0 } else { 145.0 }
+        if budget >= 55.0 {
+            let text = file_check_line(s)
+            let font = source_face(text)
+            let line = fitted(mut v, text, budget, 13.0, font)
+            check_excerpt(mut v, line, font)
+        }
+        gap(mut v, "gap")
+        if dirty { label(mut v, "save", "Save to review", 12.5, MUTED, ui.FACE_MEDIUM) }
+        else {
+            if key { label(mut v, "key", shortcut("R"), 12.0, SUBTLE, ui.FACE_MEDIUM) }
+            let title = if narrow { "Review" } else { "Review rerun" }
+            command_button(mut v, "review", if narrow { "" } else { "refresh-cw" }, title,
+                .ReviewFileCheck(s.serial), .Plain, .Hug, 30.0, true)
+            v.describe(0u8, "Review rerun · ${shortcut("R")}")
+        }
+    }
+}

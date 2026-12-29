@@ -6,6 +6,7 @@ priv enum Page { Chat, Project, Thread, Share, Join, Tasks, Fleet, Tools, Accoun
 
 priv enum Msg {
     Check { serial: u64, action: CheckAction }
+    ReviewFileCheck { serial: u64 }
     RequestExit, KeepEditing, DiscardFile, ResumeAfterSave
     BeginEdit { serial: u64 }, SaveFile { serial: u64 }
     ResumeFile { serial: u64 }
@@ -589,6 +590,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Code { .. } => {},
         .Check { serial, action } => check_action(mut s, serial, move action, mut cmds),
+        .ReviewFileCheck { serial } => review_file_check(mut s, serial, mut cmds),
         .RequestExit => {},
         .BeginEdit { serial } => begin_edit(mut s, serial, mut cmds),
         .SaveFile { serial } => save_file(mut s, serial),

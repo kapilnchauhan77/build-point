@@ -1,0 +1,114 @@
+namespace studio
+
+priv fn file_check_sample(history: bool = false, repeats: u64 = 0) -> State {
+    let s = visit_sample()
+    let content = s.reader.buffer.doc.to_str()
+    let first = s.serial
+    event(mut s, .Show(.Checks))
+    event(mut s, check_cmd(s, .Text("make test")))
+    check_finish(mut s, wire.CheckResponse { state: "failed",
+        output: "Start\nFAIL: café\tout of range\n8 of 9 passed\n" })
+    for _ in 0..repeats {
+        event(mut s, check_cmd(s, .Repeat))
+        check_finish(mut s, wire.CheckResponse { state: "passed", output: "9 of 9 passed\n" })
+    }
+    if repeats > 0 { event(mut s, check_cmd(s, .Inspect(0))) }
+    if history { event(mut s, check_cmd(s, .History)) }
+    event(mut s, .ResumeFile(first))
+    visit_reply(mut s, content, true)
+    s
+}
+
+test "file check shows the latest run even when an older result was selected, then requires fresh approval" {
+    for i in 0..3 {
+        let s = file_check_sample(i == 2, i)
+        assert file_check_available(s)
+        assert file_check_line(s) == (if i == 0 { "FAIL: café out of range" } else { "9 of 9 passed" })
+        let old = s.serial
+        let draft = s.draft.clone()
+        let current = s.reader.buffer.range
+        event(mut s, .ReviewFileCheck(old))
+        assert s.check.phase == .Preparing && s.page == .Checks && s.serial != old && !history_open(s)
+        assert s.recent_file.range.anchor == current.anchor && s.recent_file.range.caret == current.caret
+        assert s.recent_file.serial == old
+        assert s.check.command == "make test" && s.check.runs.len() == i + 1
+        let p = check_request(s, 50)
+        assert !p.started && p.ticket.is_empty() && !check_authorize(s, mut p, 100)
+        let ready = wire.CheckResponse { ok: true, project: 8, state: "ready", cwd: "/project",
+            ticket: "a".repeat(32), timeout_ms: s.check.timeout_ms, argv: ["/usr/bin/make", "test"] }
+        assert check_reply(mut s, mut p, move ready, 150)
+        event(mut s, .Check { serial: old, action: .Run })
+        event(mut s, .ReviewFileCheck(old))
+        assert s.check.phase == .Ready && !check_authorize(s, mut p, 200)
+        assert s.draft == draft && s.pending.op.is_empty() && s.copy_now.is_empty()
+        event(mut s, check_cmd(s, .Run))
+        assert check_authorize(s, mut p, 250) && !check_authorize(s, mut p, 300)
+    }
+}
+
+test "file check never exports an excerpt beyond the same authorized thread and command" {
+    for i in 0..11 {
+        let s = file_check_sample()
+        if i == 0 { s.me = "elsewhere" }
+        if i == 1 { s.token = "guest" }
+        if i == 2 { s.remote = "remote" }
+        if i == 3 { s.catalog.projects[0].write = false }
+        if i == 4 { s.catalog.projects[0].path = "/another" }
+        if i == 5 { s.catalog.threads = [] }
+        if i == 6 { s.recent_command.text = "make other" }
+        if i == 7 { s.recent_command.timeout_ms = 30_000 }
+        if i == 8 { s.reader.diff = true }
+        if i == 9 { s.live = false }
+        if i == 10 { s.deferred_archive = true }
+        assert !file_check_available(s) && file_check_line(s).is_empty()
+        event(mut s, .ReviewFileCheck(s.serial))
+        assert s.page == .Reader && s.pending.op.is_empty()
+    }
+    let s = file_check_sample()
+    forget_check(mut s)
+    assert file_check_line(s) == "make test"
+    event(mut s, .ReviewFileCheck(s.serial))
+    assert s.page == .Checks && s.check.phase == .Preparing && s.check.runs.is_empty()
+}
+
+test "file check does not interrupt saves, navigation, unfinished edits or text composition" {
+    for i in 0..8 {
+        let s = file_check_sample()
+        event(mut s, .BeginEdit(s.serial))
+        let serial = s.serial
+        if i == 0 { serial -= 1 }
+        if i == 1 { s.reader.buffer.mark = "é" }
+        if i == 2 { s.files.queued.op = "save" }
+        if i == 3 { s.busy = "post" }
+        if i == 4 { s.nav.drawer = true }
+        if i == 5 { s.nav.search = true }
+        if i == 6 { s.aux.queued = "browse" }
+        if i == 7 { s.reader.saved = "before"; assert file_dirty(s) }
+        event(mut s, .ReviewFileCheck(serial))
+        assert s.page == .Reader && s.saved_check.is_some() && !s.resume_after.is_some()
+        if i == 7 { assert s.notice.contains("Save") && file_dirty(s) }
+    }
+}
+
+test "file check stays below the last source line and the review action fits narrow tiles" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 540.0, 690.0, 941.0, 1140.0] {
+            for n in [0u64, 2u64] {
+                let s = file_check_sample(false, n)
+                let w = ui.Scene.open<Msg>(4096, width, 700.0)
+                let shell = ui.Window.headless(.Dark)
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+                let r = chat_id().child("file-check")
+                let .Some(sheet) = w.rect_of(reader_parent(s)) else { assert false; return }
+                let .Some(row) = w.rect_of(r) else { assert false; return }
+                let .Some(button) = w.rect_of(r.child("review")) else { assert false; return }
+                assert sheet.bottom() < row.y && row.bottom() <= 700.0 && row.h == FILE_CHECK_HEIGHT
+                assert button.right() <= row.right() && button.h >= 30.0
+                if w.rect_of(r.child("excerpt")) is .Some(text) { assert text.right() < button.x }
+                w.input_with(mut s, .Focus { id: code_id(reader_parent(s)) }, check_window_test_draw, composer_test_on)
+                w.input_with(mut s, .Key { key: .Char('r'), mods: primary_mod() }, check_window_test_draw, composer_test_on)
+                assert s.page == .Checks && s.check.phase == .Preparing
+            }
+        }
+    }
+}
