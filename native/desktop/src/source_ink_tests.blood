@@ -15,12 +15,60 @@ test "source context • guide depth respects expanded tabs and bounds the paint
     assert b.doc.text() == src && b.undo.is_empty()
 }
 
-test "source context • tokens remain distinctly colored until selected" {
+test "source context • selection retains distinct token categories" {
     assert source_tone(.Operator, false) != source_tone(.StringLit, false)
     assert source_tone(.Comment, false) != source_tone(.Keyword, false)
     assert source_tone(.Operator, false) != code_tone(.Operator)
-    for t in [syntax.Tone.Operator, .Keyword, .Comment, .Punctuation, .Number, .StringLit, .Function] {
-        assert source_tone(t, true) == 0xffffffu32
+    let types = [syntax.Tone.Operator, .Keyword, .Comment, .Punctuation, .Number, .StringLit, .Function, .Variable, .Type, .Deletion]
+    for i in 0..types.len() {
+        for j in 0..i { assert source_tone(types[i], true) != source_tone(types[j], true) }
+    }
+    assert source_tone(.Variable, true) == 0xffffffu32
+    assert source_tone(.Number, true) == source_tone(.Constant, true)
+    assert source_tone(.Property, true) == source_tone(.Function, true)
+}
+
+test "source context • the selected physical rows match the quoted bytes across soft wraps, CRLF and reversed drag" {
+    let expression = "    return max(1, min(limit, total + 17)) if active else 0"
+    let sample = "def cost():\r\n$expression\r\n# 東京\r\n"
+    let b = code_open(sample.clone(), "cost.py", 3)
+    let (empty, _) = source_selected_rows(b)
+    assert empty == 0
+    let spans: Vec<syntax.Span> = []
+    let lexer = b.rows[1].lexer
+    code_lex(mut lexer, expression, mut spans)
+    let names = false
+    let operation = false
+    let keyword = false
+    let value = false
+    for token in spans {
+        let text = expression[token.start..token.end]
+        if text == "max" { names = token.tone == .Function }
+        if text == "+" { operation = token.tone == .Operator }
+        if text == "return" { keyword = token.tone == .Keyword }
+        if text == "17" { value = token.tone == .Number }
+    }
+    assert names && keyword && operation && value
+    b.range = code_caret(b.rows[1].start)
+    code_select_line(mut b)
+    let .Some(pick) = code_pick(b) else { assert false; return }
+    assert pick.text == "$expression\r\n" && pick.first == 2 && pick.last == 2
+    for wrap in [false, true] {
+        let view = b.clone()
+        if wrap {
+            let flow = review_rows(b, 12)
+            assert flow.lines.len() > b.rows.len()
+            view.rows = move flow.lines
+        }
+        let (first, last) = source_selected_rows(view)
+        assert first == pick.first && last == pick.last && source_selection_label(first, last) == "Line 2"
+        view.range = ui.FieldSelection { anchor: b.rows[3].start, caret: b.rows[1].start + 14 }
+        let (a, z) = source_selected_rows(view)
+        assert a == 2 && z == 3 && source_selection_label(a, z) == "Lines 2–3"
+        view.range = ui.FieldSelection { anchor: b.rows[2].end, caret: b.rows[2].start }
+        let (p, q) = source_selected_rows(view)
+        assert p == 3 && q == 3
+        assert view.doc.text() == sample && view.undo.is_empty()
     }
 }
 

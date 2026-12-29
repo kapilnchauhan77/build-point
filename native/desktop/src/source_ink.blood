@@ -1,9 +1,22 @@
 namespace studio
 
-// Preserve the token categories. Selection always gets a light foreground,
-// including operators, comments and literals on the blue highlight.
+// Keep the structure of an expression visible while it is selected.
+// Every selected ink has at least 4.7:1 contrast on the source highlight.
 priv fn source_tone(tone: syntax.Tone, selected: bool) -> u32 {
-    if selected { return 0xffffffu32 }
+    if selected {
+        return match tone {
+            .Keyword => 0xe8c7ffu32,
+            .Property | .Info | .Function => 0x8ee4ffu32,
+            .StringLit => 0xceffa7u32,
+            .Comment => 0xd1daeau32,
+            .Operator => 0xfff397u32,
+            .Punctuation => 0xf4f7ffu32,
+            .Number | .Constant | .Parameter => 0xffcb94u32,
+            .Type | .Addition => 0x97fbdcu32,
+            .Deletion => 0xffbfcau32,
+            _ => 0xffffffu32,
+        }
+    }
     match tone {
         .Keyword => 0xd6baffu32,
         .Property | .Info | .Function => 0x99d3ffu32,
@@ -12,6 +25,22 @@ priv fn source_tone(tone: syntax.Tone, selected: bool) -> u32 {
         .Operator | .Punctuation => 0xd2d9e6u32,
         _ => code_tone(tone),
     }
+}
+
+// A full-line selection includes its terminator. Its exclusive caret can
+// be on the next line, even though that line contributes no source bytes.
+// Wrapped rows keep the physical line number used by the citation.
+priv fn source_selected_rows(b: CodeBuffer) -> (u64, u64) {
+    if b.range.empty() || b.rows.is_empty() { return (0, 0) }
+    let a = code_index(b.rows, b.range.start())
+    let z = code_index(b.rows, b.range.end() - 1)
+    let first = if b.rows[a].number == 0 { a + 1 } else { b.rows[a].number }
+    let last = if b.rows[z].number == 0 { z + 1 } else { b.rows[z].number }
+    (first, last)
+}
+
+priv fn source_selection_label(first: u64, last: u64) -> str {
+    if first == last { "Line $first" } else { "Lines $first–$last" }
 }
 
 // Only inspect the already expanded visible prefix. A continuation or

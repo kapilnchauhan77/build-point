@@ -48,7 +48,7 @@ priv fn history_window(s: State, width: f32, height: f32, above: f32 = 0.0, metr
     let rows: Vec<HistoryRow> = []
     while first > 0 && h < height + above {
         first -= 1
-        let row = history_row(s, s.snapshot.lines[first], width, metrics)
+        let row = transcript_row(s, first, width, metrics)
         h += row.height
         if first + 1 == end && s.history.id == s.snapshot.lines[first].id {
             // A width change can reflow a long reply. Keep the same fraction
@@ -79,7 +79,7 @@ priv fn history_window(s: State, width: f32, height: f32, above: f32 = 0.0, metr
     let focus = if trailing > 0.0 { h } else { 0.0 }
     let filled = h + trailing
     while end < n && (filled < height + focus || context > 0.0) {
-        let row = history_row(s, s.snapshot.lines[end], width, metrics)
+        let row = transcript_row(s, end, width, metrics)
         filled += row.height
         // An exact match near the end of a short message needs some of
         // the following conversation in view, not a clipped final line.
@@ -109,7 +109,7 @@ priv fn history_shift(s: State, width: f32, view: f32, dy: f32, metrics: TextWid
     if w.load { target -= HISTORY_LOAD_H }
     for i in w.first..s.snapshot.lines.len() {
         let h = if i - w.first < w.rows.len() { w.rows[i - w.first].height }
-            else { history_row(s, s.snapshot.lines[i], width, metrics).height }
+            else { transcript_row(s, i, width, metrics).height }
         if target <= h {
             if i + 1 == s.snapshot.lines.len() && h - target < 0.001 { return HistoryAnchor {} }
             return HistoryAnchor { id: s.snapshot.lines[i].id, hidden: h - std.num.max(0.01, target), row_height: h }

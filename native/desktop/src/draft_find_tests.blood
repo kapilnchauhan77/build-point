@@ -5,6 +5,25 @@ priv fn query_prompt(mut s: State, move text: str) {
     event(mut s, draft_cmd(s.thread, .Query(ui.FieldChange { operation: .Type, text: move text, selection })))
 }
 
+test "draft Find • secondary marks follow wrapped rows, tabs and direction changes without affecting the active hit" {
+    let text = "sun\tSun 🌙 sun sun"
+    let f = DraftFind { hits: draft_hits(text, "sun"), matched_bytes: 3, cursor: 2 }
+    let top = draft_other_hits(f, text, ComposeLine { start: 0, end: 6 })
+    assert top.len() == 2 && top[0].start() == 0 && top[0].end() == 3
+    assert top[1].start() == 7 && top[1].end() == 9
+    let next = draft_other_hits(f, text, ComposeLine { start: 6, end: text.len() })
+    assert next.len() == 2 && next[0].start() == 0 && next[0].end() == 1
+    assert next[1].end() == text.len() - 6 && f.cursor == 2
+    let rtl = "hi אור and אור אור"
+    let names = DraftFind { hits: draft_hits(rtl, "אור"), matched_bytes: "אור".len(), cursor: 1 }
+    let marks = draft_other_hits(names, rtl, ComposeLine { start: 0, end: rtl.len() })
+    assert marks.len() == 2 && marks[0].start() == 3 && marks[1].end() == rtl.len()
+    assert rtl[marks[1].start()..marks[1].end()] == "אור"
+    let many = "x".repeat(32_768)
+    let all = DraftFind { hits: draft_hits(many, "x"), matched_bytes: 1, cursor: 0 }
+    assert draft_other_hits(all, many, ComposeLine { start: 32_760, end: 32_768 }).len() == 8
+}
+
 test "draft Find counts complete UTF-8 clusters, wraps, and keeps the original selection" {
     assert draft_hits("", "x").is_empty()
     assert draft_hits("abc", "").is_empty()

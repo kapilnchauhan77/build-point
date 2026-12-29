@@ -258,7 +258,7 @@ priv fn composer(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHos
                 gap(mut v, "gap")
                 if !s.draft.trim().is_empty() {
                     parallel_button(s, mut v, action_width)
-                    if action_width >= 680.0 { command_button(mut v, "preview", "eye", "Preview", .Show(.Preview), .Quiet, .Hug, 31.0) }
+                    if action_width >= 648.0 { command_button(mut v, "preview", "eye", "Preview", .Show(.Preview), .Quiet, .Hug, 31.0) }
                     else { icon_button(mut v, "preview", "eye", "Preview draft", .Show(.Preview), .Quiet, 31.0) }
                 }
                 if label_expand {

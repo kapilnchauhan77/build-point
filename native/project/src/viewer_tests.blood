@@ -90,3 +90,66 @@ test "Only initial registry contention asks the desktop to preserve a visit for 
         assert failure(issue).busy.is_none()
     }
 }
+
+test "Snapshot reads pin each parent and respect the remaining byte budget" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-snapshot")?
+        defer tmp.close_quiet()
+        let dir = std.os.DirFd.open_dir_nofollow(tmp.path())?
+        defer std.os.DirFd.close_quiet(move dir)
+        let device = descriptor(dir)?.dev
+        dir.mkdir_at_bytes("src", 0o700)?
+        std.sys.Fs.write_atomic(tmp.join("src/unit")?, b"first")?
+        std.sys.Fs.write_atomic(tmp.join("empty")?, b"")?
+        let (over, skipped) = work_file(dir, "src/unit", device, 4)?
+        assert over.len == 5 && skipped.is_none()
+        let (zero, empty) = work_file(dir, "empty", device, 0)?
+        let .Some(empty_bytes) = empty else { assert false; return }
+        assert zero.len == 0 && empty_bytes.to_str()? == ""
+        let (full, bytes) = work_file(dir, "src/unit", device, 5)?
+        let .Some(contents) = bytes else { assert false; return }
+        assert full == over && contents.to_str()? == "first"
+        // A later call must use a newly opened parent, even at the same size.
+        dir.rename_at_bytes("src", dir, "old")?
+        dir.mkdir_at_bytes("src", 0o700)?
+        std.sys.Fs.write_atomic(tmp.join("src/unit")?, b"other")?
+        let (fresh, replacement) = work_file(dir, "src/unit", device, 5)?
+        let .Some(other) = replacement else { assert false; return }
+        assert fresh.inode != full.inode && other.to_str()? == "other"
+        std.os.symlink("old", tmp.join("alias")?)?
+        std.os.symlink("../old/unit", tmp.join("src/link")?)?
+        assert (try work_file(dir, "alias/unit", device, 5)) is .Err(.Denied)
+        assert (try work_file(dir, "src/link", device, 5)) is .Err(.Changed)
+        assert (try work_file(dir, "src/unit", device + 1, 5)).is_err()
+    }
+}
+
+test "Status still hashes same-size work bytes and filters only genuinely unchanged paths" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-hash")?
+        defer tmp.close_quiet()
+        let dir = std.os.DirFd.open_dir_nofollow(tmp.path())?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.mkdir_at_bytes("src", 0o700)?
+        std.sys.Fs.write_atomic(tmp.join("src/unit")?, b"other")?
+        std.sys.Fs.write_atomic(tmp.join("unchanged")?, b"first")?
+        let store = store_for(Layout { local: ".git", common: ".git" }, descriptor(dir)?.dev, .Sha1)
+        let a = Revision { oid: .Some(git.Oid.hash_object(.Sha1, .Blob, b"first")) }
+        let b = Revision { oid: .Some(git.Oid.hash_object(.Sha1, .Blob, b"other")) }
+        let snap = Snapshot {}
+        for name in ["unchanged", "src/unit"] {
+            snap.items.insert(name.clone(), Versions { head: a, index: a, index_size: 5 })
+        }
+        work_entries(dir, store, mut snap)?
+        assert !snap.partial && snap.items.get("src/unit")?.work == b && snap.items.get("unchanged")?.work == a
+        let moved = Versions { head: a, index: a, work: a }
+        snap.items.insert("moved", moved)
+        snap.previous.insert("moved", "old")
+        snap.items.insert("reverted", Versions { head: a, index: b, work: a })
+        snap.items.insert("blocked", Versions { head: a, blocked: true })
+        snap.items.insert("executable", Versions { head: a, index: a, work: Revision { oid: a.oid, executable: true } })
+        let paths = changed_paths(snap)
+        assert paths.len() == 4 && paths[0] == "executable" && paths[1] == "moved"
+        assert paths[2] == "reverted" && paths[3] == "src/unit"
+    }
+}

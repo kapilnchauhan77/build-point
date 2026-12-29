@@ -73,6 +73,32 @@ priv fn draft_hit(find: DraftFind) -> Option<ui.FieldSelection> {
     .Some(ui.FieldSelection { anchor, caret: anchor + find.matched_bytes })
 }
 
+// Only underline the other visible hits. Intersect in document order,
+// then convert to the same tab-expanded byte offsets as the active match.
+// A replacement preview has a different document and no secondary marks.
+priv fn draft_other_hits(find: DraftFind, text: str, row: ComposeLine) -> Vec<ui.FieldSelection> {
+    let out: Vec<ui.FieldSelection> = []
+    if find.hits.len() < 2 || find.matched_bytes == 0 || find.correction.is_some() { return move out }
+    let lo = 0u64
+    let hi = find.hits.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if find.hits[mid] + find.matched_bytes <= row.start { lo = mid + 1 } else { hi = mid }
+    }
+    for i in lo..find.hits.len() {
+        let pos = find.hits[i]
+        if pos >= row.end { break }
+        if i == find.cursor { continue }
+        let a = std.num.max(row.start, pos)
+        let z = std.num.min(row.end, pos + find.matched_bytes)
+        if z > a {
+            out.push(ui.FieldSelection { anchor: compose_display_offset(text, row.start, a),
+                caret: compose_display_offset(text, row.start, z) })
+        }
+    }
+    move out
+}
+
 priv fn draft_find_action(mut s: State, thread: u64, move action: DraftFindAction, mut cmds: ui.Cmds<Msg>) {
     if thread != s.thread || !s.expanded_draft || s.page != .Chat || !can_post(s) || s.ended ||
         s.nav.search || !s.editor.marked.is_empty() { return }

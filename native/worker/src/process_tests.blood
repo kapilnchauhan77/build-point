@@ -31,6 +31,66 @@ test "a child deadline terminates an unresponsive process" {
     }
 }
 
+test "slow lease probes keep the original poll and renewal deadlines" {
+    assert io_window(0, 0, LEASE_POLL) == .Some(LEASE_POLL)
+    assert io_window(LEASE_POLL, LEASE_POLL - 1, LEASE_POLL) == .Some(1)
+    assert io_window(LEASE_POLL, LEASE_POLL, LEASE_POLL) == .Some(0)
+    assert io_window(LEASE_POLL + 1, LEASE_POLL + 1, LEASE_POLL) == .Some(0)
+    assert io_window(HEARTBEAT - 1, 0, LEASE_POLL) == .Some(1)
+    assert io_window(HEARTBEAT, 0, LEASE_POLL).is_none()
+    assert io_window(HEARTBEAT + 1, LEASE_POLL + 1, LEASE_POLL).is_none()
+}
+
+test "slow lease probes still drain and reap a real child" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Test } {
+        let cmd = std.sys.command("/bin/cat")
+        cmd.timeout_ns = 3_000_000_000
+        // Make the first check due and each successful probe slower than
+        // the interval without depending on wall time or process startup.
+        std.sys.Clock.Test.set_step(std.time.nanos(10_000))
+        let output = exchange(cmd, "ok", 4, 10_000) { heartbeat =>
+            std.sys.Clock.Test.advance(std.time.nanos(20_000))
+            !heartbeat
+        }?
+        assert output == "ok"
+    }
+}
+
+test "slow lease probes allow ready pipe work and preserve the byte limit" {
+    provide { std.sys.Host } {
+        let cmd = std.sys.command("/bin/cat")
+        cmd.timeout_ns = 3_000_000_000
+        // Force a probe before every I/O turn, even before the initial write.
+        let text = "東京 · check\n"
+        for _ in 0..13 { text = "$text$text" }
+        assert exchange(cmd, text, text.len(), 0) { heartbeat => !heartbeat }? == text
+        let limited = try exchange(cmd, text, text.len() - 1, 0) { heartbeat => !heartbeat }
+        assert limited is .Err(.Limit)
+    }
+}
+
+test "slow lease probes cannot extend the child timeout or ignore revocation" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Test } {
+        let cmd = std.sys.command("/bin/cat")
+        cmd.timeout_ns = 3_000_000_000
+        let late = try exchange(cmd, "pending", 10, 0) { _ =>
+            std.sys.Clock.Test.advance(std.time.nanos(3_000_000_000))
+            true
+        }
+        assert late is .Err(.TimedOut)
+        assert std.sys.Clock.now() == 3_000_000_000
+        std.sys.Clock.Test.reset()
+        cmd.timeout_ns = 2 * HEARTBEAT
+        let revoked = try exchange(cmd, "pending", 10, 0) { heartbeat =>
+            if heartbeat { return false }
+            std.sys.Clock.Test.advance(std.time.nanos(HEARTBEAT))
+            true
+        }
+        assert revoked is .Err(.LostLease)
+        assert std.sys.Clock.now() == HEARTBEAT
+    }
+}
+
 test "provider stream binds only a complete fragmented first record and never a background session" {
     for agent in ["claude", "codex"] {
         let reply = ProviderReply { agent: agent.clone() }

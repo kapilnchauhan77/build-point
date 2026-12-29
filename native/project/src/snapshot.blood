@@ -109,6 +109,33 @@ priv fn needs_walk(root: std.os.DirFd, store: Store, mut snap: Snapshot, path: s
     false
 }
 
+// Use the same freshly opened parent for the size gate and read. A file
+// that fits still goes through read_leaf, including both descriptor stats
+// and both name checks. Never use the size or timestamps to skip hashing.
+priv fn work_leaf(dir: std.os.DirFd, name: str, device: u64, limit: u64)
+    -> (std.sys.Stat, Option<std.bytes.Bytes>) needs { std.os.Libc } fails { Issue } {
+    let info = metadata(dir, name)?
+    if !regular(info, device) { fail .Changed }
+    if info.len > limit { return (info, .None) }
+    let data = read_leaf(dir, name, device, limit)?
+    if data.info != info { fail .Changed }
+    (info, .Some(move data.bytes))
+}
+
+priv fn work_file(root: std.os.DirFd, path: str, device: u64, budget: u64)
+    -> (std.sys.Stat, Option<std.bytes.Bytes>) needs { std.os.Libc } fails { Issue } {
+    let limit = std.num.min(budget, PREVIEW_BYTES)
+    let at = last_part(path)
+    if at == 0 { return work_leaf(root, path, device, limit)? }
+    if at == 1 { fail .Denied }
+    let dir = directory(root, path[0..at-1], device)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let (info, bytes) = work_leaf(dir, path[at..path.len()], device, limit)?
+    // Rewalk from the registered root, never from the pinned parent.
+    if lookup(root, path, device)? != info { fail .Changed }
+    (info, move bytes)
+}
+
 priv fn work_entries(root: std.os.DirFd, store: Store, mut snap: Snapshot)
     needs { std.os.Libc, std.sys.Clock } fails { Issue } {
     let scan = files(root, store.device)?
@@ -118,10 +145,13 @@ priv fn work_entries(root: std.os.DirFd, store: Store, mut snap: Snapshot)
         let row = snap.items.get_cloned_str(path) ?? Versions {}
         if row.blocked || exists(row.work) { continue }
         if std.sys.Clock.now() - store.started > 2_000_000_000 { snap.partial = true; break }
-        let info = lookup(root, path, store.device)?
-        if !regular(info, store.device) { fail .Changed }
+        let (info, bytes) = work_file(root, path, store.device, budget)?
         let executable = (info.mode & 0o100) != 0
-        if info.len > PREVIEW_BYTES || info.len > budget {
+        if bytes is .Some(data) {
+            budget -= info.len
+            let oid = git.Oid.hash_object(store.fmt, .Blob, data.view_of())
+            row.work = Revision { oid: .Some(oid), executable }
+        } else {
             // A file outside the read budget must not look like a deletion.
             // A different size still establishes an unstaged change.
             if exists(row.index) && info.len == row.index_size && row.index.executable == executable {
@@ -130,12 +160,6 @@ priv fn work_entries(root: std.os.DirFd, store: Store, mut snap: Snapshot)
                 row.work = Revision { large: true, executable }
             }
             snap.partial = true
-        } else {
-            let data = read_at(root, path, store.device, PREVIEW_BYTES)?
-            if data.info != info { fail .Changed }
-            budget -= data.info.len
-            let oid = git.Oid.hash_object(store.fmt, .Blob, data.bytes.view_of())
-            row.work = Revision { oid: .Some(oid), executable }
         }
         snap.items.insert_str_view(path, row)
     }

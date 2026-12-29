@@ -229,10 +229,23 @@ priv fn theme() -> str {
     .question-check .reply-context{flex:0 1 auto;min-height:4.5rem;max-height:17rem;overflow:auto;
       margin:0 0 10px;padding:10px 14px;border:1px solid #6e8855;background:var(--paper);border-radius:15px;
       scrollbar-width:thin;scrollbar-color:#75846e transparent}
-    .reply-context:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+    .reply-context:focus-visible,.previous-context:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
     .reply-context .by{color:var(--accent);margin-bottom:5px}
     .reply-context .by span{color:inherit;font-weight:400}
     .reply-context>.text{white-space:break-spaces}
+    /* Use the space above the review without moving Send. The cards scroll
+       independently. If even two short rows cannot fit, open at the target
+       while keeping the earlier card first in reading and keyboard order. */
+    .question-check .review-pair{--row:4.5rem;display:flex;flex-direction:column-reverse;
+      flex:1 0 var(--row);min-height:var(--row);overflow:auto;margin-bottom:10px;scrollbar-width:thin}
+    .review-pair .references{display:grid;min-height:0;flex:1 0 calc(2 * var(--row) + 6px);gap:6px;
+      grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,minmax(var(--row),max-content));align-content:end}
+    .review-pair :is(.reply-context,.previous-context){min-height:0;max-height:none;overflow:auto;
+      margin-bottom:0;scrollbar-width:thin;scrollbar-color:#75846e transparent}
+    .previous-context{padding:8px 12px}
+    .previous-context.host{background:#21282b;margin-left:5%}
+    .previous-context .by{margin-bottom:3px}
+    .previous-context .by span{font-weight:400}
     .review-dock .selection{border-top:1px solid #384246;border-bottom:0;padding:10px 0 2px;
       flex-wrap:wrap;row-gap:1px;font-size:1rem}
     .review-dock .selection span{max-width:100%;text-align:left;word-break:break-all;text-wrap:balance}
@@ -256,18 +269,26 @@ priv fn theme() -> str {
       .question-check .topic small{letter-spacing:.04em}
     }
     @media(max-height:680px){
-      .question-check .reply-context{padding:4px 10px;margin-bottom:5px}
-      .reply-context .by{margin:0;line-height:1.3}
-      .reply-context :is(.prose,.text){font-size:.92rem;line-height:1.4}
-      .reply-context .prose :is(p,li,blockquote){font-size:inherit}
-      .reply-context .prose :is(ul,ol){margin-block:0}
-      .reply-context .prose li+li{margin:0}
+      .question-check .review-pair{--row:3.25rem;margin-bottom:5px}
+      .question-check>.reply-context{margin-bottom:5px}
+      .question-check :is(.reply-context,.previous-context){padding:4px 10px}
+      :is(.reply-context,.previous-context) .by{margin:0;line-height:1.3}
+      :is(.reply-context,.previous-context) :is(.prose,.text){font-size:.92rem;line-height:1.4}
+      :is(.reply-context,.previous-context) .prose :is(p,li,blockquote){font-size:inherit}
+      :is(.reply-context,.previous-context) .prose :is(ul,ol){margin-block:0}
+      :is(.reply-context,.previous-context) .prose li+li{margin:0}
+    }
+    @media(min-height:511px) and (max-height:680px){
+      .review-pair+.review-dock .selection{padding-top:5px}
+      .review-pair+.review-dock .review{margin:4px 0;padding-bottom:5px}
+      .review-pair+.review-dock .question-actions{margin-top:5px}
     }
     @media(max-height:510px){
       .thread>.question-check{display:grid;grid-template-columns:minmax(0,1fr) auto;
         grid-template-rows:auto minmax(min-content,1fr);column-gap:12px}
       .question-check:has(.reply-context){grid-template-rows:auto minmax(3.5rem,1fr) auto}
-      .thread .reply-context{grid-column:1/-1;min-height:3rem;line-height:1.35;padding:3px 9px;align-self:stretch}
+      .thread .review-pair{--row:3rem;grid-column:1/-1}
+      .question-check>.reply-context{grid-column:1/-1;min-height:3rem;line-height:1.35;padding:3px 9px;align-self:stretch}
       .question-check header{grid-area:1/2;border:0;padding:0}
       .question-check .brand{display:none}
       .question-check .topic{grid-area:1/1;margin:0;padding-block:0}
@@ -332,14 +353,19 @@ priv fn theme() -> str {
       .reading .topic{grid-area:1/1}
       .reading .thread-tools{grid-area:1/2;gap:16px}
     }
+    @media(min-width:530px) and (max-height:510px){
+      .review-pair .references{grid-template-columns:repeat(2,minmax(0,1fr));
+        grid-template-rows:minmax(0,max-content);flex-basis:var(--row)}
+      .review-pair .previous-context{margin-left:0}
+    }
     @media(min-width:530px) and (max-height:410px){
       /* The inline Review button is on the right in landscape. Move Send
          to the left so a second tap cannot approve the question. */
       .thread>.question-check{min-height:min(20rem,100dvh)}
       .question-check .review-dock{padding-bottom:4px}
-      .question-check .reply-context{display:grid;grid-template-columns:minmax(0,9rem) minmax(0,1fr);
+      .question-check>.reply-context{display:grid;grid-template-columns:minmax(0,9rem) minmax(0,1fr);
         gap:10px;padding-block:1px;align-items:start}
-      .reply-context .by{flex-direction:column;align-items:start;gap:2px}
+      .question-check>.reply-context .by{flex-direction:column;align-items:start;gap:2px}
       .reply-context .prose{line-height:1.32}
       .follow .question-actions:has(.quiet){justify-content:flex-end}
       .follow .question-actions:has(.quiet) .button{flex:none;order:1}

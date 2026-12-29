@@ -1,0 +1,78 @@
+namespace studio
+
+// Use the existing space below the text, plus one line, for a 28 pt target.
+// Keep the same height in windowing, scrolling and text selection.
+priv const EARLIER_EXTRA: f32 = 20.0
+
+// Neighboring lines are chronological. They do not establish which task
+// produced a reply. Never cross another author or search beyond this page.
+priv fn has_earlier_message(s: State, index: u64) -> bool {
+    if index == 0 || index >= s.snapshot.lines.len() || s.page != .Chat || !source_owner(s) ||
+        s.lookup.open || s.expanded_draft || recall_active(s) { return false }
+    // Opening a detail would discard the editor's current side-note offer.
+    if s.editor.cut.ticket != 0 { return false }
+    let a = s.snapshot.lines[index-1]
+    let b = s.snapshot.lines[index]
+    a.id != 0 && a.id < b.id && a.kind == "user" && !a.body.is_empty() && a.body.len() <= wire.PROMPT_LIMIT &&
+        b.kind == "assistant" && !b.body.is_empty()
+}
+
+priv fn transcript_row(s: State, index: u64, width: f32, metrics: TextWidths) -> HistoryRow {
+    let row = history_row(s, s.snapshot.lines[index], width, metrics)
+    if row.height >= MSG_HEAD + 20.0 * FENCE_LINE_HEIGHT + MSG_AFTER && width >= 350.0 &&
+        !row.excerpt && has_earlier_message(s, index) {
+        // Only the current paint pass uses the index. Events carry stable IDs.
+        row.earlier = .Some(index-1)
+        row.height += EARLIER_EXTRA
+    }
+    row
+}
+
+// Bound shaping work even for a full-size prompt with no word breaks.
+// Leave controls and bidirectional overrides out of the clickable label.
+priv fn earlier_excerpt(text: str) -> str {
+    let cap = ui.doc.boundary(text, std.num.min(240u64, text.len()), .Before)
+    let first = text[0..cap]
+    let end = line_end(first, 0)
+    let sample = first[0..without_cr(first, 0, end)].trim()
+    if !wire.valid_literal(sample) { return "" }
+    if end < text.len() { "$sample…" } else { sample.clone() }
+}
+
+priv fn earlier_button(s: State, mut v: ui.View<Msg>, index: u64, following: u64, width: f32) {
+    let prior = s.snapshot.lines[index]
+    let command = Msg.ReadEarlier { visit: current_visit(s), owner: s.me.clone(), id: prior.id, following }
+    let title = "Read your previous message"
+    let sample = earlier_excerpt(prior.body)
+    v.spacer("earlier-gap", .Fill, .Fixed(4.0))
+    if sample.is_empty() {
+        command_button(mut v, "earlier", "message-square", title, move command, .Quiet, .Hug, 28.0)
+        return
+    }
+    let font = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    let room = width - 58.0 - v.measure_text("You wrote", font) - v.measure_text("Read", font)
+    let face = prompt_face(sample)
+    let excerpt = fitted(mut v, sample, room, 12.5, face)
+    let style = button_style(mut v, .Quiet)
+    v.row("earlier", ui.Box { h: .Fixed(28.0), style, align: .Center, gap: 6.0,
+        pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+        label(mut v, "who", "You wrote", 12.5, SUBTLE, ui.FACE_SEMIBOLD)
+        label(mut v, "sample", excerpt, 12.5, MUTED, face)
+        gap(mut v, "gap")
+        label(mut v, "read", "Read", 12.5, PRIMARY, ui.FACE_SEMIBOLD)
+        icon(mut v, "open", "maximize-2", 14.0, PRIMARY)
+    }
+    click(mut v, title, move command)
+}
+
+priv fn open_earlier(mut s: State, visit: Visit, owner: str, id: u64, following: u64) {
+    if locked(s) || s.nav.drawer || s.nav.search || s.me != owner || current_visit(s) != visit ||
+        !s.editor.marked.is_empty() || s.snapshot.lines.len() < 2 { return }
+    for i in 1..s.snapshot.lines.len() {
+        if s.snapshot.lines[i].id != following { continue }
+        if !has_earlier_message(s, i) || s.snapshot.lines[i-1].id != id { return }
+        s.detail = id
+        show(mut s, .Detail)
+        return
+    }
+}

@@ -1,0 +1,170 @@
+namespace studio
+
+priv fn earlier_fixture() -> State {
+    let s = history_sample(3)
+    s.snapshot.role = "owner"
+    s.snapshot.lines[0].body = "A different question"
+    s.snapshot.lines[1].id = 17
+    s.snapshot.lines[1].body = "Group the parser fix with its test. Leave renaming for later.\r\nKeep café and e\u{301} intact."
+    s.snapshot.lines[2].id = 84
+    s.snapshot.lines[2].kind = "assistant"
+    s.snapshot.lines[2].author = "codex"
+    let diff = "+entry\n".repeat(31)
+    s.snapshot.lines[2].body = "~~~diff\n$diff\n~~~\nLast line"
+    s.snapshot.revision = 84
+    compose_edit(mut s, 1, .Insert("Private follow-up"))
+    s
+}
+
+test "earlier message keeps the first sent line bounded and whole without leaking hidden controls" {
+    assert earlier_excerpt("One sentence") == "One sentence"
+    assert earlier_excerpt("字 café\tword\nother").is_empty()
+    assert earlier_excerpt("word\u{202e}hidden").is_empty()
+    assert earlier_excerpt("Café 👩🏾‍💻\r\nnext") == "Café 👩🏾‍💻…"
+    let word = "a".repeat(239)
+    for cluster in ["e\u{301}", "👩🏾‍💻", "字"] {
+        let body = word.clone()
+        body.push(cluster)
+        assert earlier_excerpt(body) == "$word…"
+    }
+    let prefix = "a".repeat(240)
+    assert earlier_excerpt("a".repeat(wire.PROMPT_LIMIT)) == "$prefix…"
+}
+
+test "earlier message belongs only to adjacent sent owner text in the current local thread" {
+    for i in 0..21 {
+        let s = earlier_fixture()
+        let open = Msg.ReadEarlier { visit: current_visit(s), owner: s.me.clone(), id: 17, following: 84 }
+        match i {
+            0 => s.snapshot.lines[1].kind = "guest",
+            1 => s.snapshot.lines[1].kind = "assistant",
+            2 => s.snapshot.lines[2].kind = "user",
+            3 => s.token = "guest",
+            4 => s.remote = "other",
+            5 => s.aux.peer = "other",
+            6 => s.snapshot.role = "viewer",
+            7 => s.snapshot.thread = 99,
+            8 => s.snapshot.project = 99,
+            9 => s.live = false,
+            10 => s.deferred_archive = true,
+            11 => s.lookup.open = true,
+            12 => s.snapshot.lines[1].id = 0,
+            13 => s.snapshot.lines[1].body = "",
+            14 => s.snapshot.ok = false,
+            15 => s.expanded_draft = true,
+            16 => s.ended = true,
+            17 => s.snapshot.lines[1].id = 100,
+            18 => s.snapshot.lines[2].body = "",
+            19 => s.snapshot.lines[1].body = "a".repeat(wire.PROMPT_LIMIT + 1),
+            _ => s.editor.cut = ThreadCut { project: 1, ticket: 123, body: "Private selection" },
+        }
+        assert !has_earlier_message(s, 2)
+        event(mut s, move open)
+        assert s.page == .Chat && s.review.message == 0 && s.pending.op.is_empty()
+        assert s.draft == "Private follow-up" && s.copy_now.is_empty()
+        if i == 20 { assert s.editor.cut.ticket == 123 && s.editor.cut.body == "Private selection" }
+    }
+    let s = earlier_fixture()
+    assert !has_earlier_message(s, 0) && !has_earlier_message(s, 3)
+    assert transcript_row(s, 2, 650.0, TextWidths {}).earlier == .Some(1)
+    assert transcript_row(s, 2, 290.0, TextWidths {}).earlier.is_none()
+    s.snapshot.lines[2].body = "A short reply."
+    assert transcript_row(s, 2, 650.0, TextWidths {}).earlier.is_none()
+}
+
+test "earlier message opens by stable ID after a prepend and cannot retarget a stale click" {
+    let s = earlier_fixture()
+    let open = Msg.ReadEarlier { visit: current_visit(s), owner: s.me.clone(), id: 17, following: 84 }
+    let body = s.snapshot.lines[1].body.clone()
+    let page: Vec<wire.Line> = [wire.Line { id: 1, body: "older", kind: "user" }]
+    page.append_move(std.mem.take(mut s.snapshot.lines))
+    s.snapshot.lines = move page
+    s.history = HistoryAnchor { id: 84, hidden: 4.25 }
+    event(mut s, open.clone())
+    assert s.page == .Detail && s.review.message == 17 && s.review.buffer.doc.text() == body
+    assert review_allowed(s, s.serial) && s.review.buffer.read_only && review_title(s) == "You"
+    event(mut s, .Back)
+    assert s.page == .Chat && s.history.id == 84 && s.history.hidden == 4.25
+    assert s.review.message == 0 && s.draft == "Private follow-up"
+    for i in 0..11 {
+        let other = earlier_fixture()
+        match i {
+            0 => other.me = "other",
+            1 => other.snapshot.lines[1].id = 19,
+            2 => other.snapshot.lines[2].id = 103,
+            3 => { other.thread = 7; other.snapshot.thread = 7 },
+            4 => { other.project = 7; other.snapshot.project = 7 },
+            5 => other.snapshot.lines = [],
+            6 => other.editor.marked = "候補",
+            7 => other.nav.search = true,
+            8 => other.nav.drawer = true,
+            9 => other.busy = "post",
+            _ => other.context = ContextMenu { kind: .Tools, project: 1, thread: 1 },
+        }
+        event(mut other, open.clone())
+        assert other.page == .Chat && other.review.message == 0 && other.pending.op.is_empty()
+        assert other.draft == "Private follow-up"
+        if i == 6 { assert other.editor.marked == "候補" }
+        if i == 10 { assert context_open(other) }
+    }
+}
+
+test "earlier message scrolling and final line selection share one measurement" {
+    let s = earlier_fixture()
+    let window = history_window(s, 630.0, 300.0)
+    let base = history_row(s, s.snapshot.lines[2], 630.0)
+    assert window.first == 2 && window.rows.len() == 1 && window.height == base.height + EARLIER_EXTRA
+    s.history = history_shift(s, 630.0, 300.0, -8.5)
+    assert s.history.id == 84 && s.history.hidden == 8.5
+    s.history = history_shift(s, 630.0, 300.0, 8.5)
+    assert s.history.id == 0
+    let e = ui.InputEvent { kind: .Down { button: .Left, clicks: 3 }, x: 55.0, y: 251.0,
+        rect: ui.Rect.new(0.0, 0.0, 630.0, 300.0), mods: ui.Mods {}, time_ns: 2 }
+    let .Send(msg) = transcript_input(s, 630.0, 300.0, TextWidths {}, move e) else { assert false; return }
+    event(mut s, msg.clone())
+    event(mut s, .CopyMark)
+    assert s.copy_now == "Last line" && s.draft == "Private follow-up"
+}
+
+test "earlier message stays in bounds and opens and returns by pointer and keyboard" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 941.0, 1280.0] {
+            let s = earlier_fixture()
+            if width < 500.0 { s.snapshot.lines[1].body = "繰e\u{301}👩🏾‍💻".repeat(200) }
+            let original = s.snapshot.lines[1].body.clone()
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            let root = chat_id().child("transcript-1")
+            let rows = root.child("viewport").child("rows")
+            let content = rows.child("message").index(84).child("indent").child("content")
+            let target = content.child("earlier")
+            let .Some(view) = w.rect_of(root) else { assert false; return }
+            let .Some(box) = w.rect_of(target) else { assert false; return }
+            let .Some(sample) = w.rect_of(target.child("sample")) else { assert false; return }
+            let .Some(read) = w.rect_of(target.child("read")) else { assert false; return }
+            let .Some(icon) = w.rect_of(target.child("open")) else { assert false; return }
+            assert box.h == 28.0 && box.y >= view.y && box.bottom() <= view.bottom()
+            assert sample.x >= view.x && sample.right() < read.x && read.right() < icon.x && icon.right() <= view.right()
+            if width == 390.0 || width == 941.0 {
+                let x = sample.x + 1.0
+                let y = box.y + 12.0
+                w.input_with(mut s, .Down { x, y }, draft_scene_draw, draft_scene_dispatch)
+                w.input_with(mut s, .Up { x, y }, draft_scene_draw, draft_scene_dispatch)
+            } else {
+                w.input_with(mut s, .Focus { id: target }, draft_scene_draw, draft_scene_dispatch)
+                assert w.focused() == target
+                w.input_with(mut s, .Key { key: .Enter }, draft_scene_draw, draft_scene_dispatch)
+            }
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            assert s.page == .Detail && s.review.buffer.read_only && s.review.buffer.doc.text() == original
+            assert w.focused() == code_id(review_parent(s))
+            w.input_with(mut s, .Key { key: .Escape }, draft_scene_draw, draft_scene_dispatch)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            assert s.page == .Chat && s.history.id == 0 && w.focused() == compose_id(1)
+            assert s.draft == "Private follow-up" && s.pending.op.is_empty() && s.copy_now.is_empty()
+            assert s.snapshot.lines.len() == 3 && w.rect_of(target).is_some()
+        }
+    }
+}

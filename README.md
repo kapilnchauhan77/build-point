@@ -28,11 +28,13 @@ Use a disposable project to try this preview. Keep backups of important work. Th
 
 ## Write a prompt and read code
 
+At the bottom of a long reply, look for **You wrote** and choose **Read** to reopen your previous message. Press Escape to return to the same draft. This appears in a local owner thread when your sent message immediately precedes the reply. In a conversation with several agents, that order alone cannot tell you which request started the job.
+
 **Closing the desktop with unsaved work**
 
 On a normal quit, Build Point waits for confirmation of local owner draft saves. If a save stalls or another window changed the draft, the app stays open. Choose **Keep editing** or press Escape to return. Copy your unsaved text before resolving a conflict. **Retry save** is available after a failed save. **Quit without saving** can discard your latest edits. If you already pressed Send and see **A message is queued**, keeping the window open resumes that send. Quitting drops the queued message. A crash or forced stop can still lose edits.
 
-Long drafts grow as you type. To correct one occurrence, expand the prompt and use **Find**. Move to the occurrence you want and choose **Replace**. Type the replacement or leave it empty to delete the match. In windows at least 470 points tall, a preview shows the selected occurrence and the proposed change. An ellipsis marks a shortened excerpt. Click the action or press Tab then Enter. Check the highlighted change and use **Undo** or **Redo**. The editor stays open and nothing is sent.
+Long drafts grow as you type. Expand the prompt and use **Find**. The current match has a solid background. Underlines mark other visible matches. Move to the occurrence you want and choose **Replace**. Type the replacement or leave it empty to delete the match. In windows at least 470 points tall, a preview shows the selected occurrence and the proposed change. An ellipsis marks a shortened excerpt. Click the action or press Tab then Enter. Check the highlighted change and use **Undo** or **Redo**. The editor stays open and nothing is sent.
 
 Open a thread and focus the prompt. Enter sends by default. Shift+Enter adds a line. To write longer requests, click **Enter to send** below the prompt. Enter now adds a line and Ctrl+Enter sends. Click the shortcut again to switch back. This preference persists for the local owner. In **Expand**, Enter always adds a line. Use Command in place of Ctrl on macOS. Check the recipients in **Preview** before sending.
 
@@ -67,6 +69,8 @@ Select text in a reply or open a code block in the reader. **Add to draft** carr
 **Editing an example?** Choose **Copy code** on a short, single-line block and paste it into the same thread. The compact prompt shows the original beside your edit when both fit. In a narrow window the comparison centers on the first change. An ellipsis marks omitted text. If even the excerpts do not fit, the strip shows the start of the original. The comparison works for up to 240 bytes without tabs. Hide it with **×**. Only the text in your draft goes into the message.
 
 If you already have a line number, press Ctrl+J and type `src/main.py:96` in **Files**. Press Enter to open the matching file. A single line opens near the center of the editor so you can see the surrounding code. Add a column with `:96:5` or select a range with `:96-105`. Long ranges open at their start. If several files match, pick the one you mean. In an open file, choose **Go to line** in the footer or press Ctrl+G.
+
+Select a line with Ctrl+L. The selected code keeps its syntax colors, and the footer shows the source lines included in the selection. A trailing line break belongs to the line you selected. Choose **Add to draft**, then press Ctrl+P to check the exact text, recipients and permissions before sending. The editor and preview keep the language label and fence markers. During text input, complex scripts and long lines can use a single text color to preserve shaping and caret placement.
 
 **Writing with a file open?** Choose **Thread** in a project file to return to your draft. Click the filename near the thread title to go back to the selection. A narrow window shows a file icon. Ctrl+Shift+L switches both ways.
 

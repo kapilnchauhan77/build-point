@@ -106,6 +106,7 @@ priv fn open_review(mut s: State) {
     if !body.is_empty() {
         r.buffer = code_open(move body, "", s.serial)
         r.buffer.read_only = true
+        review_syntax(mut r.buffer)
     }
     s.review = move r
 }

@@ -51,11 +51,8 @@ priv fn review_page(root: std.os.DirFd, mut store: Store, head: Head, snap: Snap
     let page = page_for(q)
     let limit = if q.limit == 0 { 12u64 } else { std.num.min(q.limit, 64) }
     let remaining = REVIEW_BYTES
-    let keys = snap.items.keys()
-    keys.sort()
-    for path in keys {
+    for path in changed_paths(snap) {
         let .Some(row) = snap.items.get_cloned_str(path) else { fail .Changed }
-        if row.blocked { continue }
         let file = change(path, row, snap.previous.get_cloned_str(path) ?? "")
         if !in_review(file, page, q.mode) { continue }
         out.total += 1

@@ -39,7 +39,10 @@ test "An owner reply reference selects exactly one assistant message on any page
                     body: "Which shift?", client: random_id()? }
                 let preview = respond(mut state, check, question, 105)?
                 assert preview.body.contains("Which shift?") && preview.body.contains("Receipt &lt;0&gt;")
-                assert !preview.body.contains("Receipt &lt;1&gt;") && !preview.body.contains("Context 0")
+                assert !preview.body.contains("Receipt &lt;1&gt;") && !preview.body.contains("Context 1")
+                let cards = preview.body.split_once("<aside class=\"reply-context\"")?
+                assert cards.before.contains("Previous message") && cards.before.contains("Context 0")
+                assert !cards.after.contains("Context 0") && !cards.before.contains("Receipt &lt;0&gt;")
                 assert !preview.body.split_once("</aside>")?.after.contains("Receipt")
                 assert state.sessions[0].pending.reply == first && state.sessions[0].pending.request.line == 0
                 assert state.sessions[0].pending.request.body == "Which shift?"

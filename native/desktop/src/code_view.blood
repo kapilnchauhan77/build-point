@@ -131,7 +131,7 @@ priv fn code_paint_row(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: Co
         } else { code_lex(mut lexer, raw, mut spans) }
     }
     let start = 0u64
-    let tone = TEXT
+    let tone = if row.part == .Marker { BLUE } else { TEXT }
     for token in spans {
         if start_of_line + token.end <= part.start || token.tone is .Space { continue }
         if start_of_line + token.start >= part.end { break }
@@ -139,9 +139,9 @@ priv fn code_paint_row(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: Co
             paint_identifier(mut v, f, part, y, font, ascii, start_of_line + token.start, start_of_line + token.end)
         }
         // Match and selection backgrounds need a high contrast foreground.
-        let selected = (prepared || f.style.source) && !b.range.empty() && start_of_line + token.start < b.range.end() &&
+        let selected = (prepared || f.style.source || row.part != .Prose) && !b.range.empty() && start_of_line + token.start < b.range.end() &&
             start_of_line + token.end > b.range.start()
-        let next = if f.style.source { source_tone(token.tone, selected) }
+        let next = if f.style.source || row.part != .Prose { source_tone(token.tone, selected) }
             else if selected { TEXT } else { code_tone(token.tone) }
         if next != tone {
             let at = code_byte(part, start_of_line + token.start)
@@ -196,9 +196,16 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame, 
     let input = ui.TextField { read_only: b.read_only, rev: b.epoch }
     let spans: Vec<syntax.Span> = []
     let name = active_identifier(b, mut spans)
+    let (first, last) = source_selected_rows(b)
     for i in f.first..std.num.min(f.first + f.rows, b.rows.len()) {
         let row = b.rows[i]
         let y = CODE_TOP + (i - f.first).to_f32() * f.line_height
+        if row.part != .Prose {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 12.0, y, f.width - f.gutter, f.line_height),
+                fill: rgb(0x1d222c) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 12.0, y, 2.0, f.line_height),
+                fill: if row.part == .Marker { rgb(BLUE) } else { rgb(0x526684) } })
+        }
         if i == f.active && b.range.empty() {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 12.0, y, f.width - f.gutter, f.line_height),
                 fill: rgb(PANEL) })
@@ -227,8 +234,9 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame, 
             patch_margin(mut v, f, b.patch[source_row], y, line_font, row.offset != 0)
         } else if row.offset == 0 {
             let number = if row.number > 0 { row.number } else { i + 1 }
+            let highlight = if first != 0 { number >= first && number <= last } else { i == f.active }
             let _ = v.paint_text("$number", ui.PaintText { at: ui.Rect.new(0.0, y, f.gutter - 23.0, f.line_height),
-                font: line_font, color: rgb(if i == f.active { PRIMARY } else if f.style.source { 0xabb2c2u32 } else { SUBTLE }) })
+                font: line_font, color: rgb(if highlight { PRIMARY } else if f.style.source { 0xabb2c2u32 } else { SUBTLE }) })
         }
         let part = code_slice(b, row, f)
         let font = ui.Font.sized(f.style.size, source_face(part.value))
@@ -316,11 +324,16 @@ priv fn code_footer(b: CodeBuffer, mut v: ui.View<Msg>, f: CodeFrame) {
     v.row("status", ui.Box { h: .Fixed(31.0), style: pane, pad: ui.Insets.xy(10.0, 1.0), gap: 10.0, align: .Center }) { mut v =>
         let row = b.rows[f.active]
         let number = if row.number > 0 { row.number } else { f.active + 1 }
-        let at = "Ln $number   Col ${row.offset + f.column + 1}"
+        let (first, last) = source_selected_rows(b)
+        let at = if first != 0 && b.patch.is_empty() { source_selection_label(first, last) }
+            else { "Ln $number   Col ${row.offset + f.column + 1}" }
         let style = button_style(mut v, if b.locating { .Active } else { .Quiet })
         let jump = f.width >= 320.0 && (b.notice.is_empty() || f.width >= 550.0)
         v.row("position", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, gap: 9.0, pad: ui.Insets.xy(6.0, 0.0), style }) { mut v =>
-            if jump { label(mut v, "go", "Go to line", 12.0, PRIMARY, ui.FACE_MEDIUM) }
+            if jump {
+                label(mut v, "go", if first != 0 && b.patch.is_empty() { "Go to" } else { "Go to line" },
+                    12.0, PRIMARY, ui.FACE_MEDIUM)
+            }
             label(mut v, "value", at, 12.0, if b.locating { PRIMARY } else { MUTED }, ui.FACE_MONO)
             if f.width >= 640.0 && !b.finding { label(mut v, "key", shortcut("G"), 11.5, SUBTLE) }
         }

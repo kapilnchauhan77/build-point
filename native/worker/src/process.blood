@@ -48,6 +48,14 @@ priv fn drain_records(mut reply: ProviderReply, mut output: std.bytes.Bytes, cou
     }
 }
 
+// Renewal takes priority. If a successful probe consumed its whole interval,
+// poll the pipes or exit status once without waiting before checking again.
+priv fn io_window(since_renewal: u64, since_probe: u64, interval: u64) -> Option<u64> {
+    if since_renewal >= HEARTBEAT { return .None }
+    let until_probe = interval - std.num.min(interval, since_probe)
+    .Some(std.num.min(HEARTBEAT - since_renewal, until_probe))
+}
+
 // Read concurrently with writing stdin. Even a child that never reads its
 // prompt, or closes stdout early, must not postpone cancellation or renewal.
 // A read-only poll never resets the independent heartbeat timer.
@@ -70,9 +78,10 @@ priv fn pump(mut child: std.sys.IoChild, input: [u8], limit: u64, budget: u64,
             if !check(heartbeat) { fail .LostLease }
             if heartbeat { renewed = now }
             checked = now
-            continue
+            now = std.sys.Clock.now()
+            if now - start >= budget { fail .TimedOut }
         }
-        let next = std.num.min(HEARTBEAT - (now - renewed), interval - (now - checked))
+        let .Some(next) = io_window(now - renewed, now - checked, interval) else { continue }
         let wait = std.num.min(budget - (now - start), next)
         if eof {
             if child.wait_within(wait)?.is_some() { break }

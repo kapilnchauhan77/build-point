@@ -193,8 +193,7 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
     v.row("actions", ui.Box { h: .Fixed(34.0), align: .Center, gap: if compact || one { 5.0 } else { 8.0 } }) { mut v =>
         if !compact { icon(mut v, "source", if one { "file-code" } else { "code-xml" }, 16.0, PRIMARY) }
         if selected {
-            let first = code_index(b.rows, b.range.start()) + 1
-            let last = code_index(b.rows, b.range.end() - 1) + 1
+            let (first, last) = source_selected_rows(b)
             let count = code_location(s.reader, first, last)
             let limit = if width < 520.0 { width - 244.0 } else if width < 810.0 { width - 431.0 } else { width - 623.0 }
             let mark = fitted(mut v, count, if one { std.num.min(185.0, width - 570.0) } else { std.num.max(64.0, limit) }, 13.0, ui.FACE_MEDIUM)

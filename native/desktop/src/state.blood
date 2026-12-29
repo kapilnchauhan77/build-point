@@ -54,6 +54,7 @@ priv enum Msg {
     Retry { id: u64 }, Cancel { id: u64 }, Refresh, Wake, Back, CloseNotice,
     KeepText { project: u64, thread: u64, serial: u64, revision: u64 }
     ScrollHistory { anchor: HistoryAnchor }, CopyPart { id: u64, start: u64, end: u64 }, Latest, Detail { id: u64 }, CopyText { id: u64 }, LaunchBrowser, CaptureBrowser,
+    ReadEarlier { visit: Visit, owner: str, id: u64, following: u64 }
     Tool { op: str }, EditInput { value: str }, PickSkill { name: str }, PickPlugin { name: str },
     Event { name: str }, Peer { name: str }, UseAlias { value: str },
     AddContext, ToggleBots, Mobile, LoadEarlier,
@@ -595,6 +596,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if s.exit_draft.phase != .Idle { return }
     if msg is .Send && (draft_finding(s) || context_open(s)) { return }
+    if msg is .ReadEarlier && s.context.kind != .Closed { return }
     if msg is .FindDraft | .FindThread | .FocusComposer | .ExpandDraft | .Drawer | .Palette {
         s.editor.typing = DraftTyping {}
     }
@@ -829,6 +831,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         },
         .Detail { id } => { s.detail = id; show(mut s, .Detail) },
+        .ReadEarlier { visit, owner, id, following } => open_earlier(mut s, visit, owner, id, following),
         .CopyText { id } => for line in s.snapshot.lines {
             if line.id == id { s.copy_now = line.body.clone(); break }
         },

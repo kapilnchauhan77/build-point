@@ -63,10 +63,26 @@ priv fn draft_spans(text: str) -> Vec<DraftSpan> {
     move spans
 }
 
+priv fn draft_underlines(mut v: ui.View<Msg>, text: str, hits: Vec<ui.FieldSelection>, span: DraftSpan,
+                         font: ui.Font, left: f32, advance: f32, y: f32) {
+    for hit in hits {
+        let a = std.num.max(span.start, hit.start())
+        let z = std.num.min(span.end, hit.end())
+        if a >= z { continue }
+        let x = if span.rtl { advance - v.measure_text(text[span.start..z], font) }
+            else { v.measure_text(text[span.start..a], font) }
+        let w = v.measure_text(text[a..z], font)
+        if w > 0.0 {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(COMPOSE_X + left + x, y, w, 1.5), fill: rgb(WARNING) })
+        }
+    }
+}
+
 // Selections are stored in logical order. Paint each overlap separately so
 // a partial selection inside a right-to-left word stays over that word.
 priv fn paint_draft_spans(mut v: ui.View<Msg>, text: str, spans: Vec<DraftSpan>, part: DraftPart,
-                          metrics: ComposeMetrics, width: f32, y: f32, a: u64, b: u64, finding: bool) {
+                          metrics: ComposeMetrics, width: f32, y: f32, a: u64, b: u64, finding: bool,
+                          hits: Vec<ui.FieldSelection>) {
     let left: f32 = 0.0
     for span in spans {
         let run = text[span.start..span.end]
@@ -84,6 +100,7 @@ priv fn paint_draft_spans(mut v: ui.View<Msg>, text: str, spans: Vec<DraftSpan>,
                     fill: if finding { rgb(0x795221) } else { ui.Color.srgb(88, 132, 255, 0.32) } })
             }
         }
+        if !hits.is_empty() { draft_underlines(mut v, text, hits, span, font, left, advance, y + metrics.line - 2.0) }
         if width > left {
             let _ = v.paint_text(run, ui.PaintText {
                 at: ui.Rect.new(COMPOSE_X + left, y, width - left, metrics.line), font, color: draft_ink(part),

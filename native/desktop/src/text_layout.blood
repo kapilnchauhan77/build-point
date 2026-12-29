@@ -63,6 +63,7 @@ priv struct Paragraph {
 
 priv struct HistoryRow {
     height: f32
+    earlier: Option<u64> = .None
     indent: f32 = MSG_INDENT
     parts: Vec<Paragraph> = []
     excerpt: bool = false

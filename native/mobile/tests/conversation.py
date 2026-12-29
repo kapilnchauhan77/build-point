@@ -314,7 +314,7 @@ def direct_question(browser, shots, latest, core, thread, reply, paired):
     check(see("document.querySelector('.reply-context .prose').innerHTML") == answer and
           see("document.querySelector('.reply-context strong').textContent") == "Claude" and
           not see("document.body.textContent.includes('Newer answer')"), "reply changed during approval")
-    check(see("!document.querySelector('.reply-context :is(a,form,button,input,script,iframe,svg,img,style)') && "
+    check(see("!document.querySelector(':is(.previous-context,.reply-context) :is(a,form,button,input,script,iframe,svg,img,style)') && "
               "!document.querySelector('input:is([name=body],[name=account],[name=line])')"),
           "active content or untrusted fields on review")
     review_load = browser.loaded
@@ -337,6 +337,12 @@ def direct_question(browser, shots, latest, core, thread, reply, paired):
             if (account.scrollWidth > account.clientWidth) return false;
             const target = document.querySelector('button[name=confirm]').getBoundingClientRect();
             if (target.top < document.querySelector('.review .text').getBoundingClientRect().bottom) return false;
+            const history = document.querySelector('.review-pair').getBoundingClientRect();
+            const answer = document.querySelector('.reply-context').getBoundingClientRect();
+            const prior = document.querySelector('.previous-context').getBoundingClientRect();
+            if (innerHeight >= 568 && (prior.top < history.top - 1 || prior.bottom > answer.top)) return false;
+            if (answer.top < history.top - 1 || answer.bottom > history.bottom + 1 || answer.height < 44 ||
+                history.bottom > document.querySelector('.selection').getBoundingClientRect().top + 1) return false;
             for (const s of ['.revisit button', '.discard button', 'button[name=confirm]']) {
                 const e = document.querySelector(s), r = e.getBoundingClientRect();
                 if (r.height < 44 || r.left < 0 || r.right > innerWidth) return false;
@@ -397,10 +403,28 @@ def compare_replies(browser, shots, core, thread, reply, paired):
     browser.call("Input.insertText", text=body)
     check(browser.bounds("article:nth-last-child(2)")["top"] >= browser.bounds(".conversation")["top"],
           "typing the comparison obscured its context")
+    browser.snapshot(shots, "comparison-compose-390")
     browser.navigate(".follow button")
     check(see("document.querySelector('.review .text').textContent") == body and
-          "450 ms" in see("document.querySelector('.reply-context').innerText") and
-          not see("document.body.textContent.includes('750 ms')"), "review mixed two messages")
+          paired in see("document.querySelector('.selection').textContent") and
+          f"reply #{first}." in see("document.querySelector('.reply-context').textContent"),
+          "review changed the comparison question, target or login")
+    check(see("""(() => {
+        const prior = document.querySelector('.previous-context');
+        const reply = document.querySelector('.reply-context');
+        const history = document.querySelector('.review-pair').getBoundingClientRect();
+        const earlier = prior.getBoundingClientRect(), selected = reply.getBoundingClientRect();
+        return prior.innerText.includes('750 ms') && !prior.innerText.includes('450 ms') &&
+            reply.innerText.includes('450 ms') && !reply.innerText.includes('750 ms') &&
+            prior.scrollHeight <= prior.clientHeight + 1 && reply.scrollHeight <= reply.clientHeight + 1 &&
+            earlier.top >= history.top - 1 && earlier.bottom <= selected.top &&
+            selected.bottom <= history.bottom + 1 && history.top >= 0 &&
+            history.bottom <= document.querySelector('.selection').getBoundingClientRect().top &&
+            document.querySelector('button[name=confirm]').getBoundingClientRect().bottom <= innerHeight &&
+            !document.querySelector('form .review-pair,.review-pair :is(input,form,button,a,script),input[name=write]');
+    })()"""), "previous message and distinct selected reply must both be readable before sending")
+    browser.snapshot(shots, "comparison-review-390")
+    check(not core("claim")["job"]["id"], "comparison review started work")
     answer = "**West** · .claude\n\nThe first trace waited 300 ms longer\nbefore retrying."
     latest = finish_question(browser, core, thread, paired, body, answer)
     browser.snapshot(shots, "comparison-390")

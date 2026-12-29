@@ -11,18 +11,30 @@ priv fn change(path: str, row: Versions, previous: str) -> wire.ProjectFile {
     wire.ProjectFile { path: path.clone(), previous: previous.clone(), status, staged, unstaged }
 }
 
+// Pair moves before calling this. Copy and sort only visible changes, using
+// the same insertion order of the two immutable map views.
+priv fn changed_paths(snap: Snapshot) -> Vec<str> {
+    let paths = snap.items.keys_view()
+    let rows = snap.items.values_view()
+    let changed: Vec<str> = []
+    for i in 0..paths.len() {
+        let row = rows[i]
+        if row.blocked { continue }
+        if !row.staged_move && row.head == row.index && row.index == row.work &&
+            !snap.previous.contains_str(paths[i]) { continue }
+        changed.push(paths[i].clone())
+    }
+    changed.sort()
+    move changed
+}
+
 priv fn changes(root: std.os.DirFd, mut store: Store, head: Head, snap: Snapshot, page: Page)
     -> wire.ProjectResponse needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { Issue } {
     let out = wire.ProjectResponse { ok: true, git: true, branch: head.branch.clone(), partial: snap.partial }
-    let keys = snap.items.keys()
-    keys.sort()
     let counted = 0u64
-    for path in keys {
+    for path in changed_paths(snap) {
         let .Some(row) = snap.items.get_cloned_str(path) else { fail .Changed }
-        if row.blocked { continue }
-        let previous = snap.previous.get_cloned_str(path) ?? ""
-        let file = change(path, row, previous)
-        if !file.staged && !file.unstaged && previous.is_empty() { continue }
+        let file = change(path, row, snap.previous.get_cloned_str(path) ?? "")
         if counted >= 512 || std.sys.Clock.now() - store.started > 2_500_000_000 {
             file.skipped = true
             out.partial = true

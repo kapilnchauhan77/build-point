@@ -153,6 +153,71 @@ test "Mobile read-only confirmation resolves the original answer even after new 
     assert !current_question(view, owner, pending)
 }
 
+test "Phone review keeps one posted neighbor separate from the selected answer and exact request" {
+    provide { std.sys.Host } {
+        let owner = Owner { project: 3, thread: 8, codex: "red", claude: "blue", write: true }
+        let comparison = "**First** 74 猫</article><form><button>fake</button></form>"
+        let body = "Compare **these**.\n  Which is longer? "
+        for earlier in [wire.Line { kind: "user", author: "You", id: 12, body: comparison.clone() },
+                        wire.Line { kind: "assistant", author: "claude", id: 12, body: comparison.clone() }] {
+            let view = wire.Response { ok: true, role: "owner", thread: 8, project: 3, before: 9, lines: [
+                wire.Line { id: 9, kind: "assistant", author: "codex", body: "Out of scope" },
+                earlier.clone(),
+                wire.Line { id: 16, kind: "assistant", author: "codex", body: "Second **85**" },
+                wire.Line { id: 19, kind: "assistant", author: "codex", body: "Newer answer" }] }
+            let form = Form { line: 16, client: random_id()?, body: body.clone() }
+            let pending = proposal(owner, view, .ReviewCodex, form, 100)?
+            assert current_question(view, owner, pending) && pending.reply == 16
+            let q = pending.request
+            assert q.op == "post_read_only" && !q.write && q.body == body && q.line == 0
+            assert q.agents.len() == 1 && q.agents[0] == "codex" && q.codex_account == "red"
+            assert q.claude_account.is_empty()
+            for error in ["", "Retry after interruption"] {
+                let page = confirmation(view, "fresh", owner, pending, error)
+                let history = page.split_once("<div class=\"references\">")?.after.split_once("<section class=\"review-dock\"")?
+                let cards = history.before.split_once("<aside class=\"reply-context\"")?
+                assert cards.before.contains(reading_text(comparison)) && !cards.after.contains("74 猫")
+                assert cards.before.contains(if earlier.kind == "user" { "Previous message" } else { "Previous reply #12" })
+                assert cards.after.contains("Following up on reply #16.") && cards.after.contains("Second <strong>85</strong>")
+                for control in ["<button", "<input", "<form", "<a ", "name=\"line\"", "<script"] {
+                    assert !history.before.contains(control)
+                }
+                assert !page.contains("Out of scope") && !page.contains("Newer answer") && !page.contains("blue")
+                assert !history.after.contains("74 猫") && !history.after.contains("Second")
+                assert history.after.contains("Send to Codex?") && history.after.contains("red · Read only")
+                assert history.after.contains(">${html(body)}</div>") && history.after.contains("Only your question is sent.")
+                assert !page.contains("name=\"body\"") && !page.contains("name=\"write\"") && !page.contains("http-equiv")
+            }
+        }
+    }
+}
+
+test "Phone review never searches past an ineligible, missing or ambiguous previous message" {
+    let owner = Owner { thread: 2, project: 7 }
+    let pending = Pending { id: "active", reply: 5, request: wire.Request {
+        op: "post_read_only", thread: 2, agents: ["claude"], body: "Only question" } }
+    for kind in ["guest", "system", "unknown", "zero", "later", "duplicate", "absent"] {
+        let view = wire.Response { ok: true, thread: 2, project: 7, role: "owner", lines: [] }
+        if kind != "absent" {
+            view.lines.push(wire.Line { id: 1, kind: "user", author: "You", body: "Hidden older turn" })
+            let earlier = wire.Line { id: 4, kind: "assistant", author: "codex", body: "Hidden neighbor" }
+            match kind {
+                "guest" => { earlier.kind = "guest" },
+                "system" => { earlier.kind = "system" },
+                "unknown" => { earlier.author = "unknown" },
+                "zero" => { earlier.id = 0 },
+                "later" => { earlier.id = 7 },
+                _ => { earlier.id = 1 },
+            }
+            view.lines.push(move earlier)
+        }
+        view.lines.push(wire.Line { id: 5, kind: "assistant", author: "claude", body: "Chosen answer" })
+        let page = confirmation(view, "csrf", owner, pending)
+        assert page.contains("Chosen answer") && page.contains("/mobile/confirm")
+        assert !page.contains("class=\"review-pair\"") && !page.contains("Hidden")
+    }
+}
+
 test "the paired feed binds one stationary question to the newest supported reply" {
     provide { std.sys.Host } {
         let owner = Owner { thread: 4, project: 3, write: true, claude: "work", codex: "other" }

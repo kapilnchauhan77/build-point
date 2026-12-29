@@ -180,17 +180,44 @@ priv fn question_form(csrf: str, draft: Form, error: str, scope: Owner, agent: s
         """
 }
 
-// Resolve only the linked reply from the same owner read used to validate
-// the proposal. Keep it outside the question and every form. Nothing about
-// the answer goes in the pending request or back to the provider.
+// Show at most the adjacent posted owner message or named agent reply.
+// Do not jump over guests, cross a page boundary or infer who replied to whom.
+priv fn previous_message(view: wire.Response, index: u64) -> str {
+    if index == 0 { return "" }
+    let line = view.lines[index - 1]
+    if line.id == 0 || line.id >= view.lines[index].id || line.body.is_empty() { return "" }
+    let own = line.kind == "user" && line.author == "You"
+    if !own && !can_follow(line) { return "" }
+    for i in 0..view.lines.len() {
+        if i != index - 1 && view.lines[i].id == line.id { return "" }
+    }
+    let author = if own { "You" } else { display_agent(line.author) }
+    let label = if own { "Previous message" } else { "Previous reply #${line.id}" }
+    let role = if own { "host" } else { "agent" }
+    """
+    <article class="previous-context $role" tabindex="0" aria-label="$label · $author, for reference only">
+    <h2 class="by"><strong>$author</strong><span>$label</span></h2>
+    ${reading_text(line.body)}</article>
+    """
+}
+
+// Both references come from the same owner read used to validate the
+// proposal. Neither goes in a form, pending request or provider input.
 priv fn review_reply(view: wire.Response, id: u64, name: str) -> str {
-    if id == 0 { return "" }
-    for line in view.lines {
+    if id == 0 || view.role != "owner" { return "" }
+    for i in 0..view.lines.len() {
+        let line = view.lines[i]
         if line.id != id { continue }
-        return """
+        let selected = """
             <aside class="reply-context" tabindex="0" aria-label="$name reply #$id, for reference only">
             <h2 class="by"><strong>$name</strong><span>Following up on reply #${id}.</span></h2>
             ${reading_text(line.body)}</aside>
+            """
+        let prior = previous_message(view, i)
+        if prior.is_empty() { return selected }
+        return """
+            <div class="review-pair" role="group" aria-label="Thread context">
+            <div class="references">$prior$selected</div></div>
             """
     }
     ""

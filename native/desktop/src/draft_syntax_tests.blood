@@ -1,0 +1,81 @@
+namespace studio
+
+test "draft syntax • selection keeps physical byte positions in a wrapped prompt and its preview" {
+    let sample = "Question?\n```Python\n\treturn min(limit, delta + 23) if active else 0\n```\nKeep this text\n~~~json\n{\"amount\": 41}\n~~~"
+    let state = review_fixture(sample)
+    let buf = state.review.buffer
+    assert buf.read_only && buf.doc.text() == sample && buf.undo.is_empty()
+    assert buf.rows[0].part == .Prose && buf.rows[1].part == .Marker && buf.rows[2].part == .Code
+    assert buf.rows[3].part == .Marker && buf.rows[4].part == .Prose && buf.rows[6].part == .Code
+    assert !(buf.rows[2].lexer.language is .Plain) && buf.rows[2].lexer.language != buf.rows[6].lexer.language
+    let v = ui.View.empty<Msg>(500.0, 580.0)
+    for width in [58.0f32, 122.0f32, 720.0f32] {
+        let layout = compose_layout(mut v, sample, 0, Composer {}, width, 100)
+        let tokens = draft_tokens(sample, layout)
+        let count = 0u64
+        let last = 0u64
+        for i in 0..tokens.len() {
+            let t = tokens[i]
+            assert t.start >= last && t.end > t.start && draft_token_index(tokens, t.start) == i
+            last = t.end
+            let chunk = sample[t.start..t.end]
+            if chunk == "return" { assert t.tone == .Keyword; count += 1 }
+            if chunk == "23" || chunk == "41" { assert t.tone == .Number; count += 1 }
+            if chunk == "+" { assert t.tone == .Operator; count += 1 }
+            assert chunk != "Question" && chunk != "Keep" && chunk != "Python"
+        }
+        assert count == 4
+        let flow = review_rows(buf, 9)
+        for row in flow.lines {
+            let original = buf.rows[row.number - 1]
+            assert row.part == original.part && row.lexer == original.lexer
+        }
+    }
+    let chosen = buf.rows[2]
+    buf.range = ui.FieldSelection { anchor: chosen.start, caret: chosen.end }
+    let .Some(pick) = code_pick(buf) else { assert false; return }
+    assert pick.text == "\treturn min(limit, delta + 23) if active else 0"
+    assert buf.doc.text() == sample && state.snapshot.lines[0].body == sample
+}
+
+test "draft syntax • scrolling inside a multiline comment maintains context without coloring outside the fence" {
+    let head = "note\n~~~~TypeScript\n/* begin\n"
+    let middle = "if (limit) return bad;\n".repeat(12)
+    let tail = "*/\nlet total = 3;\n~~~~\nif (ok) return;"
+    let body = "$head$middle$tail"
+    let at = head.len() + middle.len() - 7
+    let v = ui.View.empty<Msg>(600.0, 400.0)
+    let layout = compose_layout(mut v, body, at, Composer {}, 80.0, 2)
+    assert layout.first > 1
+    let tokens = draft_tokens(body, layout)
+    assert !tokens.is_empty()
+    for t in tokens {
+        assert t.tone == .Comment && t.end > layout.lines[layout.first].start
+    }
+    let state = review_fixture(body)
+    let b = state.review.buffer
+    let row = b.rows[code_index(b.rows, at)]
+    let lex = row.lexer
+    let spans: Vec<syntax.Span> = []
+    code_lex(mut lex, body[row.start..row.end], mut spans)
+    assert spans.len() == 1 && spans[0].tone == .Comment
+    let bottom = compose_layout(mut v, body, body.len(), Composer {}, 440.0, 1)
+    assert draft_tokens(body, bottom).is_empty()
+    assert b.rows[b.rows.len() - 1].part == .Prose && b.rows[b.rows.len() - 1].lexer.language is .Plain
+}
+
+test "draft syntax • Unicode text, oversized rows, diffs and unclosed fences remain safe to review" {
+    let v = ui.View.empty<Msg>(510.0, 520.0)
+    let sample = "long line\n~~~py\n${"x".repeat(CODE_LEX_LIMIT + 1)}\n~~~\n~~~diff\n-old\n+new\n~~~\n~~~py\nprint('東京 café')"
+    let s = review_fixture(sample)
+    let b = s.review.buffer
+    assert b.rows[5].part == .Removal && b.rows[6].part == .Addition && b.rows[9].part == .Code
+    let layout = compose_layout(mut v, sample, sample.len(), Composer {}, 610.0, 400)
+    let tokens = draft_tokens(sample, layout)
+    assert !tokens.is_empty()
+    for t in tokens { assert t.start >= b.rows[9].start && t.end <= sample.len() }
+    assert s.review.buffer.doc.text() == sample
+    let too_big = "~~~py\n${"z\n".repeat(wire.PROMPT_LIMIT / 2)}"
+    let old = compose_layout(mut v, too_big, 20, Composer {}, 90.0, 4)
+    assert draft_tokens(too_big, old).is_empty()
+}

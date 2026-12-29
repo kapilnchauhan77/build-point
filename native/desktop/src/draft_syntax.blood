@@ -1,0 +1,98 @@
+namespace studio
+
+// Only fences on physical lines open a language. The same parser and
+// cross-line lexer drive the editor and the read-only delivery preview.
+priv fn draft_lexer(text: str, opened: CodeFence) -> syntax.Lexer {
+    if opened.length == 0 { return syntax.start("") }
+    let hint = fence_hint(text[opened.after..line_end(text, opened.after)])
+    syntax.start(fence_language(hint))
+}
+
+priv fn review_syntax(mut b: CodeBuffer) {
+    if !b.read_only || !b.supported { return }
+    let opened = CodeFence {}
+    let lexer = syntax.start("")
+    let spans: Vec<syntax.Span> = []
+    let text = b.doc.text()
+    for i in 0..b.rows.len() {
+        let row = b.rows[i]
+        let part = draft_part(text, row.start, mut opened)
+        if part == .Prose { continue }
+        b.rows[i].part = part
+        if part == .Marker {
+            lexer = draft_lexer(text, opened)
+        } else {
+            b.rows[i].lexer = lexer
+            code_lex(mut lexer, text[row.start..row.end], mut spans)
+        }
+    }
+}
+
+// Resume at the opening fence of the first visible code fragment. Process
+// physical lines only once, retaining just the tokens in the visible area.
+// In particular, a soft break in a string cannot restart the language.
+priv fn draft_tokens(text: str, layout: ComposeLayout) -> Vec<syntax.Span> {
+    let out: Vec<syntax.Span> = []
+    if layout.count == 0 || text.len() > wire.PROMPT_LIMIT { return move out }
+    let stop = layout.first + layout.count
+    let n = layout.first
+    while n < stop && layout.lines[n].part != .Code { n += 1 }
+    if n == stop { return move out }
+    let left = layout.lines[n].start
+    let right = layout.lines[stop - 1].end
+    while n > 0 && layout.lines[n].part != .Marker { n -= 1 }
+    while n > 0 && layout.lines[n].start > 0 && text.byte(layout.lines[n].start - 1) != '\n' { n -= 1 }
+    let at = layout.lines[n].start
+    let opened = CodeFence {}
+    let lexer = syntax.start("")
+    let spans: Vec<syntax.Span> = []
+    while at < right {
+        let end = line_end(text, at)
+        let part = draft_part(text, at, mut opened)
+        if part == .Marker {
+            lexer = draft_lexer(text, opened)
+        } else if part == .Code && !opened.patch {
+            code_lex(mut lexer, text[at..without_cr(text, at, end)], mut spans)
+            if end > left {
+                for token in spans {
+                    if at + token.start >= right { break }
+                    if at + token.end <= left || token.tone == .Space { continue }
+                    out.push(syntax.Span { start: at + token.start, end: at + token.end, tone: token.tone })
+                }
+            }
+        }
+        at = end + 1
+    }
+    move out
+}
+
+priv fn draft_token_index(tokens: Vec<syntax.Span>, start: u64) -> u64 {
+    let lo = 0u64
+    let hi = tokens.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if tokens[mid].end <= start { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+// The caller retains the single native field for IME, caret and input.
+// Keep Unicode shaping and bidirectional run order on the normal path.
+// Tab expansion is a property of the display, never of the draft bytes.
+priv fn paint_draft_code(mut v: ui.View<Msg>, text: str, content: str, row: ComposeLine,
+                         tokens: Vec<syntax.Span>, first: u64, sel: ui.FieldSelection, font: ui.Font,
+                         y: f32, width: f32, height: f32) {
+    let cell = v.measure_text("0000000000", font) / 10.0
+    for i in first..tokens.len() {
+        let t = tokens[i]
+        if t.start >= row.end { break }
+        let a = compose_display_offset(text, row.start, std.num.max(row.start, t.start))
+        let z = compose_display_offset(text, row.start, std.num.min(row.end, t.end))
+        let x = cell * a.to_f32()
+        if x >= width { break }
+        let selected = !sel.empty() && t.start < sel.end() && t.end > sel.start()
+        let _ = v.paint_text(content[a..z], ui.PaintText {
+            at: ui.Rect.new(COMPOSE_X + x, y, width - x, height), font, color: rgb(source_tone(t.tone, selected)),
+        })
+    }
+}
