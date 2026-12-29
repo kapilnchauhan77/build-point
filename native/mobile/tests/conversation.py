@@ -114,6 +114,14 @@ class Browser:
         self.call("Emulation.setDeviceMetricsOverride", width=width, height=height, mobile=True, deviceScaleFactor=1)
         time.sleep(.08)
 
+    def expect_autofocus(self):
+        # Page.loadEventFired can precede the browser's autofocus step. Never
+        # set focus in the test or send simulated keystrokes to the document.
+        deadline = time.monotonic() + 1
+        while self.evaluate("document.activeElement.id") != "message":
+            check(time.monotonic() < deadline, "the question field did not receive keyboard focus")
+            time.sleep(.016)
+
     def key(self, name, code):
         for action in ("keyDown", "keyUp"):
             self.call("Input.dispatchKeyEvent", type=action, key=name, code=name, windowsVirtualKeyCode=code,
@@ -330,7 +338,7 @@ def exercise(browser, shots, first, latest, core, thread):
     check(see("!document.querySelector('meta[http-equiv]') && !!document.querySelector('#message')"),
           "pausing did not reveal the editor")
     browser.navigate(f"button[aria-label*='reply #{first},']")
-    check(see("document.activeElement.id") == "message", "the inline question should have keyboard focus")
+    browser.expect_autofocus()
     check(see("!!document.querySelector('#conversation .prose pre code') && "
               "!!document.querySelector('#conversation ul li strong') && !!document.querySelector('#conversation em')"),
           "Markdown was not formatted")
@@ -385,9 +393,12 @@ def exercise(browser, shots, first, latest, core, thread):
     browser.navigate(".revisit button")
     check(see("document.querySelector('#message').value") == draft, "edit lost draft")
     check(see("document.querySelector('input[name=line]').value") == str(first), "edit changed reference")
+    browser.expect_autofocus()
+    start, end = see("[document.activeElement.selectionStart,document.activeElement.selectionEnd]")
+    check(start == end, "edit unexpectedly selected part of the draft")
     browser.call("Input.insertText", text="Please ")
     revised = see("document.querySelector('#message').value")
-    check(revised != draft, "editing failed")
+    check(revised == draft[:start] + "Please " + draft[end:], "editing lost text or inserted at the wrong position")
     browser.navigate(".follow button")
     check(see("document.querySelector('.review .text').textContent") == revised, "revised text changed")
     browser.navigate("button[name=confirm]")
