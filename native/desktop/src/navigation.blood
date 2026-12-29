@@ -101,10 +101,10 @@ priv fn query_word(value: str, word: str) -> bool {
     !value.is_empty() && ((try std.text.find_fold_from(value, word, 0)) is .Ok(_))
 }
 
-priv fn matches_query(words: Vec<str>, title: str, tag: str, name: str = "", path: str = "") -> bool {
+priv fn matches_query(title: str, tag: str, words: Vec<str>, project: str = "", folder: str = "") -> bool {
     for word in words {
         if !word.is_empty() && !query_word(title, word) && !query_word(tag, word) &&
-            !query_word(name, word) && !query_word(path, word) { return false }
+            !query_word(project, word) && !query_word(folder, word) { return false }
     }
     true
 }
@@ -120,8 +120,8 @@ priv fn commands(s: State) -> Vec<Choice> {
         let i = project_slot(s, t.project)
         if !query.is_empty() {
             if i < names.len() {
-                if !matches_query(words, t.title, "thread", names[i], s.catalog.projects[i].path) { continue }
-            } else if !matches_query(words, t.title, "thread", "Project") { continue }
+                if !matches_query(t.title, "thread", words, names[i], s.catalog.projects[i].path) { continue }
+            } else if !matches_query(t.title, "thread", words, "Project") { continue }
         }
         let name = if i < names.len() { names[i].clone() } else { "Project" }
         result.push(Choice { icon: "message-square", text: t.title.clone(), hint: move name,
@@ -161,11 +161,11 @@ priv fn commands(s: State) -> Vec<Choice> {
         actions.push(Choice { text: "Thread archive", icon: "archive", page: .Archive, tags: "restore" })
     }
     for item in actions {
-        if query.is_empty() || matches_query(words, item.text, item.tags) { result.push(item.clone()) }
+        if query.is_empty() || matches_query(item.text, item.tags, words) { result.push(item.clone()) }
     }
     for i in 0..s.catalog.projects.len() {
         let p = s.catalog.projects[i]
-        if !query.is_empty() && !matches_query(words, names[i], "project", "", p.path) { continue }
+        if !query.is_empty() && !matches_query(names[i], "project", words, "", p.path) { continue }
         result.push(Choice { icon: "folder", text: names[i].clone(), hint: "Project", project: p.id })
     }
     result
