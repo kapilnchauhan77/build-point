@@ -123,7 +123,7 @@ priv fn created_handoff(mut s: State, q: wire.Request, r: wire.Response) -> bool
     if !preparing(s) || q.thread != s.thread || q.project != s.project || q.body != s.handoff.body ||
         q.project != r.project || r.thread == q.thread || r.thread == 0 || r.draft_version != 1 ||
         !q.token.is_empty() || draft_index(s, r.thread) < s.local_notes.len() { return false }
-    let note = s.handoff.side_note
+    let note = s.handoff.side_note && q.title == s.title.trim()
     switch_to(mut s, r.project, r.thread)
     s.claude = q.claude_account.clone()
     s.codex = q.codex_account.clone()
@@ -131,11 +131,25 @@ priv fn created_handoff(mut s: State, q: wire.Request, r: wire.Response) -> bool
     s.refresh_logins = !s.claude.is_empty() || !s.codex.is_empty()
     restore_saved(mut s, wire.Response { project: r.project, thread: r.thread,
         draft_body: q.body.clone(), draft_agents: q.agents.clone(), draft_version: r.draft_version,
-        claude_account: q.claude_account.clone(), codex_account: q.codex_account.clone() })
+        claude_account: q.claude_account.clone(), codex_account: q.codex_account.clone() }, true)
     s.editor.side_note = note
+    if note { register_side(mut s, q.title) }
     s.reload = true
     s.expanded_draft = true
     true
+}
+
+priv const VERIFY_FORK: str = "Waiting for this thread’s permissions. Review access before sending."
+
+// Creating a private draft establishes the login, but the current read
+// establishes the project permissions. Keep editing and saving during a
+// slow refresh. A subsequent agent send needs both pieces of information.
+priv fn verifying_fork(s: State) -> bool {
+    if guest(s) || (!s.targets.contains("codex") && !s.targets.contains("claude")) { return false }
+    let i = draft_index(s, s.thread)
+    if i >= s.local_notes.len() || !s.local_notes[i].forked { return false }
+    s.local_notes[i].project != s.project || !s.remote.is_empty() || s.snapshot.role != "owner" ||
+        s.snapshot.thread != s.thread || s.snapshot.denied || s.snapshot.archived || approval_mode(s).is_none()
 }
 
 priv fn new_login(s: State, mut v: ui.View<Msg>, provider_id: str, account: str) {

@@ -1,0 +1,63 @@
+namespace studio
+
+// This offer explicitly names one selected agent and login. Rebuild the
+// whole offer at click time. A stale gesture must not silently fall back
+// to another identity, switch permissions or consume the original cut.
+@derive(Eq)
+priv struct CutRecipient {
+    thread: u64
+    project: u64
+    ticket: u64
+    owner: str
+    folder: str
+    agent: str
+    account: str
+    write: bool
+}
+
+priv fn cut_recipient(s: State) -> Option<CutRecipient> {
+    if !cut_available(s) || locked(s) || s.targets.len() != 1 || s.loading_logins ||
+        !s.snapshot.ok || s.snapshot.role != "owner" || s.snapshot.thread != s.thread ||
+        s.snapshot.project != s.project || s.snapshot.read_only_agents || !s.snapshot.grants.is_empty() ||
+        !check_owner(s) || s.me.is_empty() || !s.provider_check { return .None }
+    let agent = s.targets[0]
+    if (agent != "codex" && agent != "claude") || !available_login(s, agent) || missing_cli(s, agent) { return .None }
+    let account = if agent == "codex" { s.codex.clone() } else { s.claude.clone() }
+    if !account.is_empty() && !alias_ok(account) { return .None }
+    .Some(CutRecipient { thread: s.thread, project: s.project, ticket: s.editor.cut.ticket,
+        agent: agent.clone(), account: move account, owner: s.me.clone(), folder: current_folder(s),
+        write: check_writable(s) })
+}
+
+priv fn cut_with_agent(mut s: State, offer: CutRecipient) {
+    let .Some(fresh) = cut_recipient(s) else { return }
+    if fresh != offer { return }
+    use_cut(mut s, offer.thread, offer.ticket, false, offer.agent, offer.account)
+}
+
+priv fn recipient_caption(offer: CutRecipient) -> str {
+    let login = if offer.account.is_empty() { "Default" } else { "@${offer.account}" }
+    "Draft with ${agent_label(offer.agent)} · $login"
+}
+
+priv fn recipient_width(mut v: ui.View<Msg>, text: str) -> f32 {
+    30.0 + v.measure_text(text, ui.Font.sized(13.5, ui.FACE_SEMIBOLD))
+}
+
+// Never shorten a login. If the strip is too narrow for both actions show
+// the extra button above it so the original action stays in the same place.
+priv fn stack_recipient(s: State, mut v: ui.View<Msg>, width: f32) -> bool {
+    if s.page == .Chat && v.height() < 560.0 { return false }
+    let .Some(offer) = cut_recipient(s) else { return false }
+    let need = recipient_width(mut v, recipient_caption(offer))
+    need <= width && need + 336.0 > width
+}
+
+priv fn recipient_button(s: State, mut v: ui.View<Msg>, room: f32) -> f32 {
+    let .Some(offer) = cut_recipient(s) else { return 0.0 }
+    let text = recipient_caption(offer)
+    let width = recipient_width(mut v, text)
+    if width > room { return 0.0 }
+    command_button(mut v, "with-agent", "", text, .CutWithAgent(move offer), .Plain, .Hug, 32.0, true)
+    width
+}

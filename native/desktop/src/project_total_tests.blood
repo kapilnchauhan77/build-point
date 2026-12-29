@@ -1,0 +1,70 @@
+namespace studio
+
+test "project total • require consistent names, final line, status and complete output" {
+    let failed = "PASS apple\nFAIL berry / expected 12, got 7\n1 of 2 passed\n"
+    let ok = "PASSED berry\r\nPASSED apple\r\n\r\n2 of 2 checks passed\r\n"
+    assert project_total(RunOutput { number: 1, status: "failed", output: failed.clone() }) ==
+        ProjectTotal { passed: 1, total: 2 }
+    assert project_total(RunOutput { number: 1, status: "passed", output: ok.clone() }) ==
+        ProjectTotal { passed: 2, total: 2 }
+    assert project_total(RunOutput { number: 2, status: "passed", output: "PASS One\n1 passed" }).total == 1
+    assert project_total(RunOutput { number: 2, status: "failed", output: "FAILED One\n0 of 1 passed" }).total == 1
+    for state in ["timed_out", "limit", "passed", "stopped", ""] {
+        assert project_total(RunOutput { number: 1, status: state.clone(), output: failed.clone() }).total == 0
+    }
+    assert project_total(RunOutput { number: 2, status: "failed", output: ok.clone() }).total == 0
+    assert project_total(RunOutput { number: 1, status: "failed", truncated: true, output: failed.clone() }).total == 0
+    assert project_total(RunOutput { number: 0, status: "failed", output: failed.clone() }).total == 0
+    for sample in ["PASS one\nFAIL one - expected 1, got 0\n1 of 2 passed",
+        "PASS aa\nFAIL bb\n", "PASS aa\nFAIL bb\n1 of 3 passed", "PASS aa\nFAIL bb\n2 of 2 passed",
+        "FAIL a\nFAIL a\n0 of 2 passed", "1 of 2 passed", "FAIL a\n0 passed", "0 of 0 passed",
+        "FAIL a\n0 of 1 passed\nunknown", "FAIL a\nSKIP x\n0 of 1 passed", "FAIL \n0 of 1 passed",
+        "FAIL a\n0 of 1 passed\n0 of 1 passed", "FAIL a\nPASS\tb\n0 of 1 passed"] {
+        assert project_total(RunOutput { number: 1, status: "failed", output: sample.clone() }).total == 0
+    }
+}
+
+priv fn finish_total(mut s: State, status: str, sample: str) {
+    let p = check_sample_plan(mut s)
+    assert !check_authorize(s, mut p, 400)
+    event(mut s, check_cmd(s, .Run))
+    assert check_authorize(s, mut p, 501)
+    check_finish(mut s, wire.CheckResponse { state: status.clone(), output: sample.clone() })
+}
+
+test "project total • across threads keep counts for only the last three matching approved runs" {
+    let s = check_sample()
+    finish_total(mut s, "failed", "PASS a\nFAIL Restricted\n1 of 2 passed\n")
+    assert s.recent_command.totals.len() == 1 && !show_trail(s)
+    event(mut s, .Open { id: 11, project: 1 })
+    event(mut s, .Show(.Checks))
+    assert offer_command(s) && !show_trail(s) && s.check.runs.is_empty()
+    event(mut s, check_cmd(s, .ReviewLast))
+    finish_total(mut s, "passed", "PASS a\nPASS b\n2 of 2 passed\n")
+    assert show_trail(s) && s.recent_command.totals.len() == 2
+    assert s.recent_command.totals[0] == ProjectTotal { passed: 1, total: 2 }
+    assert s.recent_command.totals[1] == ProjectTotal { passed: 2, total: 2 }
+    assert s.check.runs.len() == 1 && !s.review.buffer.doc.to_str().contains("Restricted")
+    assert s.check.history.entries.len() == 1 && s.draft.is_empty() && s.pending.op.is_empty()
+    event(mut s, check_cmd(s, .Repeat))
+    finish_total(mut s, "passed", "PASS a\nPASS b\nPASS c\n3 passed\n")
+    assert s.recent_command.totals.len() == 3 && s.recent_command.totals[2].passed == 3
+    assert complete_totals(s.recent_command)
+    event(mut s, check_cmd(s, .Repeat))
+    finish_total(mut s, "failed", "FAIL a\n")
+    assert s.recent_command.totals.len() == 3 && !complete_totals(s.recent_command)
+    assert s.recent_command.totals[0].passed == 2 && s.recent_command.totals[2].total == 0
+    event(mut s, check_cmd(s, .Clear))
+    assert s.recent_command.totals.is_empty() && !show_trail(s)
+}
+
+test "project total • timeout and command differences break the sequence" {
+    for arg in [true, false] {
+        let s = check_sample()
+        finish_total(mut s, "passed", "PASS Example\n1 passed\n")
+        if arg { s.recent_command.text = "other" } else { s.recent_command.timeout_ms += 2000 }
+        event(mut s, check_cmd(s, .Repeat))
+        finish_total(mut s, "passed", "PASS run\n1 passed\n")
+        assert s.recent_command.totals.len() == 1 && !show_trail(s)
+    }
+}

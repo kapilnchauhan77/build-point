@@ -1,7 +1,8 @@
 namespace studio
 
 // One explicitly run command in the local owner's window with up to three
-// status marks. No ticket, output, selection or unconfirmed input crosses.
+// status marks and verified counts. No ticket, output, selection or
+// unconfirmed input crosses.
 priv struct ProjectCommand {
     project: u64 = 0
     owner: str = ""
@@ -9,6 +10,7 @@ priv struct ProjectCommand {
     text: str = ""
     timeout_ms: u64 = 120_000
     marks: Vec<RunMark> = []
+    totals: Vec<ProjectTotal> = []
 }
 
 priv fn command_scope(s: State) -> bool {
@@ -22,8 +24,9 @@ priv fn keep_command(mut s: State) {
     if !check_current(s, s.serial) || c.phase != .Finished || c.command.trim().is_empty() ||
         c.command.len() > 2048 || c.runs.is_empty() || c.runs[c.runs.len() - 1].number == 0 { return }
     let marks = outcomes(s)
+    let totals = run_totals(s, marks.len())
     s.recent_command = ProjectCommand { project: c.project, owner: c.owner.clone(), marks: move marks,
-        folder: c.folder.clone(), text: c.command.clone(), timeout_ms: c.timeout_ms }
+        folder: c.folder.clone(), text: c.command.clone(), timeout_ms: c.timeout_ms, totals: move totals }
 }
 
 priv fn offer_command(s: State) -> bool {

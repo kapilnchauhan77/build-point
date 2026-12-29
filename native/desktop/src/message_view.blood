@@ -145,7 +145,7 @@ priv fn history_message(s: State, mut v: ui.View<Msg>, line: wire.Line, prepared
     let mark = if s.passage.id == line.id { s.passage } else { Passage {} }
     let hits = companion_hits(s.lookup, line, mark)
     v.row("indent", ui.Box {}) { mut v =>
-        v.spacer("left", .Fixed(MSG_INDENT), .Fixed(1.0))
+        if prepared.indent > 0.0 { v.spacer("left", .Fixed(prepared.indent), .Fixed(1.0)) }
         v.col("content", ui.Box {}) { mut v =>
             for i in 0..prepared.parts.len() {
                 let p = prepared.parts[i]

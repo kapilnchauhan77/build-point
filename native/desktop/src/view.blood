@@ -13,7 +13,7 @@ priv fn heading(s: State) -> str {
         .Files => "Files & changes",
         .Messages => "Search messages",
         .Checks => "Project checks",
-        .Chat => if s.thread != 0 { thread_name(s, s.thread) }
+        .Chat => if s.thread != 0 { chat_caption(s) }
             else if s.project != 0 { project_name(s, s.project) } else { "Workspace" },
     }
 }

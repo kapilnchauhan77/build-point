@@ -39,7 +39,7 @@ priv fn thread_result_span(s: State, line: wire.Line) -> ui.FieldSelection {
 // For a hit outside the bounded Markdown preview (or entirely in hidden
 // markup), reveal the original source near it. Do not manufacture a code
 // block: Copy code and Expand must never target part of a real fence.
-priv fn thread_excerpt(text: str, span: ui.FieldSelection, width: f32, metrics: TextWidths) -> HistoryRow {
+priv fn thread_excerpt(text: str, span: ui.FieldSelection, width: f32, indent: f32, metrics: TextWidths) -> HistoryRow {
     let start = span.start()
     let end = span.end()
     let lines = 0u64
@@ -63,9 +63,9 @@ priv fn thread_excerpt(text: str, span: ui.FieldSelection, width: f32, metrics: 
         let raw = text[at..without_cr(text, at, eol)].clone()
         let display = raw.replace("\t", "    ")
         let pieces: Vec<Piece> = [Piece { start: 0, end: display.len(), face: ui.FACE_MONO, pt: 13.5 }]
-        layout_line(mut p, display, pieces, metrics, width - MSG_INDENT - 4.0, raw, at)
+        layout_line(mut p, display, pieces, metrics, width - indent - 4.0, raw, at)
         at = eol + 1
     }
     let h = MSG_HEAD + p.height + 36.0 + MSG_AFTER
-    HistoryRow { height: h, width, truncated: true, excerpt: true, parts: [move p] }
+    HistoryRow { height: h, width, indent, truncated: true, excerpt: true, parts: [move p] }
 }

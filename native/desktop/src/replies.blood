@@ -37,6 +37,7 @@ priv fn apply_catalog(mut s: State, move r: wire.Response) {
     s.reopen = Visit {}
     let writable = check_writable(s)
     s.catalog = move r
+    prune_sides(mut s)
     cache_project_labels(mut s)
     if s.recent_command.project != 0 && !command_scope(s) { s.recent_command = ProjectCommand {} }
     if s.recent_file.serial != 0 && (!file_visit_valid(s) || writable != check_writable(s)) {
@@ -155,7 +156,8 @@ priv fn apply_snapshot(mut s: State, move r: wire.Response) -> bool {
         r.lines = move messages
     }
     s.snapshot = move r
-    if !local_project_labels(s) { s.nav.project_labels = [] }
+    if s.notice == VERIFY_FORK && !verifying_fork(s) { s.notice = "" }
+    if !local_project_labels(s) { s.nav.project_labels = []; s.side_labels = [] }
     true
 }
 
@@ -175,7 +177,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
     }
     s.next_poll = now + 600_000_000
     if !r.ok {
-        if r.denied { s.nav.project_labels = []; forget_file_visits(mut s) }
+        if r.denied { s.nav.project_labels = []; s.side_labels = []; forget_file_visits(mut s) }
         if q.op == "read" { s.lookup.earlier = false }
         if q.op == "post" && q.thread == s.thread { recover_delivery(mut s) }
         if !guest(s) && r.archived && s.thread != 0 && q.thread == s.thread {
@@ -292,7 +294,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
                 if s.previous && !r.lines.is_empty() { r.after = r.lines[r.lines.len() - 1].id }
                 if s.snapshot.role != r.role { forget_file_visits(mut s) }
                 s.snapshot = move r
-                if !local_project_labels(s) { s.nav.project_labels = [] }
+                if !local_project_labels(s) { s.nav.project_labels = []; s.side_labels = [] }
                 if s.lookup.earlier { found_previous(mut s, q.before) }
                 return true
             }
@@ -317,6 +319,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
         "post" => {
             close_context(mut s)
             forget_messages(mut s)
+            confirm_side(mut s, q, r)
             delivered_note(mut s, q, r)
             if s.submitting is .Some(item) && item.client == q.client { s.submitting = .None }
             if s.client == q.client {

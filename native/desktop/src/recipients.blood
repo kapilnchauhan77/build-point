@@ -58,6 +58,7 @@ priv fn missing_provider(s: State) -> str {
 }
 
 priv fn account_issue(s: State) -> str {
+    if verifying_fork(s) { return "Checking access…" }
     let name = missing_provider(s)
     if name.is_empty() { return "" }
     if s.loading_logins { return "Loading logins…" }
@@ -101,7 +102,8 @@ priv fn compact_logins(s: State, width: f32) -> bool {
 
 priv fn login_strip(s: State, mut v: ui.View<Msg>, aliases: f32) {
     let problem = account_issue(s)
-    if !problem.is_empty() {
+    if verifying_fork(s) { label(mut v, "access-pending", problem, 12.5, WARNING) }
+    else if !problem.is_empty() {
         let name = missing_provider(s)
         command_button(mut v, "resolve", "circle-alert", "$problem · Accounts",
             .Login(.Open(name)), .Plain, .Hug, 27.0)

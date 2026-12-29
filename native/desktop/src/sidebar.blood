@@ -81,15 +81,18 @@ priv fn has_draft(s: State, id: u64) -> bool {
 
 priv fn thread_item(s: State, mut v: ui.View<Msg>, t: wire.Thread, width: f32, project: str) {
     let active = t.id == s.thread
-    let current = active && (s.page == .Chat || s.page == .Tasks || s.page == .Share)
+    let current = active && t.project == s.project && (s.page == .Chat || s.page == .Tasks ||
+        s.page == .Share || s.page == .Files || s.page == .Reader || s.page == .Checks)
     let draft = has_draft(s, t.id)
     let key = "thread-${t.id}"
     let hot = hovered(mut v, key)
     let style = v.style(ui.Style { bg: if current || hot { .Some(rgb(if current { SELECT } else { PANEL })) }
                                     else { .None }, radius: 7.0 })
-    let face = if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
-    let text = fitted(mut v, t.title, width - 102.0, 13.5, face)
-    let hint = if draft { draft_caption(s, t) } else { "" }
+    let subject = confirmed_subject(s, t)
+    let name = if subject.is_empty() { t.title.clone() } else { subject.clone() }
+    let face = message_face(name, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+    let text = fitted(mut v, name, width - 102.0, 13.5, face)
+    let hint = if !subject.is_empty() { t.title.clone() } else if draft { draft_caption(s, t) } else { "" }
     let height = if hint.is_empty() { 33.0 } else { 47.0 }
     let running = active && total_active(s.snapshot) != 0
     v.row(key, ui.Box { style, h: .Fixed(height), align: .Center, gap: 1.0 }) { mut v =>

@@ -14,6 +14,7 @@ priv struct DeskDraft {
     conflict: bool = false
     failed: bool = false
     unconfirmed: str = ""
+    forked: bool = false
 }
 
 priv fn draft_index(s: State, id: u64) -> u64 {
@@ -23,10 +24,10 @@ priv fn draft_index(s: State, id: u64) -> u64 {
     s.local_notes.len()
 }
 
-priv fn restore_saved(mut s: State, r: wire.Response) {
+priv fn restore_saved(mut s: State, r: wire.Response, forked: bool = false) {
     if guest(s) || r.thread == 0 || r.thread != s.thread || r.project != s.project ||
         draft_index(s, r.thread) < s.local_notes.len() { return }
-    let note = DeskDraft { project: r.project, id: r.thread, version: r.draft_version }
+    let note = DeskDraft { project: r.project, id: r.thread, version: r.draft_version, forked }
     if r.draft_changed { s.notice = "Login changed. Review the recipients and select the agents again." }
     if !r.draft_body.is_empty() || !r.draft_agents.is_empty() {
         if s.draft.is_empty() && s.targets.is_empty() && s.submitting is .None &&
@@ -68,7 +69,7 @@ priv fn track_draft(mut s: State, now: u64, leaving: bool = false) {
         (claude && s.local_notes[i].claude != s.claude) || (codex && s.local_notes[i].codex != s.codex) {
         let n = DeskDraft { project: s.project, id: s.thread, version: s.local_notes[i].version,
             text: s.draft.clone(), agents: s.targets.clone(), due: now + 430_000_000,
-            unconfirmed: s.local_notes[i].unconfirmed.clone() }
+            unconfirmed: s.local_notes[i].unconfirmed.clone(), forked: s.local_notes[i].forked }
         if claude { n.claude = s.claude.clone() }
         if codex { n.codex = s.codex.clone() }
         s.local_notes[i] = move n
@@ -138,7 +139,8 @@ priv fn delivered_note(mut s: State, q: wire.Request, r: wire.Response) {
     let project = s.local_notes[i].project
     if !q.resume_draft && q.draft_version == 0 { return }
     let uncertain = r.draft_changed || r.draft_version == 0
-    let note = DeskDraft { id, project, version: r.draft_version, conflict: uncertain, failed: uncertain }
+    let note = DeskDraft { id, project, version: r.draft_version, conflict: uncertain, failed: uncertain,
+        forked: s.local_notes[i].forked }
     if q.resume_draft && !uncertain {
         note.agents = q.agents.clone()
         note.claude = q.claude_account.clone()

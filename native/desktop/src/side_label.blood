@@ -1,0 +1,89 @@
+namespace studio
+
+// Only a neutral, automatically named draft made in this window qualifies.
+// Register its identity without text. A matched receipt later supplies the
+// first *sent* line, which may be entirely different from the cut text.
+priv struct SideLabel {
+    visit: Visit
+    owner: str
+    folder: str
+    title: str
+    first: str = ""
+    confirmed: bool = false
+}
+
+priv fn register_side(mut s: State, title: str) {
+    if !local_draft_channel(s) || s.deferred_archive || s.project == 0 || s.thread == 0 ||
+        s.me.is_empty() || !title.starts_with("Side note ") { return }
+    let folder = current_folder(s)
+    if folder.is_empty() { return }
+    if s.side_labels.len() >= 24 {
+        let _ = s.side_labels.remove(0) catch { std.NotFound => return }
+    }
+    s.side_labels.push(SideLabel { visit: Visit { project: s.project, thread: s.thread },
+        owner: s.me.clone(), folder: move folder, title: title.clone() })
+}
+
+priv fn listed_side(s: State, item: SideLabel) -> bool {
+    if item.owner != s.me || item.visit.project != s.project || item.folder != current_folder(s) { return false }
+    for t in s.catalog.threads {
+        if t.id == item.visit.thread { return t.project == item.visit.project && t.title == item.title }
+    }
+    false
+}
+
+priv fn prune_sides(mut s: State) {
+    if s.side_labels.is_empty() { return }
+    let prior = std.mem.replace(mut s.side_labels, [])
+    if !local_draft_channel(s) || s.deferred_archive { return }
+    for item in prior { if listed_side(s, item) { s.side_labels.push(item.clone()) } }
+}
+
+priv fn confirm_side(mut s: State, q: wire.Request, r: wire.Response) {
+    if s.side_labels.is_empty() || !local_draft_channel(s) || s.deferred_archive || !r.ok ||
+        r.denied || r.archived || r.revision == 0 || q.thread != s.thread || r.thread != q.thread ||
+        q.project != s.project || !q.token.is_empty() || q.client.is_empty() { return }
+    let matched = match s.submitting {
+        .Some(held) => held.client == q.client && held.body == q.body,
+        .None => s.client == q.client && s.draft == q.body,
+    }
+    if !matched { return }
+    for i in 0..s.side_labels.len() {
+        let item = s.side_labels[i]
+        // The post can overtake the catalog reload. Defer the title check
+        // until display so that a second post cannot become the first one.
+        if !item.confirmed && item.visit.thread == q.thread && item.owner == s.me &&
+            item.visit.project == q.project && item.folder == current_folder(s) {
+            s.side_labels[i].confirmed = true
+            s.side_labels[i].first = draft_first_line(q.body)
+            return
+        }
+    }
+}
+
+// Keep the shared name on all invitation, access, and export surfaces.
+// The editor's unsent draft hint is separate and never used for lookup.
+priv fn confirmed_subject(s: State, t: wire.Thread) -> str {
+    if s.side_labels.is_empty() || t.project != s.project || !local_draft_channel(s) || s.deferred_archive ||
+        (s.page != .Chat && s.page != .Files && s.page != .Reader && s.page != .Checks) { return "" }
+    for item in s.side_labels {
+        if item.confirmed && item.visit.thread == t.id && item.visit.project == t.project &&
+            item.title == t.title && listed_side(s, item) {
+            return item.first.clone()
+        }
+    }
+    ""
+}
+
+priv fn thread_caption(s: State, t: wire.Thread) -> str {
+    let first = confirmed_subject(s, t)
+    if first.is_empty() { return t.title.clone() }
+    "$first · ${t.title}"
+}
+
+priv fn chat_caption(s: State) -> str {
+    if !s.side_labels.is_empty() && local_draft_channel(s) {
+        for t in s.catalog.threads { if t.id == s.thread { return thread_caption(s, t) } }
+    }
+    thread_name(s, s.thread)
+}

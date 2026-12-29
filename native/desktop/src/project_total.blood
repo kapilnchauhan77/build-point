@@ -1,0 +1,93 @@
+namespace studio
+
+// Zero total means unknown. Keep only counts. Names and diagnostics stay
+// in the originating thread even if an owner runs this command elsewhere.
+@derive(Copy, Eq)
+priv struct ProjectTotal {
+    passed: u64 = 0
+    total: u64 = 0
+}
+
+priv fn project_total(run: RunOutput) -> ProjectTotal {
+    if run.number == 0 || run.truncated || (run.status != "passed" && run.status != "failed") ||
+        run.output.len() > 131072 { return ProjectTotal {} }
+    let seen = result_names(run.output)
+    let passed = seen.passed.len()
+    let total = passed + seen.failed.len()
+    if total == 0 || !seen.ambiguous.is_empty() || (run.status == "passed") != (total == passed) {
+        return ProjectTotal {}
+    }
+    // A named result on every nonblank row plus one exact, final summary.
+    // A warning, unknown line, partial diagnostic or mismatch is not proof.
+    let at = 0u64
+    let rows = 0u64
+    while at < run.output.len() {
+        let end = line_end(run.output, at)
+        if end - at > 1024 { return ProjectTotal {} }
+        let line = run.output[at..end].trim()
+        at = end + 1
+        if line.is_empty() { continue }
+        if rows == total {
+            if line != "$passed of $total passed" && line != "$passed of $total checks passed" &&
+                !(passed == total && line == "$passed passed") { return ProjectTotal {} }
+            if at < run.output.len() && !run.output[at..].trim().is_empty() { return ProjectTotal {} }
+            return ProjectTotal { passed, total }
+        }
+        let .Ok(pair) = try line.split_once(" ") else { return ProjectTotal {} }
+        if pair.before != "PASS" && pair.before != "PASSED" && pair.before != "FAIL" && pair.before != "FAILED" {
+            return ProjectTotal {}
+        }
+        rows += 1
+    }
+    ProjectTotal {}
+}
+
+priv fn run_totals(s: State, count: u64) -> Vec<ProjectTotal> {
+    let result: Vec<ProjectTotal> = []
+    if count == 0 { return result }
+    let old = s.recent_command.totals
+    if count > 1 && old.len() == s.recent_command.marks.len() && old.len() + 1 >= count {
+        for i in old.len()+1-count..old.len() { result.push(old[i]) }
+    }
+    while result.len() + 1 < count { result.push(ProjectTotal {}) }
+    result.push(project_total(s.check.runs[s.check.runs.len()-1]))
+    result
+}
+
+priv fn complete_totals(c: ProjectCommand) -> bool {
+    if c.totals.len() < 2 || c.totals.len() != c.marks.len() { return false }
+    for i in 0..c.totals.len() {
+        let t = c.totals[i]
+        if t.total == 0 || (c.marks[i] != .Passed && c.marks[i] != .Failed) ||
+            (t.total == t.passed) != (c.marks[i] == .Passed) { return false }
+    }
+    true
+}
+
+// Exact text widths keep the trailing command and controls reachable even
+// when there are three runs of three-digit totals in a tiled window.
+priv fn total_strip(mut v: ui.View<Msg>, c: ProjectCommand, room: f32) -> f32 {
+    if !complete_totals(c) { return 0.0 }
+    let names: Vec<str> = []
+    let width = 18.0 + v.measure_text("Project", ui.Font.sized(12.5, ui.FACE_MEDIUM))
+    for t in c.totals {
+        let name = "${t.passed}/${t.total}"
+        if !names.is_empty() { width += 22.0 }
+        width += v.measure_text(name, ui.Font.sized(13.5, ui.FACE_SEMIBOLD))
+        names.push(move name)
+    }
+    if width > room { return 0.0 }
+    let words = v.measure_text("passed", ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 6.0
+    let full = width + words <= room
+    v.row("project-marks", ui.Box { w: .Hug, h: .Fixed(27.0), align: .Center, gap: 5.0 }) { mut v =>
+        label(mut v, "caption", "Project", 12.5, MUTED, ui.FACE_MEDIUM)
+        for i in 0..names.len() {
+            if i > 0 { icon(mut v, "next-$i", "arrow-right", 12.0, MUTED) }
+            label(mut v, "mark-$i", names[i], 13.5, mark_ink(c.marks[i]), ui.FACE_SEMIBOLD)
+        }
+        if full { label(mut v, "unit", "passed", 12.5, MUTED, ui.FACE_MEDIUM) }
+    }
+    let description = std.text.join(names, ", then ")
+    v.describe(0u8, "Project · Same command · $description passed")
+    if full { width + words } else { width }
+}

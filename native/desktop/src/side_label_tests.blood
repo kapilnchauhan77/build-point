@@ -1,0 +1,225 @@
+namespace studio
+
+priv fn single_cut() -> State {
+    let s = sample_cut()
+    s.catalog.projects = [wire.Project { id: 8, title: "Desk", path: "/desk", write: true }]
+    s.catalog.threads[0].title = "Work"
+    s.targets = ["codex"]
+    s.accounts = ["codex/desk", "claude/desk"]
+    s.provider_check = true
+    s.providers = ["codex", "claude"]
+    s.snapshot.grants = []
+    s.snapshot.role = "owner"
+    s
+}
+
+test "thread cut • stack the agent offer at narrow widths and keep the whole account visible" {
+    provide { ui.WindowHost } {
+        let s = single_cut()
+        let v = ui.View.empty<Msg>(941.0, 700.0)
+        assert stack_recipient(s, mut v, 358.0) && stack_recipient(s, mut v, 439.0)
+        assert !stack_recipient(s, mut v, 676.0)
+        let .Some(offer) = cut_recipient(s) else { assert false; return }
+        assert recipient_caption(offer) == "Draft with Codex · @desk"
+        s.codex = "W".repeat(60)
+        s.accounts = ["codex/${s.codex}"]
+        assert !stack_recipient(s, mut v, 358.0)
+        assert recipient_button(s, mut v, 358.0) == 0.0
+        s.targets = []
+        assert cut_available(s) && !stack_recipient(s, mut v, 358.0)
+    }
+}
+
+priv fn opened_note() -> State {
+    let s = single_cut()
+    event(mut s, .UseCut { thread: 4, ticket: s.editor.cut.ticket })
+    let q = next_request(mut s, 0)
+    assert q.title == "Side note 2" && q.agents.is_empty()
+    assert receive(mut s, q, wire.Response { ok: true, project: 8, thread: 7, draft_version: 1 }, 10)
+    s.catalog.threads.push(wire.Thread { project: 8, id: 7, title: "Side note 2" })
+    s.snapshot = wire.Response { ok: true, role: "owner", project: 8, thread: 7 }
+    s
+}
+
+test "thread label • sending before the catalog arrives cannot lose or replace the first subject" {
+    let s = opened_note()
+    let t = s.catalog.threads[1].clone()
+    let catalog = s.catalog.clone()
+    s.catalog.threads.truncate(1)
+    s.snapshot = wire.Response {}
+    post(mut s)
+    let q = next_request(mut s, 20)
+    assert q.op == "post" && q.project == 8
+    assert receive(mut s, q, wire.Response { ok: true, thread: 7, revision: 105, draft_version: 2 }, 31)
+    assert confirmed_subject(s, t).is_empty()
+    apply_catalog(mut s, move catalog)
+    assert confirmed_subject(s, t) == "Confidential · 北"
+    compose_edit(mut s, 7, .Insert("A later message"))
+    post(mut s)
+    let again = next_request(mut s, 32)
+    assert receive(mut s, again, wire.Response { ok: true, thread: 7, revision: 121, draft_version: 3 }, 33)
+    assert confirmed_subject(s, t) == "Confidential · 北"
+}
+
+test "thread cut • a new recipient needs current owner permissions even after edits or switching away" {
+    for provider in ["codex", "claude"] {
+        let s = single_cut()
+        s.targets = [provider.clone()]
+        let .Some(offer) = cut_recipient(s) else { assert false; return }
+        event(mut s, .CutWithAgent(move offer))
+        let q = next_request(mut s, 1)
+        assert receive(mut s, q, wire.Response { ok: true, project: 8, thread: 7, draft_version: 1 }, 10)
+        assert verifying_fork(s)
+        compose_edit(mut s, 7, .Insert("Review · "))
+        track_draft(mut s, 100)
+        let body = s.draft.clone()
+        switch_to(mut s, 8, 4)
+        switch_to(mut s, 8, 7)
+        let owner = wire.Response { ok: true, role: "owner", project: 8, thread: 7 }
+        for bad in ["thread", "project", "role", "failed", "unknown"] {
+            s.snapshot = owner.clone()
+            if bad == "thread" { s.snapshot.thread = 4 }
+            if bad == "project" { s.snapshot.project = 3 }
+            if bad == "role" { s.snapshot.role = "viewer" }
+            if bad == "failed" { s.snapshot.ok = false }
+            if bad == "unknown" { s.snapshot.role = "" }
+            assert verifying_fork(s) && !account_issue(s).is_empty()
+            event(mut s, .Send)
+            assert s.pending.op.is_empty() && s.draft == body && s.submitting.is_none()
+        }
+        s.snapshot = move owner
+        assert !verifying_fork(s) && account_issue(s).is_empty()
+        event(mut s, .Send)
+        assert s.pending.op == "post" && s.pending.thread == 7 && s.pending.body == body
+    }
+}
+
+test "thread label • no private text becomes a title, including during an edit or before an acknowledgement" {
+    for review in [false, true] {
+        let s = opened_note()
+        let t = s.catalog.threads[1].clone()
+        assert confirmed_subject(s, t).is_empty() && draft_caption(s, t) == "Confidential · 北"
+        s.nav.query = "Confidential"
+        assert commands(s).is_empty()
+        s.nav.query = ""
+        compose_edit(mut s, 7, .Delete { span: ui.FieldSelection { anchor: 0, caret: s.draft.len() } })
+        compose_edit(mut s, 7, .Insert("Tracking · 北\nAn entirely different line"))
+        if review { show(mut s, .Preview) }
+        post(mut s)
+        let q = next_request(mut s, 20)
+        assert q.op == "post" && q.project == 8 && !q.client.is_empty()
+        assert confirmed_subject(s, t).is_empty()
+        if !review { compose_edit(mut s, 7, .Insert("New secret")) }
+        assert receive(mut s, q, wire.Response { ok: true, revision: 108, thread: 7, draft_version: 2 }, 31)
+        assert confirmed_subject(s, t) == "Tracking · 北" && heading(s).starts_with("Tracking · 北")
+        assert t.title == thread_name(s, 7) && t.title == "Side note 2"
+        switch_to(mut s, 8, 4)
+        s.page = .Reader
+        assert confirmed_subject(s, t) == "Tracking · 北" && draft_caption(s, t).is_empty()
+        s.nav.query = "tracking"
+        let matches = commands(s)
+        assert matches.len() == 1 && matches[0].thread == 7
+        assert matches[0].text.contains(t.title) && !matches[0].text.contains("different")
+        s.nav.query = "Confidential"
+        assert commands(s).is_empty()
+        s.nav.query = "secret"
+        assert commands(s).is_empty()
+        s.page = .Share
+        assert confirmed_subject(s, t).is_empty()
+        s.nav.query = "tracking"
+        assert commands(s).is_empty()
+    }
+}
+
+test "thread label • only the first matched send qualifies within one window and folder" {
+    for mode in ["wrong", "stale", "unmatched", "unconfirmed", "later", "owner", "project", "folder",
+        "renamed", "removed", "guest", "archived", "role", "ended", "remote", "declined"] {
+        let s = opened_note()
+        let t = s.catalog.threads[1].clone()
+        post(mut s)
+        let q = next_request(mut s, 20)
+        let r = wire.Response { ok: true, thread: 7, revision: 105, draft_version: 2 }
+        if mode == "wrong" { r.thread = 4 }
+        if mode == "stale" { q.client = "another" }
+        if mode == "unmatched" { q.body = "altered" }
+        if mode == "unconfirmed" { r.revision = 0 }
+        if mode == "declined" { r.ok = false; r.denied = true }
+        let _ = receive(mut s, q, move r, 33)
+        if mode == "later" {
+            compose_edit(mut s, 7, .Insert("More text"))
+            post(mut s)
+            let again = next_request(mut s, 34)
+            assert receive(mut s, again, wire.Response { ok: true, thread: 7, revision: 135, draft_version: 3 }, 35)
+            assert confirmed_subject(s, t) == "Confidential · 北"
+            continue
+        }
+        if mode == "owner" { s.me = "elsewhere" }
+        if mode == "project" { select_thread(mut s, 9, 3); select_thread(mut s, 8, 7) }
+        if mode == "folder" { s.catalog.projects[0].path = "/other" }
+        if mode == "renamed" { s.catalog.threads[1].title = "Another" }
+        if mode == "removed" { s.catalog.threads.truncate(1) }
+        if mode == "folder" || mode == "renamed" || mode == "removed" {
+            let catalog = s.catalog.clone()
+            apply_catalog(mut s, move catalog)
+            assert s.side_labels.is_empty()
+        }
+        if mode == "guest" { s.token = "viewer" }
+        if mode == "archived" { close_archived(mut s) }
+        if mode == "role" { s.snapshot.role = "viewer" }
+        if mode == "ended" { s.ended = true }
+        if mode == "remote" { s.remote = "another-machine" }
+        assert confirmed_subject(s, t).is_empty()
+    }
+}
+
+test "thread cut • choose a single named login explicitly without sending or changing the original" {
+    for provider in ["codex", "claude"] {
+        for account in ["desk", ""] {
+            let s = single_cut()
+            s.targets = [provider.clone()]
+            if provider == "codex" { s.codex = account.clone() } else { s.claude = account.clone() }
+            let .Some(offer) = cut_recipient(s) else { assert false; return }
+            assert offer.agent == provider && offer.account == account
+            event(mut s, .CutWithAgent(offer.clone()))
+            let q = next_request(mut s, 1)
+            assert q.op == "fork_draft" && q.agents == [provider.clone()] && q.client.is_empty()
+            assert q.title == "Side note 2" && q.body == "Confidential · 北\n"
+            assert q.codex_account == (if provider == "codex" { account.clone() } else { "" })
+            assert q.claude_account == (if provider == "claude" { account.clone() } else { "" })
+            assert receive(mut s, q, wire.Response { ok: true, project: 8, thread: 7, draft_version: 1 }, 10)
+            assert s.draft == q.body && s.targets == q.agents && s.pending.op.is_empty()
+            assert s.snapshot.grants.is_empty() && s.codex == q.codex_account && s.claude == q.claude_account
+            event(mut s, .CutWithAgent(move offer))
+            assert s.pending.op.is_empty()
+            switch_to(mut s, 8, 4)
+            assert s.draft == "Keep both\nNext line" && s.targets == q.agents
+        }
+    }
+}
+
+test "thread cut • stale agent offers and changed permissions cannot create anything" {
+    for mode in ["changed", "many", "missing", "agent", "loading", "busy", "login", "snapshot",
+        "access", "grant", "owner", "parallel", "remote", "guest", "ticket", "ended", "alias"] {
+        let s = single_cut()
+        let .Some(offer) = cut_recipient(s) else { assert false; return }
+        if mode == "changed" { s.targets = ["claude"] }
+        if mode == "many" { s.targets = ["claude", "codex"] }
+        if mode == "agent" { s.providers = [] }
+        if mode == "missing" { s.accounts = [] }
+        if mode == "loading" { s.loading_logins = true }
+        if mode == "busy" { s.busy = "post" }
+        if mode == "login" { s.codex = "" }
+        if mode == "snapshot" { s.snapshot.thread = 3 }
+        if mode == "access" { s.catalog.projects[0].write = false }
+        if mode == "grant" { s.snapshot.grants = [wire.Grant { id: 2 }] }
+        if mode == "owner" { s.snapshot.role = "viewer" }
+        if mode == "parallel" { s.snapshot.read_only_agents = true }
+        if mode == "remote" { s.remote = "elsewhere" }
+        if mode == "guest" { s.token = "viewer" }
+        if mode == "ticket" { s.editor.cut.ticket += 1 }
+        if mode == "ended" { s.ended = true }
+        if mode == "alias" { s.codex = "not safe"; s.accounts = ["codex/not safe"] }
+        event(mut s, .CutWithAgent(move offer))
+        assert s.pending.op.is_empty() && s.thread == 4 && !s.editor.cut.body.is_empty()
+    }
+}

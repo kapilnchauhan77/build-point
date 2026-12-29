@@ -90,7 +90,7 @@ priv fn receive_search(mut s: State, q: wire.Request, move r: wire.Response) -> 
     close_lookup(mut s)
     s.previous = r.after != 0
     s.snapshot = move r
-    if !local_project_labels(s) { s.nav.project_labels = [] }
+    if !local_project_labels(s) { s.nav.project_labels = []; s.side_labels = [] }
     s.passage = move mark
     s.history = anchor
     s.next_poll = 0

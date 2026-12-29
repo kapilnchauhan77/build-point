@@ -1,0 +1,77 @@
+namespace studio
+
+test "search width • a shaped Unicode prefix and a tab must not move the highlight onto the next word" {
+    provide { ui.WindowHost } {
+        let v = ui.View.empty<Msg>(941.0, 700.0)
+        let metrics = text_widths(mut v)
+        for prefix in ["2027 · ", "Reçu — déjà\t", "明日 → "] {
+            let body = "${prefix}station and train"
+            let text = body.replace("\t", "    ")
+            let run = TextRun { start: 0, end: body.len(), value: text.clone(), x: 7.0, y: 0.0,
+                width: 320.0, color: TEXT, face: ui.FACE_REGULAR, pt: 15.0 }
+            let font = ui.Font.sized(run.pt, message_face(text, run.face))
+            let display = prefix.replace("\t", "    ")
+            let a = 7.0 + v.measure_text(display, font)
+            let b = 7.0 + v.measure_text("${display}station", font)
+            assert text_position(mut v, run, body, prefix.len(), metrics) == a
+            assert text_position(mut v, run, body, prefix.len() + 7, metrics) == b
+            assert text_position(mut v, run, body, body.len(), metrics) == 7.0 + v.measure_text(text, font)
+        }
+    }
+}
+
+test "search width • use the avatar gutter while finding without shrinking letters or disturbing chat" {
+    let s = State { thread: 4, project: 1 }
+    let prefix = "z".repeat(39)
+    let line = wire.Line { id: 70, kind: "user", body: "$prefix verdict" }
+    s.snapshot = wire.Response { thread: 4, lines: [line.clone()] }
+    let chat = history_row(s, line, 410.0)
+    assert chat.indent == MSG_INDENT && chat.parts[0].height > chat.parts[0].line_h
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("verdict"))
+    let wide = history_row(s, line, 410.0)
+    let p = wide.parts[0]
+    assert wide.indent == 0.0 && p.height == p.line_h
+    assert p.runs[0].pt == chat.parts[0].runs[0].pt && s.passage.id == line.id
+    assert hit_message(wide, line.body, 40.0 * 8.1, 9.0, TextWidths {}) == s.passage.range.start()
+    assert thread_match_middle(wide, s.passage.range.start(), s.passage.range.end()) == MSG_HEAD + p.line_h * 0.5
+    let tiled = history_row(s, line, 230.0)
+    assert tiled.parts[0].height > p.line_h
+    assert thread_match_middle(tiled, s.passage.range.start(), s.passage.range.end()) > MSG_HEAD + p.line_h
+    event(mut s, .FindThread)
+    assert !s.lookup.open && history_row(s, line, 410.0).height == chat.height
+}
+
+test "search width • tabs, graphemes and original bytes remain selectable after a find" {
+    let line = wire.Line { id: 21, kind: "user", body: "```py\r\n\tprint(\"café\")\r\n\treturn 4\r\n```" }
+    let s = State { project: 1, thread: 4 }
+    s.snapshot = wire.Response { thread: 4, lines: [line.clone()] }
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("café"))
+    let metrics = TextWidths { mono: 8.0 }
+    let row = history_row(s, line, 446.0, metrics)
+    let x = 13.0 + 32.0
+    let y = CODE_TITLE + CODE_PAD + 9.0
+    let at = hit_message(row, line.body, x, y, metrics)
+    let end = hit_message(row, line.body, x + 66.0, y + 20.0, metrics)
+    assert line.body[at..end] == "print(\"café\")\r\n\treturn 4"
+    event(mut s, .Highlight(Passage { id: 21, range: ui.FieldSelection { anchor: end, caret: at } }))
+    event(mut s, .CopyMark)
+    assert s.copy_now == line.body[at..end] && s.pending.op.is_empty()
+}
+
+test "search width • long raw excerpts and prose use the same margins" {
+    let s = State { project: 1, thread: 4 }
+    let prefix = "Long row of text\n".repeat(720)
+    let line = wire.Line { id: 6, kind: "agent", body: "${prefix}needle near end" }
+    s.snapshot = wire.Response { thread: 4, lines: [line.clone()] }
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("needle"))
+    for w in [315.0f32, 600.0] {
+        let row = history_row(s, line, w)
+        assert row.excerpt && row.indent == 0.0
+        let mid = thread_match_middle(row, s.passage.range.start(), s.passage.range.end())
+        let at = hit_message(row, line.body, 0.0, mid - MSG_HEAD, TextWidths {})
+        assert at == s.passage.range.start()
+    }
+}

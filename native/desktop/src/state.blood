@@ -41,6 +41,7 @@ priv enum Msg {
     FocusComposer, RecoverDraft { thread: u64 },
     HideComparison { thread: u64 },
     UseCut { thread: u64, ticket: u64, dismiss: bool = false },
+    CutWithAgent { offer: CutRecipient },
     Name { text: str },
     Account { text: str }, Login { action: LoginAction },
     Address { text: str },
@@ -90,6 +91,7 @@ priv struct State {
     enter_newline: bool = false
     save_enter: bool = false
     drafts: Vec<Draft> = []
+    side_labels: Vec<SideLabel> = []
     last_thread: RecentThread = RecentThread {}
     page: Page = .Chat
     project: u64 = 0
@@ -196,6 +198,11 @@ priv fn missing_cli(s: State, name: str) -> bool {
 }
 
 priv fn check_tools(mut s: State) -> bool {
+    if verifying_fork(s) {
+        s.notice = VERIFY_FORK
+        s.next_poll = 0
+        return false
+    }
     for target in s.targets {
         if target == "claude" || target == "codex" {
             if s.loading_logins {
@@ -380,6 +387,7 @@ priv fn restore_draft(mut s: State, move last: RecentThread) {
 
 priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
+        if s.project != project { s.side_labels = [] }
         if s.project != project || !command_scope(s) { s.recent_command = ProjectCommand {} }
         s.visit_pending = false
         if s.page == .Reader && project == s.project && thread_id != 0 && s.reader.buffer.mark.is_empty() {
@@ -436,6 +444,7 @@ priv fn switch_to(mut s: State, project: u64, thread_id: u64, visit: bool = true
 // Another owner may archive a thread while this window is composing a
 // message, naming a new project, or waiting for a background read.
 priv fn close_archived(mut s: State) {
+    s.side_labels = []
     s.recent_command = ProjectCommand {}
     forget_file_visits(mut s)
     forget_check(mut s)
@@ -451,6 +460,7 @@ priv fn close_archived(mut s: State) {
 }
 
 priv fn leave(mut s: State) {
+    s.side_labels = []
     s.recent_command = ProjectCommand {}
     forget_file_visits(mut s)
     close_context(mut s)
@@ -827,6 +837,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.editor.replacement = SnippetPair {}
         },
         .UseCut { thread, ticket, dismiss } => use_cut(mut s, thread, ticket, dismiss),
+        .CutWithAgent { offer } => cut_with_agent(mut s, offer),
         .CopyPart { id, start, end } => for line in s.snapshot.lines {
             if line.id == id && start < end && end <= line.body.len() {
                 s.copy_now = slice_text(line.body, start, end)

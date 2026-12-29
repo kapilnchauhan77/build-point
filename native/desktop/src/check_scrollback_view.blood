@@ -16,9 +16,13 @@ priv fn history_button(s: State, mut v: ui.View<Msg>, width: f32) {
         let reserve: f32 = if keys { 276.0 } else { 184.0 }
         if scoped { reserve += 84.0 }
         if trail {
-            let words = width >= 885.0
-            mark_strip(mut v, s.recent_command.marks, words)
-            reserve += if words { 355.0 } else { 166.0 }
+            let used = total_strip(mut v, s.recent_command, width - reserve)
+            if used > 0.0 { reserve += used }
+            else {
+                let words = width >= 885.0
+                mark_strip(mut v, s.recent_command.marks, words)
+                reserve += if words { 355.0 } else { 166.0 }
+            }
         }
         let room = width - reserve - (if c.phase == .Input { 40.0 } else { 0.0 })
         if c.phase == .Input && offer_command(s) {

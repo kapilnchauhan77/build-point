@@ -68,6 +68,7 @@ priv fn draft_sizing(s: State, mut v: ui.View<Msg>, width: f32, extra: bool = fa
     let login_space = if compact_logins(s, width) { 30.0 } else { 0.0 }
     let agent_space = if width < 412.0 { 40.0 } else { 0.0 }
     let room = height - 178.0 - notice_space - held_space - menu_height(s, height) - login_space - agent_space
+    if extra && stack_recipient(s, mut v, width) { room -= 36.0 }
     if !s.expanded_draft {
         // Grow only as the draft wraps. Keep roughly a third of the window
         // for the conversation, even with a long paste at the caret.

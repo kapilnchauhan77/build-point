@@ -45,8 +45,18 @@ priv fn text_inset(p: Paragraph) -> f32 {
     if p.source.kind == .Code { 13.0 } else if p.source.bullet || p.source.kind == .Quote { 18.0 } else { 0.0 }
 }
 
-priv fn text_position(run: TextRun, body: str, end: u64, metrics: TextWidths) -> f32 {
+priv fn text_position(mut v: ui.View<Msg>, run: TextRun, body: str, end: u64, metrics: TextWidths) -> f32 {
     if end <= run.start { return run.x }
+    // Measure only the highlighted prefix, in the exact typeface used for
+    // the full run. A generic advance drifts after accents, punctuation and
+    // wider scripts. The selection endpoints remain original UTF-8 offsets.
+    if run.face != ui.FACE_MONO {
+        let font = ui.Font.sized(run.pt, message_face(run.value, run.face))
+        if end >= run.end { return run.x + v.measure_text(run.value, font) }
+        let raw = body[run.start..end].clone()
+        if raw.contains("\t") { return run.x + v.measure_text(raw.replace("\t", "    "), font) }
+        return run.x + v.measure_text(raw, font)
+    }
     if end >= run.end { return run.x + run.width }
     let part = Piece { start: run.start, end: run.end, face: run.face, pt: run.pt }
     let position = run.start
@@ -90,7 +100,7 @@ priv fn hit_message(row: HistoryRow, body: str, x: f32, y: f32, metrics: TextWid
     let top: f32 = 0.0
     for p in row.parts {
         let inset = top + p.source.space + if p.source.kind == .Code { CODE_TITLE + CODE_PAD } else { 0.0 }
-        if y < inset + p.height { return hit_paragraph(p, body, x - MSG_INDENT - text_inset(p), y - inset, metrics) }
+        if y < inset + p.height { return hit_paragraph(p, body, x - row.indent - text_inset(p), y - inset, metrics) }
         top += paragraph_height(p)
     }
     if row.parts.is_empty() { 0 } else { row.parts[row.parts.len() - 1].source.end }
@@ -161,8 +171,8 @@ priv fn transcript_input(s: State, width: f32, viewport: f32, metrics: TextWidth
 priv fn highlight_run(mut v: ui.View<Msg>, run: TextRun, span: ui.FieldSelection, body: str, metrics: TextWidths,
                       offset: f32, line_height: f32, color: u32) {
     if span.start() >= run.end || span.end() <= run.start { return }
-    let a = text_position(run, body, span.start(), metrics)
-    let b = text_position(run, body, span.end(), metrics)
+    let a = text_position(mut v, run, body, span.start(), metrics)
+    let b = text_position(mut v, run, body, span.end(), metrics)
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a + offset, run.y, std.num.max(1.0, b - a), line_height),
         fill: rgb(color), radius: 1.5 })
 }

@@ -105,7 +105,7 @@ priv fn side_title(s: State) -> str {
     }
 }
 
-priv fn use_cut(mut s: State, thread: u64, ticket: u64, dismiss: bool) {
+priv fn use_cut(mut s: State, thread: u64, ticket: u64, dismiss: bool, agent: str = "", account: str = "") {
     if s.thread != thread || s.editor.cut.ticket != ticket || !cut_available(s) { return }
     if dismiss { s.editor.cut = ThreadCut {}; return }
     if locked(s) { return }
@@ -117,23 +117,36 @@ priv fn use_cut(mut s: State, thread: u64, ticket: u64, dismiss: bool) {
     s.title = move title
     s.handoff = Handoff { project: s.project, source: s.thread, side_note,
         label: "Cut text · ${body.len()} bytes", body: move body }
+    if !agent.is_empty() {
+        s.handoff.agents = [agent.clone()]
+        if agent == "claude" { s.handoff.claude = account.clone() }
+        if agent == "codex" { s.handoff.codex = account.clone() }
+    }
     create_thread(mut s)
 }
 
 priv fn cut_strip(s: State, mut v: ui.View<Msg>, width: f32) {
     let ticket = s.editor.cut.ticket
+    let stacked = stack_recipient(s, mut v, width)
+    if stacked {
+        v.row("recipient-cut", ui.Box { gap: 6.0, h: .Fixed(33.0), align: .Center }) { mut v =>
+            let _ = recipient_button(s, mut v, width)
+        }
+    }
     v.row("thread-cut", ui.Box { gap: 6.0, h: .Fixed(33.0), align: .Center }) { mut v =>
         let caption = if width < 270.0 { "Use cut text" } else { "New thread with cut text" }
         command_button(mut v, "move", "square-pen", caption, .UseCut { thread: s.thread, ticket }, .Active, .Hug, 32.0)
+        let extra = if stacked { 0.0 } else { recipient_button(s, mut v, width - 336.0) }
+        let key = width - extra >= 570.0
         if width >= 428.0 {
             let first = draft_first_line(s.editor.cut.body)
             let note = if first.is_empty() { "Private draft · ${s.editor.cut.body.len()} bytes" } else { "Private · $first" }
-            let room = width - if width >= 570.0 { 352.0 } else { 258.0 }
+            let room = width - extra - if key { 352.0 } else { 258.0 }
             let preview = fitted(mut v, note, room, 12.0, prompt_face(note))
             label(mut v, "note", preview, 12.0, MUTED, prompt_face(note))
         }
         gap(mut v, "gap")
-        if width >= 570.0 { label(mut v, "key", shortcut("Shift+D"), 12.0, SUBTLE) }
+        if key { label(mut v, "key", shortcut("Shift+D"), 12.0, SUBTLE) }
         icon_button(mut v, "hide", "x", "Dismiss cut text", .UseCut { thread: s.thread, ticket, dismiss: true }, .Quiet, 32.0, 15.0)
     }
 }

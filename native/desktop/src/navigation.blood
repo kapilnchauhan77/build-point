@@ -118,13 +118,14 @@ priv fn commands(s: State) -> Vec<Choice> {
     for i in 0..s.catalog.projects.len() { names.push(project_caption(project_label_at(s, i))) }
     for t in s.catalog.threads {
         let i = project_slot(s, t.project)
+        let caption = thread_caption(s, t)
         if !query.is_empty() {
             if i < names.len() {
-                if !matches_query(t.title, "thread", words, names[i], s.catalog.projects[i].path) { continue }
-            } else if !matches_query(t.title, "thread", words, "Project") { continue }
+                if !matches_query(caption, "thread", words, names[i], s.catalog.projects[i].path) { continue }
+            } else if !matches_query(caption, "thread", words, "Project") { continue }
         }
         let name = if i < names.len() { names[i].clone() } else { "Project" }
-        result.push(Choice { icon: "message-square", text: t.title.clone(), hint: move name,
+        result.push(Choice { icon: "message-square", text: move caption, hint: move name,
             project: t.project, thread: t.id })
         if query.is_empty() && result.len() >= 4 { break }
     }

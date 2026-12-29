@@ -63,6 +63,7 @@ priv struct Paragraph {
 
 priv struct HistoryRow {
     height: f32
+    indent: f32 = MSG_INDENT
     parts: Vec<Paragraph> = []
     excerpt: bool = false
     truncated: bool = false
@@ -224,7 +225,10 @@ priv fn fence_overflows(block: Block, text: str, height: f32) -> bool {
 priv fn history_row(s: State, line: wire.Line, width: f32, metrics: TextWidths = TextWidths {}) -> HistoryRow {
     let formatted = read_blocks(line.body)
     let preview = fold_prompt(s, line, formatted.blocks.len())
-    let row = HistoryRow { height: MSG_HEAD + MSG_AFTER, width, truncated: formatted.truncated }
+    // While finding, let neighboring lines use the space below the avatar.
+    // Keep text at its normal size and share one offset with input and paint.
+    let indent = if s.lookup.open { 0.0 } else { MSG_INDENT }
+    let row = HistoryRow { height: MSG_HEAD + MSG_AFTER, width, indent, truncated: formatted.truncated }
     let runs = 0u64
     for block in formatted.blocks {
         if runs >= 1500 || row.height > 8000.0 || (preview && row.height >= 190.0) {
@@ -235,7 +239,7 @@ priv fn history_row(s: State, line: wire.Line, width: f32, metrics: TextWidths =
             row.truncated = true
             break
         }
-        let p = layout_block(block, line.body, width - MSG_INDENT, metrics)
+        let p = layout_block(block, line.body, width - row.indent, metrics)
         if s.lookup.open && p.source.kind == .Prose {
             p.source.space = std.num.min(p.source.space, 4.0)
         }
@@ -262,7 +266,7 @@ priv fn history_row(s: State, line: wire.Line, width: f32, metrics: TextWidths =
     let span = thread_result_span(s, line)
     if !span.empty() && span.end() <= line.body.len() && line.body.is_char_boundary(span.start()) &&
         line.body.is_char_boundary(span.end()) && thread_match_middle(row, span.start(), span.end()) == 0.0 {
-        return thread_excerpt(line.body, span, width, metrics)
+        return thread_excerpt(line.body, span, width, indent, metrics)
     }
     if row.truncated { row.height += 36.0 }
     row

@@ -50,7 +50,11 @@ Everyone in a shared thread can see what you send, even when no agent is selecte
 
 **Splitting a draft?** Cut text in the local prompt and choose **New thread with cut text** or press **Ctrl+Shift+D**. If you cut a whole line, you can also delete the blank line it left. Pressing Ctrl+N and then Enter with the title blank uses the same shortcut while the cut option is visible. The new draft stays unsent in the same project with no agents selected.
 
-Build Point gives it a neutral title. The sidebar can show an excerpt of the first unsent line in this window only. For a custom name, press Ctrl+N after the cut, enter a title, then choose **New thread with cut text**. This uses the original cut even if the clipboard changes. Use × to dismiss the offer. Return with Ctrl+[ and undo once to restore the original selection, including any blank line you removed as part of the cut. The new thread stays intact.
+To keep one selected agent, choose **Draft with Codex** or **Draft with Claude** and check the account shown on the button. This option appears when there’s enough room to show the whole login, the provider is available and you’re in a private local thread. The new draft opens for review. Sending still takes a separate action.
+
+Build Point gives the thread a neutral name. Before sending, you can see the first line of the draft in the chat sidebar. Once the host confirms the first message, its opening line helps you recognize the thread in the sidebar, above the chat and in Ctrl+K. This label stays in this window while you work in the project. Other windows and invites use the original name.
+
+For a custom name, press Ctrl+N after the cut, enter a title, then choose **New thread with cut text**. This uses the original cut even if the clipboard changes. Use × to dismiss the offer. Return with Ctrl+[ and undo once to restore the original selection, including any blank line you removed as part of the cut. The new thread stays intact.
 
 **Replacing a phrase?** When you paste over part of a local prompt, a strip above it compares the old and new words. This works with short, single-line selections in the regular composer. Check the change before sending. Undo restores the old words and selection. The comparison disappears on your next edit or when you switch threads.
 
@@ -75,6 +79,8 @@ To check a fix in a trusted writable project, choose **Checks** above the file. 
 After editing the file, choose **Save & review** below the code to save and review the last command together. If the file is already saved, press Ctrl+R. When space permits, the review shows up to three saved lines around the cursor alongside the folder and arguments. Read the command and choose **Run check** to approve it once.
 
 When space allows, two earlier short runs appear side by side above the current result. Choose **Recent checks** or press Ctrl+Shift+H for the history in this thread. Quote a selection within a single result. The draft keeps the selected lines, normalizes line breaks to LF and leaves out the labels between runs. Check the output for secrets before sharing it.
+
+**Changed threads during a fix?** In the same project, open Checks and press Ctrl+R to review the last command. Run it again to see up to three results together. **Project 5/6 → 6/6 passed** means five tests passed on the previous run and all six passed this time. The counts appear only when each result lists distinct cases and the summary agrees. Otherwise you’ll see status icons or words. The full output stays in the original thread.
 
 Paste a phrase into **Find** to search across line breaks and tabs in a thread, expanded draft or file. The search field shows line breaks as `\n` and tabs as `\t`. Pasting the two literal characters `\n` instead searches for those characters. Search across all threads takes a single line.
 
