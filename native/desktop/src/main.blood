@@ -57,7 +57,7 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
     }
     let tick: Option<bool> = try pump(mut core, mut s, mut f, stamp)
     let .Some(dirty) = tick else { return .Reconnect }
-    if dirty { r.invalidate_all() }
+    if sync_source_positions(mut s) || dirty { r.invalidate_all() }
     let delay = if s.busy != "" { 4u64 }
         else if s.next_poll <= stamp && s.thread > 0 && s.aux.peer == "" { 4u64 }
         else if s.thread > 0 || guest(s) { 65u64 } else { 350u64 }
@@ -67,6 +67,7 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
     s.host = r.window_handle(ui.app.MAIN)
     if !r.next(mut s, windows, draw, dispatch) { return .Done }
     save_visit(mut s)
+    if sync_source_positions(mut s) { r.invalidate_all() }
     if s.save_enter {
         s.save_enter = false
         if !guest(s) && s.remote.is_empty() && !save_preference(s.profile, "enter-newline",
@@ -144,6 +145,10 @@ priv fn release(move task_child: std.sys.IoChild) -> bool needs { std.sys.Proces
 priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
                    mut core: std.sys.IoChild, mut f: Flight, address: str) -> Flow
     needs { ui.WindowHost, Machine } {
+    if s.aux.queued == "browse" && !check_source_request(mut s) {
+        r.invalidate_all()
+        return .More
+    }
     let task = configure(s, s.aux.queued)
     s.aux.queued = ""
     if task.op == "suggest" && task.name.is_empty() { return .More }
@@ -192,6 +197,10 @@ priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
     } else {
         child.abort()
         if completed {
+            if task.op == "browse" && current_browse(s, task) && !check_source_request(mut s) {
+                r.invalidate_all()
+                return .More
+            }
             let text = p.out.to_str() ?? ""
             consume(mut s, task, text)
             if task.op == "browse" && s.page == .Reader && s.notice.is_empty() {
@@ -306,7 +315,7 @@ priv fn run(move s: State) -> u8 needs { ui.WindowHost, Machine } {
                 else { advance(mut r, mut s, mut child, mut f, address) }
         }
         child.abort()
-        if flow == .Done { flush_notes(mut s); return 0 }
+        if flow == .Done { save_source_on_close(mut s); flush_notes(mut s); return 0 }
         if flow == .Switch { flush_notes(mut s) }
         if flow == .Error { return 2 }
         if flow == .Reconnect {

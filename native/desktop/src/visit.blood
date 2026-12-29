@@ -1,9 +1,15 @@
 namespace studio
 
+priv const SOURCE_PREF_LIMIT: u64 = 6144
+
+priv fn preference_limit(name: str) -> u64 {
+    if name == "source-positions" { SOURCE_PREF_LIMIT } else { 64 }
+}
+
 // Tiny, optional desktop preferences. Never create a missing workspace,
 // follow a linked preference, or repair permissions on an existing file.
 priv fn preference_path(folder: str, name: str) -> Option<str> needs { std.sys.Fs } {
-    if (name != "last-thread" && name != "enter-newline") || !folder.starts_with("/") ||
+    if (name != "last-thread" && name != "enter-newline" && name != "source-positions") || !folder.starts_with("/") ||
         folder.ends_with("/") || folder.ends_with("/.") || folder.ends_with("/..") { return .None }
     let .Ok(dir) = try std.sys.Fs.lstat(folder) else { return .None }
     if dir.kind != .Dir || (dir.mode & 0o777) != 0o700 { return .None }
@@ -13,18 +19,18 @@ priv fn preference_path(folder: str, name: str) -> Option<str> needs { std.sys.F
         std.sys.IoError { kind: .NotFound, .. } => return .Some(move path),
         std.sys.IoError { .. } => return .None,
     }
-    if file.kind != .File || file.nlink != 1 || (file.mode & 0o777) != 0o600 || file.len > 64 { return .None }
+    if file.kind != .File || file.nlink != 1 || (file.mode & 0o777) != 0o600 || file.len > preference_limit(name) { return .None }
     .Some(move path)
 }
 
 priv fn read_preference(folder: str, name: str) -> str needs { std.sys.Fs } {
     let .Some(path) = preference_path(folder, name) else { return "" }
-    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, 64) else { return "" }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, preference_limit(name)) else { return "" }
     data.to_str() ?? ""
 }
 
 priv fn save_preference(folder: str, name: str, text: str) -> bool needs { std.sys.Fs } {
-    if text.len() > 64 { return false }
+    if text.len() > preference_limit(name) { return false }
     let .Some(path) = preference_path(folder, name) else { return false }
     let .Ok(file) = try std.sys.AtomicFile.create(path, 0o600) else { return false }
     file.write_all(text) catch {

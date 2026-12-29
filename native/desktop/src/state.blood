@@ -9,6 +9,7 @@ priv enum Msg {
     ReviewFileCheck { serial: u64 }
     RequestExit, KeepEditing, DiscardFile, ResumeAfterSave
     BeginEdit { serial: u64 }, SaveFile { serial: u64 }
+    ForgetPositions { visit: Visit, stamp: u64 }
     ResumeFile { serial: u64 }, SwitchFile { serial: u64, target: u64 }
     Browse { action: FileAction }, SearchProject
     SearchMessages { text: str }, Search { action: SearchAction }
@@ -67,6 +68,7 @@ priv struct State {
     context: ContextMenu = ContextMenu {}
     context_version: u64 = 0
     reader: Reader = Reader {}
+    source_memory: SourceMemory = SourceMemory {}
     recent_file: FileVisit = FileVisit {}
     alternate_file: FileVisit = FileVisit {}
     reference: Reader = Reader {}
@@ -374,6 +376,9 @@ priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
         if s.project != project || !command_scope(s) { s.recent_command = ProjectCommand {} }
         s.visit_pending = false
+        if s.page == .Reader && project == s.project && thread_id != 0 && s.reader.buffer.mark.is_empty() {
+            park_file(mut s)
+        }
         forget_file_visits(mut s)
         s.reference = Reader {}
         forget_check(mut s)
@@ -595,6 +600,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .RequestExit => {},
         .BeginEdit { serial } => begin_edit(mut s, serial, mut cmds),
         .SaveFile { serial } => save_file(mut s, serial),
+        .ForgetPositions { visit, stamp } => forget_positions(mut s, visit, stamp),
         .ResumeFile { serial } => reopen_source(mut s, serial),
         .SwitchFile { serial, target } => switch_source(mut s, serial, target),
         .KeepEditing => keep_editing(mut s, mut cmds),

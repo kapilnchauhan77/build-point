@@ -128,6 +128,17 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
             command_button(mut v, "review-page", "file-diff", if width < 475.0 { "Review" }
                 else if files.filter.trim().is_empty() { "Review together" } else { "Review matches" },
                 .Browse(.ReviewAll(s.file_stamp)), .Active, .Hug, 28.0)
+        } else if source_actions(s) {
+            if s.recent_file.persisted && file_visit_valid(s) && (!paged || width > 520.0) {
+                command_button(mut v, "reopen", "file-code", "Reopen", .ResumeFile(s.recent_file.serial),
+                    .Plain, .Hug, 27.0)
+                v.on_key(.Enter, ui.Mods {}, .ResumeFile(s.recent_file.serial))
+                v.describe(0u8, "Reopen the last project file")
+            }
+            command_button(mut v, "forget-positions", "", if paged && width < 420.0 { "Forget" } else { "Forget positions" },
+                .ForgetPositions { visit: current_visit(s), stamp: s.file_stamp }, .Quiet, .Hug, 27.0)
+            v.on_key(.Enter, ui.Mods {}, .ForgetPositions { visit: current_visit(s), stamp: s.file_stamp })
+            v.describe(0u8, "Forget the saved file positions for this project. Keep the files.")
         } else if n != 0 && !loading {
             let destination = line_hint(target.address)
             if !destination.is_empty() {

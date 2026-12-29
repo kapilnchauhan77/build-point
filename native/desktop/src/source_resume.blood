@@ -1,0 +1,245 @@
+namespace studio
+
+// The profile stores positions for one local project. This deliberately
+// cannot encode a document, draft, thread, credential, command or edit mode.
+@derive(std.Json, Eq)
+priv struct SourcePoint {
+    path: str
+    digest: str
+    line: u64
+    anchor: u64
+    caret: u64
+    top: u64
+    first: u64
+}
+
+@derive(std.Json)
+priv struct SourceRecord {
+    scope: str
+    points: Vec<SourcePoint>
+}
+
+priv struct SourceMemory {
+    visit: Visit = Visit {}
+    scope: str = ""
+    revision: str = ""
+    queued: Vec<SourcePoint> = []
+    clear: bool = false
+    saved: bool = false
+    next: u64 = std.u64.MAX
+}
+
+priv fn source_owner(s: State) -> bool {
+    s.live && !s.ended && !guest(s) && !s.deferred_archive && s.remote.is_empty() && s.aux.peer.is_empty() &&
+        s.thread != 0 && s.project != 0 && s.snapshot.ok && s.snapshot.role == "owner" &&
+        s.snapshot.project == s.project && s.snapshot.thread == s.thread && !s.me.is_empty()
+}
+
+priv fn position_path(path: str) -> bool {
+    if path.is_empty() || path.len() > 1024 || path.contains("\\") || path.contains(":") ||
+        path.contains("�") || hidden_format(path) { return false }
+    for i in 0..path.len() { if path.byte(i) < 32 || path.byte(i) == 127 { return false } }
+    let parts = path.split("/")
+    if parts.len() > 32 { return false }
+    for p in parts { if p.is_empty() || p.len() > 255 || p.starts_with(".") { return false } }
+    true
+}
+
+priv fn source_point_valid(p: SourcePoint) -> bool {
+    if !position_path(p.path) || p.digest.len() != 64 || p.line == 0 || p.line > CODE_MAX_LINES ||
+        p.first >= CODE_MAX_LINES || p.anchor > 524_288 || p.caret > 524_288 || p.top > 524_288 { return false }
+    for i in 0..64 {
+        let c = p.digest.byte(i)
+        if !std.text.is_ascii_digit(c) && (c < 'a' || c > 'f') { return false }
+    }
+    true
+}
+
+priv fn position_hash(input: str) -> str {
+    let bytes = std.bytes.of_str(input)
+    std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+}
+
+// Bind a position to this profile, app directory, database and registered
+// folder without recording their paths. No project filesystem access here.
+priv fn source_scope(s: State) -> str needs { std.sys.Fs } {
+    if !source_owner(s) || !active_visit(s.catalog, current_visit(s)) { return "" }
+    let root = current_folder(s)
+    if !root.starts_with("/") || !s.bin.starts_with("/") { return "" }
+    let .Some(path) = preference_path(s.profile, "source-positions") else { return "" }
+    let base = std.path.parent(path) ?? ""
+    let .Ok(dir) = try std.sys.Fs.lstat(base) else { return "" }
+    let .Ok(db) = try std.sys.Fs.lstat(std.path.join(base, "point.sqlite3")) else { return "" }
+    if db.kind != .File || db.nlink != 1 || (db.mode & 0o777) != 0o600 || db.inode == 0 { return "" }
+    position_hash("build-point/source/1\0${s.bin}\0$base\0${dir.dev}:${dir.inode}\0${db.dev}:${db.inode}\0${s.me}\0${s.project}\0$root")
+}
+
+priv fn read_source_record(text: str, scope: str) -> Vec<SourcePoint> {
+    if text.is_empty() || text.len() > SOURCE_PREF_LIMIT || scope.is_empty() { return [] }
+    let .Ok(record) = try std.json.decode<SourceRecord>(text) else { return [] }
+    if record.scope != scope || record.points.is_empty() || record.points.len() > 2 ||
+        std.json.encode(record) != text { return [] }
+    for p in record.points { if !source_point_valid(p) { return [] } }
+    if record.points.len() == 2 && record.points[0].path == record.points[1].path { return [] }
+    move record.points
+}
+
+priv fn source_bytes(s: State) -> Option<str> needs { std.sys.Fs } {
+    let .Some(path) = preference_path(s.profile, "source-positions") else { return .None }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, SOURCE_PREF_LIMIT) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Some(""),
+        std.sys.IoError { .. } => return .None,
+    }
+    let .Ok(text) = try raw.to_str() else { return .None }
+    .Some(move text)
+}
+
+// Atomic replacement changes the file identity, even when an empty file
+// becomes populated and is then cleared in another window.
+priv fn source_revision(s: State, raw: str) -> str needs { std.sys.Fs } {
+    let .Some(path) = preference_path(s.profile, "source-positions") else { return "" }
+    let info = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return if raw.is_empty() { "absent" } else { "" },
+        std.sys.IoError { .. } => return "",
+    }
+    if info.kind != .File || info.len != raw.len() { return "" }
+    position_hash("${info.dev}:${info.inode}:${info.changed.ns}\0$raw")
+}
+
+// A stale window must not put back a position another window replaced or
+// forgot. Lock the sibling, compare the observed bytes, then atomically write.
+priv fn replace_sources(mut s: State) -> bool needs { std.sys.Fs } {
+    if s.source_memory.scope.is_empty() || s.source_memory.scope != source_scope(s) || s.source_memory.revision.is_empty() { return false }
+    let .Some(path) = preference_path(s.profile, "source-positions") else { return false }
+    let lock = std.path.OsPath.from_str("$path.lock")
+    let .Ok(fd) = try std.sys.Fs.open_mode_os(lock, .ReadWriteCreateNoFollow, 0o600) else { return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let .Ok(st) = try std.sys.Fs.stat_fd(fd) else { return false }
+    if st.kind != .File || st.nlink != 1 || (st.mode & 0o777) != 0o600 { return false }
+    if !(try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_ok() { return false }
+    let .Some(raw) = source_bytes(s) else { return false }
+    if source_revision(s, raw) != s.source_memory.revision { return false }
+    let text = if s.source_memory.clear { "" } else {
+        std.json.encode(SourceRecord { scope: s.source_memory.scope.clone(), points: s.source_memory.queued.clone() })
+    }
+    if text != raw && !save_preference(s.profile, "source-positions", text) { return false }
+    s.source_memory.revision = source_revision(s, text)
+    if s.source_memory.revision.is_empty() { return false }
+    s.source_memory.saved = !text.is_empty()
+    true
+}
+
+priv fn source_point(m: FileVisit) -> SourcePoint {
+    SourcePoint { path: m.path.clone(), digest: m.content.clone(), line: m.line, anchor: m.range.anchor,
+        caret: m.range.caret, top: m.top, first: m.first }
+}
+
+priv fn queue_source_positions(mut s: State) {
+    if !source_owner(s) || s.source_memory.visit != current_visit(s) || s.source_memory.revision.is_empty() ||
+        s.source_memory.clear || !file_visit_valid(s) || !s.reader.buffer.mark.is_empty() || saving_file(s) ||
+        file_dirty(s) || !s.editor.marked.is_empty() { return }
+    let first = source_point(s.recent_file)
+    if !source_point_valid(first) { return }
+    s.source_memory.queued = [move first]
+    if file_visit_scope(s, s.alternate_file) && s.recent_file.path != s.alternate_file.path {
+        let second = source_point(s.alternate_file)
+        if source_point_valid(second) { s.source_memory.queued.push(move second) }
+    }
+}
+
+priv fn restored_source(s: State, p: SourcePoint, serial: u64) -> FileVisit {
+    FileVisit { visit: current_visit(s), owner: s.me.clone(), folder: current_folder(s), serial,
+        path: p.path.clone(), content: p.digest.clone(), line: p.line, first: p.first,
+        top: p.top, manual: p.top != 0 || p.first != 0, persisted: true,
+        range: ui.FieldSelection { anchor: p.anchor, caret: p.caret } }
+}
+
+priv fn load_source_positions(mut s: State) -> bool needs { std.sys.Fs } {
+    let scope = source_scope(s)
+    s.source_memory = SourceMemory { visit: current_visit(s), scope: scope.clone(), next: s.source_memory.next }
+    if scope.is_empty() { return false }
+    let .Some(text) = source_bytes(s) else { return false }
+    s.source_memory.revision = source_revision(s, text)
+    if s.source_memory.revision.is_empty() { return false }
+    let points = read_source_record(text, scope)
+    if points.is_empty() { return false }
+    s.source_memory.saved = true
+    if s.recent_file.serial != 0 { return false }
+    s.recent_file = restored_source(s, points[0], s.source_memory.next)
+    s.source_memory.next -= 1
+    if points.len() == 2 {
+        s.alternate_file = restored_source(s, points[1], s.source_memory.next)
+        s.source_memory.next -= 1
+    }
+    true
+}
+
+priv fn source_actions(s: State) -> bool {
+    s.page == .Files && file_scope(s) && source_owner(s) && s.source_memory.saved &&
+        s.source_memory.visit == current_visit(s) && s.files.queued.op.is_empty() && !s.files.waiting &&
+        !s.files.changes && !s.files.searching && s.files.filter.is_empty() && !has_reference(s)
+}
+
+priv fn forget_positions(mut s: State, visit: Visit, stamp: u64) {
+    if !source_actions(s) || visit != current_visit(s) || s.file_stamp != stamp || locked(s) { return }
+    s.source_memory.clear = true
+    s.source_memory.queued = []
+}
+
+// Called at the desktop event boundary. Steady-state frames do no file I/O.
+priv fn sync_source_positions(mut s: State) -> bool needs { std.sys.Fs } {
+    if !source_owner(s) {
+        if guest(s) || s.ended || s.deferred_archive || !s.remote.is_empty() ||
+            (s.snapshot.ok && s.snapshot.role != "owner") {
+            s.source_memory = SourceMemory { next: s.source_memory.next }
+        }
+        return false
+    }
+    let changing = s.source_memory.visit != current_visit(s)
+    let clear = s.source_memory.clear
+    let update = clear || !s.source_memory.queued.is_empty()
+    if !changing && !update { return false }
+    if update && s.source_memory.visit.project == s.project {
+        let ok = replace_sources(mut s)
+        if clear {
+            if ok { forget_file_visits(mut s) }
+            s.notice = if ok { "Forgot the saved file positions." }
+                else { "Couldn’t forget positions. Check the other window or reopen this project." }
+        }
+        s.source_memory.clear = false
+        s.source_memory.queued = []
+        if !ok { s.source_memory.revision = "" }
+    }
+    if changing { return load_source_positions(mut s) }
+    clear
+}
+
+// Check the saved context once more before dispatch and before accepting its
+// reply. The normal project helper still owns all path and content checks.
+priv fn source_request_current(s: State) -> bool needs { std.sys.Fs } {
+    if !s.files.recall { return true }
+    let q = s.files.queued
+    if q.op != "open" || q.project != s.project || q.text.is_some() || !q.version.is_empty() { return false }
+    let mark = if q.path == s.recent_file.path { s.recent_file.clone() } else { s.alternate_file.clone() }
+    if q.path != mark.path || !file_visit_scope(s, mark) { return false }
+    if !mark.persisted { return true }
+    if !source_owner(s) || s.source_memory.visit != current_visit(s) || s.source_memory.revision.is_empty() ||
+        s.source_memory.scope.is_empty() || source_scope(s) != s.source_memory.scope { return false }
+    let .Some(raw) = source_bytes(s) else { return false }
+    if source_revision(s, raw) != s.source_memory.revision { return false }
+    read_source_record(raw, s.source_memory.scope).contains(source_point(mark))
+}
+
+priv fn check_source_request(mut s: State) -> bool needs { std.sys.Fs } {
+    if source_request_current(s) { return true }
+    forget_file_visits(mut s)
+    s.notice = "Saved positions changed. Choose the file again."
+    false
+}
+
+priv fn save_source_on_close(mut s: State) needs { std.sys.Fs } {
+    if !source_owner(s) || s.page != .Reader || !s.reader.buffer.mark.is_empty() || saving_file(s) ||
+        file_dirty(s) || s.resume_after.is_some() { return }
+    park_file(mut s)
+    let _ = sync_source_positions(mut s)
+}

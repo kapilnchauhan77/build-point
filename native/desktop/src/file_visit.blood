@@ -8,6 +8,7 @@ priv struct FileVisit {
     owner: str = ""
     folder: str = ""
     serial: u64 = 0
+    persisted: bool = false
     path: str = ""
     line: u64 = 0
     content: str = ""
@@ -51,6 +52,7 @@ priv fn remember_file_visit(mut s: State, move mark: FileVisit) {
         s.alternate_file = std.mem.replace(mut s.recent_file, FileVisit {})
     }
     s.recent_file = move mark
+    if s.page != .Files { queue_source_positions(mut s) }
 }
 
 priv fn source_visit(s: State, r: Reader) -> FileVisit {
@@ -84,7 +86,9 @@ priv fn can_return_file(s: State) -> bool {
 }
 
 priv fn reopen_source(mut s: State, serial: u64) {
-    if serial != s.recent_file.serial || !can_return_file(s) || locked(s) || s.nav.drawer || s.nav.search ||
+    let files = s.recent_file.persisted && source_actions(s) && file_visit_valid(s)
+    if serial != s.recent_file.serial || (!can_return_file(s) && !files) || locked(s) || s.nav.drawer || s.nav.search ||
+        s.aux.running || (s.recent_file.persisted && !source_owner(s)) ||
         !s.aux.peer.is_empty() || !s.aux.queued.is_empty() || !s.editor.marked.is_empty() ||
         !active_visit(s.catalog, current_visit(s)) { return }
     show(mut s, .Files)
@@ -105,7 +109,11 @@ priv fn restore_file_position(mut s: State) {
         s.reader.path != s.recent_file.path || !s.reader.buffer.supported { return }
     let mark = s.recent_file
     let b = s.reader.buffer
-    if mark.content != visit_content(b) || mark.range.end() > b.doc.len() || mark.top > b.doc.len() {
+    if mark.content != visit_content(b) || mark.range.end() > b.doc.len() || mark.top > b.doc.len() ||
+        (mark.persisted && (mark.first >= b.rows.len() || mark.line > b.rows.len() ||
+            ui.doc.boundary(b.doc.text(), mark.range.anchor, .Before) != mark.range.anchor ||
+            ui.doc.boundary(b.doc.text(), mark.range.caret, .Before) != mark.range.caret ||
+            ui.doc.boundary(b.doc.text(), mark.top, .Before) != mark.top)) {
         s.notice = "File changed on disk. Review the latest copy."
         // A previous Files filter can include a line suffix. A fresh copy
         // with a different digest must not inherit even that selection.
@@ -138,10 +146,14 @@ priv fn restore_file_position(mut s: State) {
 
 priv fn file_visit_button(s: State, mut v: ui.View<Msg>, width: f32) {
     let mark = s.recent_file
-    let tip = "Return to ${mark.path}:${mark.line} · ${shortcut("Shift+L")}"
+    let tip = if mark.persisted { "Reopen the last project file · ${shortcut("Shift+L")}" }
+        else { "Return to ${mark.path}:${mark.line} · ${shortcut("Shift+L")}" }
     let open = Msg.ResumeFile(mark.serial)
     if width < 80.0 {
         icon_button(mut v, "resume-file", "file-code", tip, move open, .Plain, 31.0)
+    } else if mark.persisted {
+        command_button(mut v, "resume-file", "file-code", "Reopen", move open, .Plain, .Fixed(width - 8.0), 31.0, true)
+        v.describe(0u8, tip)
     } else {
         let name = std.path.file_name(mark.path) ?? mark.path.clone()
         let suffix = ":${mark.line}"
@@ -184,7 +196,8 @@ priv fn switch_source(mut s: State, serial: u64, target: u64) {
 
 priv fn switch_file_button(s: State, mut v: ui.View<Msg>, mark: FileVisit, width: f32) {
     let enabled = source_switch_ready(s)
-    let tip = if file_dirty(s) { "Save edits to switch to ${mark.path}" }
+    let tip = if mark.persisted { "Reopen the other project file · ${shortcut("Shift+O")}" }
+        else if file_dirty(s) { "Save edits to switch to ${mark.path}" }
         else { "Switch to ${mark.path}:${mark.line} · ${shortcut("Shift+O")}" }
     let named = width >= 80.0
     let style = button_style(mut v, .Plain, named)
@@ -193,7 +206,7 @@ priv fn switch_file_button(s: State, mut v: ui.View<Msg>, mark: FileVisit, width
         h: .Fixed(31.0), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
         icon(mut v, "glyph", "files", 15.0, ink)
         if named {
-            let path = std.path.file_name(mark.path) ?? mark.path.clone()
+            let path = if mark.persisted { "Other file" } else { std.path.file_name(mark.path) ?? mark.path.clone() }
             let file = fitted(mut v, path, width - 44.0, 12.5, ui.FACE_SEMIBOLD)
             label(mut v, "name", file, 12.5, ink, ui.FACE_SEMIBOLD)
         }
