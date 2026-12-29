@@ -82,6 +82,7 @@ test "a failed dispatch renews consent and preserves the original client for an 
         assert failure.status == 503 && !failure.wake && failure.body.contains("What changed?")
         assert failure.body.contains("team · Read only") && !failure.body.contains("name=\"write\"")
         assert old.id != state.sessions[0].pending.id && state.sessions[0].pending.request.client == old.request.client
+        assert state.sessions[0].pending.issued == 103
         assert !failure.body.contains(old.id) && !failure.body.contains(old.request.client)
         head.route = .Confirm
         // Simulate delivery with a missing receipt. Only the same request can replay it.

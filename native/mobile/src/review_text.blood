@@ -33,8 +33,8 @@ priv fn edit_review(view: wire.Response, session: Session, copy: ReviewText, act
     if copy.id.is_empty() || copy.id != action || copy.thread != session.owner.thread ||
         view.thread != copy.thread || view.role != "owner" { fail .Forbidden }
     let draft = Form { client: random_id()?, body: copy.body.clone(), agents: copy.agents.clone(), line: copy.reply }
-    let note = if copy.interrupted { "Nothing was sent. Review your draft again." }
-        else if timed_out { "Review expired. Nothing was sent. Check your draft and review it again." } else { "" }
+    let note = if copy.interrupted { "Review your draft again. Check the thread before retrying a previous send." }
+        else if timed_out { "Review expired. Check your draft and review it again." } else { "" }
     if copy.mode == .Compose { return Page { body: compose(view, session.csrf, draft, note, session.owner) } }
     if copy.mode != .AskClaude && copy.mode != .AskCodex { fail .Forbidden }
     if copy.reply != 0 && answer_agent(view, copy.reply) != quick_agent(copy.mode) { fail .Forbidden }
@@ -79,7 +79,7 @@ priv fn interrupted_review(mut session: Session, route: Route, form: Form)
     Page { status: 503, body: frame("""
         ${bar(session.csrf)}
         <section class="login"><h1>Workspace unavailable</h1>
-        <p>Nothing was sent. Reopen your draft while this phone is still paired.</p>
+        <p>Reopen your draft while this phone is still paired. Check the thread before retrying a previous send.</p>
         <form method="post" action="/mobile/revise">
         <input type="hidden" name="csrf" value="${session.csrf}">
         <input type="hidden" name="action" value="${session.expired.id}">
