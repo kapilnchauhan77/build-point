@@ -32,7 +32,9 @@ Long drafts grow as you type. To correct one occurrence, expand the prompt and u
 
 Open a thread and focus the prompt. Enter sends by default. Shift+Enter adds a line. To write longer requests, click **Enter to send** below the prompt. Enter now adds a line and Ctrl+Enter sends. Click the shortcut again to switch back. This preference persists for the local owner. In **Expand**, Enter always adds a line. Use Command in place of Ctrl on macOS. Check the recipients in **Preview** before sending.
 
-To undo a phrase, press Ctrl+Z. Ctrl+Shift+Z brings it back. Adjacent typing, including spaces, forms one step for up to 64 characters. A pause longer than 750 ms, moving the cursor, pasting or starting a new line starts a separate edit. If you select a heading and type over it, undo can restore the original heading in one step.
+To undo a phrase, press Ctrl+Z. Ctrl+Shift+Z brings it back. Adjacent typing, including spaces, forms one step for up to 64 characters. A pause longer than 750 ms, moving the cursor, pasting or starting a new line starts a separate edit. If you replace a selection by typing or pasting, Undo reselects the original text in the same direction. You can immediately type a different replacement.
+
+Long drafts use slightly smaller text and tighter spacing after 4,096 bytes or 24 line breaks. Lines can reflow when crossing this threshold. Choose **Expand** or press Ctrl+E to focus on the draft. If you see **No text pasted**, copy the selection as plain text. On Wayland, `wl-copy --type 'text/plain;charset=utf-8'` tells the clipboard to treat its input as text. A failed paste leaves the selection in place.
 
 Everyone in a shared thread can see what you send, even when no agent is selected. As the owner, choose **Private thread** or press Ctrl+Shift+N to start a separate thread in the same project. Enter a name and choose any agents again. If you have an unsent draft, the new thread gets a copy. The original stays unsent in the shared composer. No guests, message history or running jobs carry over.
 
@@ -44,11 +46,13 @@ Type **@** at a word boundary in a local project to find a file. Select a match 
 
 Select text in a reply or open a code block in the reader. **Add to draft** carries the selection back to your prompt with its source. For a local project, open **Files & changes** to read a file, inspect a staged or unstaged diff, or search across files. Open a search result to select the match in the source. Use Escape to go back.
 
-If you already have a line number, press Ctrl+J and type `src/main.py:96` in **Files**. Press Enter to open the matching file. Add a column with `:96:5` or select a range with `:96-105`. If several files match, pick the one you mean. In an open file, choose **Go to line** in the footer or press Ctrl+G.
+If you already have a line number, press Ctrl+J and type `src/main.py:96` in **Files**. Press Enter to open the matching file. A single line opens near the center of the editor so you can see the surrounding code. Add a column with `:96:5` or select a range with `:96-105`. Long ranges open at their start. If several files match, pick the one you mean. In an open file, choose **Go to line** in the footer or press Ctrl+G.
 
 **Writing with a file open?** Choose **Thread** in a project file to return to your draft. Click the filename near the thread title to go back to the selection. A narrow window shows a file icon. Ctrl+Shift+L switches both ways. The window keeps one position for this thread. Build Point reads the file again each time. If the content changed, it opens at the start for review. Save or discard unsaved edits before switching.
 
 To check a fix in a trusted writable project, choose **Checks** above the file. Review and run your command. Click the filename by **Project checks** to reopen the same lines. **Back to check** restores the output and its selection. Each new run still needs approval.
+
+When space allows, two earlier short runs appear side by side above the current result. Choose **Recent checks** or press Ctrl+Shift+H for the history in this thread. Quoting a selection keeps the original line endings and leaves out the labels between runs. Read the output for secrets before sharing it.
 
 Paste a phrase into **Find** to search across line breaks and tabs in a thread, expanded draft or file. The search field shows line breaks as `\n` and tabs as `\t`. Pasting the two literal characters `\n` instead searches for those characters. Search across all threads takes a single line.
 
