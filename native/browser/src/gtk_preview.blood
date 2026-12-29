@@ -43,11 +43,20 @@ priv fn preview_change(win: u64, action: u64) needs { Gtk } {
     Gtk.valign(view, if mode == DESKTOP { 0 } else { 1 })
     Gtk.request_size(view, width, height)
     if action == ROTATE || mode != previous { preview_origin(win) }
+    preview_label(win)
+}
+
+priv fn preview_label(win: u64) needs { Gtk } {
+    let mode = Gtk.get(win, c"page_mode")
+    let landscape = Gtk.get(win, c"landscape") != 0
+    let (width, height) = preview_size(mode, landscape)
     let label = Gtk.get(win, c"dimensions")
-    if mode == DESKTOP { Gtk.label_text(label, c"Window width"); return }
+    let compact = Gtk.get(win, c"toolbar_layout") == TILE_BAR
+    if mode == DESKTOP { Gtk.label_text(label, if compact { c"Fit" } else { c"Window width" }); return }
     let orientation = if landscape { "Landscape" } else { "Portrait" }
     provide { std.mem.Arena } {
-        let .Ok(text) = try std.ffi.CStr.from_str("$width × $height · $orientation") else { return }
+        let detail = if compact { "${width}×$height" } else { "$width × $height · $orientation" }
+        let .Ok(text) = try std.ffi.CStr.from_str(detail) else { return }
         Gtk.label_text(label, text)
     }
 }
@@ -66,26 +75,30 @@ priv fn preview_choice(win: u64, group: u64, id: std.ffi.CStr, title: std.ffi.CS
 priv fn preview_controls(win: u64, panel: u64) needs { Gtk } {
     let bar = row(panel)
     Gtk.top(bar, 0)
-    Gtk.add(bar, Gtk.label(c"Preview"))
+    Gtk.put(win, c"preview_bar", bar)
+    let title = Gtk.label(c"Preview")
+    Gtk.add(bar, title)
+    Gtk.put(win, c"preview_label", title)
     let group = Gtk.box(0, 0)
     Gtk.style(group, c"linked")
     Gtk.add(bar, group)
-    preview_choice(win, group, c"desktop", c"Desktop", c"Fit the window (Ctrl+1)", DESKTOP)
+    preview_choice(win, group, c"desktop", c"Desktop", c"Desktop · Fit the window (Ctrl+1)", DESKTOP)
     preview_choice(win, group, c"tablet", c"Tablet", c"Tablet page size (Ctrl+2)", TABLET)
     preview_choice(win, group, c"phone", c"Phone", c"Phone page size (Ctrl+3)", PHONE)
-    let rotate = button(win, bar, c"rotate", c"Rotate")
+    let options = group_row(bar)
+    let rotate = button(win, options, c"rotate", c"Rotate")
     Gtk.put(rotate, c"preview_action", ROTATE)
     Gtk.tooltip(rotate, c"Swap page width and height (Ctrl+4)")
     let busy = Gtk.spinner()
     Gtk.put(win, c"preview_busy", busy)
     Gtk.tooltip(busy, c"Loading page")
-    Gtk.add(bar, busy)
+    Gtk.add(options, busy)
     let size = Gtk.label(c"Window width")
     Gtk.wide(size, 1)
     Gtk.align(size, 1.0)
     Gtk.ellipsize(size, 3)
     Gtk.style(size, c"dim-label")
-    Gtk.add(bar, size)
+    Gtk.add(options, size)
     Gtk.put(win, c"dimensions", size)
 }
 

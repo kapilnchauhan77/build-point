@@ -26,6 +26,10 @@ priv extern service Gtk {
 
     fn box(orientation: i32, spacing: i32) -> u64 = "gtk_box_new"
     fn add(container: u64, node: u64) = "gtk_box_append"
+    fn orientation(node: u64, orientation: i32) = "gtk_orientable_set_orientation"
+    fn button_icon(node: u64, icon: std.ffi.CStr) = "gtk_button_set_icon_name"
+    fn realize(node: u64) = "gtk_widget_realize"
+    fn surface(node: u64) -> u64 = "gtk_native_get_surface"
     fn spinner() -> u64 = "gtk_spinner_new"
     fn spin(node: u64, active: i32) = "gtk_spinner_set_spinning"
     fn toggle(label: std.ffi.CStr) -> u64 = "gtk_toggle_button_new_with_label"
@@ -142,6 +146,8 @@ priv extern service Gtk {
     fn cancel_auth(request: u64) = "webkit_authentication_request_cancel"
     fn cancel_download(download: u64) = "webkit_download_cancel"
 
+    @c_symbol("bp_browser_layout")
+    fn layout() -> std.ffi.CFn<fn(u64, i32, i32, u64) -> ()>
     @c_symbol("bp_browser_click")
     fn clicked() -> std.ffi.CFn<fn(u64, u64) -> ()>
     @c_symbol("bp_browser_key")

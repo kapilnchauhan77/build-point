@@ -1,0 +1,88 @@
+namespace browser
+
+// Change the orientation of existing rows, preserving entry text, selection,
+// tab order and the single live WebKit view when a compositor tiles a window.
+priv fn group_row(parent: u64) -> u64 needs { Gtk } {
+    let part = Gtk.box(0, 8)
+    Gtk.add(parent, part)
+    part
+}
+
+priv const ICON_BAR: u64 = 1
+priv const SPLIT_BAR: u64 = 2
+priv const TILE_BAR: u64 = 3
+priv const FULL_BAR: u64 = 4
+
+priv fn toolbar_layout(width: i32) -> u64 {
+    if width < 305 { return ICON_BAR }
+    if width < 465 { return SPLIT_BAR }
+    if width < 640 { return TILE_BAR }
+    FULL_BAR
+}
+
+priv fn responsive_button(win: u64, key: std.ffi.CStr, icons: bool,
+                          text: std.ffi.CStr, icon: std.ffi.CStr) needs { Gtk } {
+    let item = Gtk.get(win, key)
+    if icons { Gtk.button_icon(item, icon) } else { Gtk.button_text(item, text) }
+}
+
+priv fn stack_row(win: u64, key: std.ffi.CStr, stack: bool) needs { Gtk } {
+    Gtk.orientation(Gtk.get(win, key), if stack { 1 } else { 0 })
+}
+
+priv fn arrange_bars(win: u64, width: i32) needs { Gtk } {
+    let layout = toolbar_layout(width)
+    let old = Gtk.get(win, c"toolbar_layout")
+    if layout == old { return }
+    Gtk.put(win, c"toolbar_layout", layout)
+    let icons = layout == ICON_BAR
+    let narrow = layout <= SPLIT_BAR
+    let compact = layout != FULL_BAR
+    if icons != (old == ICON_BAR) {
+        responsive_button(win, c"back", icons, c"Back", c"go-previous-symbolic")
+        responsive_button(win, c"next", icons, c"Forward", c"go-next-symbolic")
+        responsive_button(win, c"reload", icons, c"Reload", c"view-refresh-symbolic")
+        responsive_button(win, c"desktop", icons, c"Desktop", c"computer-symbolic")
+        responsive_button(win, c"tablet", icons, c"Tablet", c"tablet-symbolic")
+        responsive_button(win, c"phone", icons, c"Phone", c"phone-symbolic")
+        responsive_button(win, c"find_prev", icons, c"Previous", c"go-previous-symbolic")
+        responsive_button(win, c"find_next", icons, c"Next", c"go-next-symbolic")
+        let keep = Gtk.get(win, c"keep_check")
+        if keep != 0 {
+            Gtk.field_width(Gtk.get(win, c"query"), if icons { 1 } else { 8 })
+            Gtk.button_text(keep, if icons { c"Keep" } else { c"Keep result" })
+        }
+    }
+    if narrow != (old != 0 && old <= SPLIT_BAR) {
+        responsive_button(win, c"find", narrow, c"Find", c"edit-find-symbolic")
+        responsive_button(win, c"go", narrow, c"Open", c"go-jump-symbolic")
+    }
+    stack_row(win, c"header", compact)
+    stack_row(win, c"find_bar", compact)
+    stack_row(win, c"preview_bar", narrow)
+    Gtk.visible(Gtk.get(win, c"preview_label"), if compact { 0 } else { 1 })
+    preview_label(win)
+    if Gtk.get(win, c"send") != 0 {
+        let multiple = Gtk.get(win, c"source_count") > 1
+        if multiple {
+            let previous = if icons { c"Prev" } else if narrow { c"Previous" } else { c"Previous source" }
+            Gtk.button_text(Gtk.get(win, c"source_prev"), previous)
+            Gtk.button_text(Gtk.get(win, c"source_next"), if narrow { c"Next" } else { c"Next source" })
+        }
+        stack_row(win, c"footer", narrow || multiple && compact)
+        stack_row(win, c"path_row", icons)
+        stack_row(win, c"research_bar", compact)
+        stack_row(win, c"research_actions", narrow)
+    }
+}
+
+@c_fn("bp_browser_layout")
+pub fn surface_layout(_surface: u64, width: i32, _height: i32, win: u64) needs { Gtk } {
+    if std.os.target() is .Linux { arrange_bars(win, width) }
+}
+
+priv fn watch_bars(win: u64) -> bool needs { Gtk } {
+    Gtk.realize(win)
+    let surface = Gtk.surface(win)
+    surface != 0 && Gtk.connect(surface, c"layout", Gtk.layout().raw(), win, 0) != 0
+}

@@ -1,0 +1,12 @@
+namespace browser
+
+test "GTK gives a tiled browser a full address row and reachable preview controls" {
+    assert toolbar_layout(235) == ICON_BAR
+    assert toolbar_layout(280) == ICON_BAR
+    assert toolbar_layout(320) == SPLIT_BAR
+    assert toolbar_layout(390) == SPLIT_BAR
+    assert toolbar_layout(470) == TILE_BAR
+    assert toolbar_layout(471) == TILE_BAR
+    assert toolbar_layout(640) == FULL_BAR
+    assert toolbar_layout(1060) == FULL_BAR
+}

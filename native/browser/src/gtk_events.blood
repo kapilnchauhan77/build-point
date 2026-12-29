@@ -18,7 +18,7 @@ priv fn status(win: u64, text: std.ffi.CStr) needs { Gtk } {
 priv fn show_title(win: u64, view: u64) needs { Gtk } {
     if Gtk.get(win, c"opened") == 0 { status(win, c"Check address"); return }
     let title = read_text(Gtk.title(view), TITLE_LIMIT)
-    let metadata = if Gtk.get(win, c"send") == 0 { "Private   $title" }
+    let metadata = if Gtk.get(win, c"send") == 0 { title.clone() }
         else { outbound(read_text(Gtk.uri(view), ADDRESS_LIMIT), title, reviewed_path(win)) }
     if Gtk.get(win, c"check_skipped") != 0 { metadata = "Check skipped · Verify the page   $metadata" }
     provide { std.mem.Arena } {
@@ -127,6 +127,7 @@ priv fn navigate(win: u64) needs { Gtk } {
         Gtk.put(win, c"opened", 1)
         Gtk.enable(Gtk.get(win, c"reload"), 1)
         Gtk.load(view, url)
+        Gtk.position(field, 0)
         let _ = Gtk.focus(view)
     }
 }
