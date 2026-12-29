@@ -188,7 +188,7 @@ priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
     s.aux.running = false
     if detach && completed {
         let ok = release(move child)
-        s.notice = if ok { "Browser opened." } else { "Could not open the browser." }
+        browser_opened(mut s, task, ok)
     } else {
         child.abort()
         if completed {

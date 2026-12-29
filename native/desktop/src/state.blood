@@ -113,6 +113,7 @@ priv struct State {
     codex: str = ""
     instance: str = ""
     counter: u64 = 0
+    browser_revision: u64 = 0
     url: str = "https://"
     sources: Vec<str> = []
     find: str = ""
@@ -276,6 +277,7 @@ priv fn show(mut s: State, page: Page) {
             s.logins = LoginMenu {}
         }
         if s.page == .Browser {
+            s.browser_revision += 1
             s.url = "https://"
             s.sources = []
             s.find = ""
@@ -720,10 +722,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Address { text } => if s.page == .Browser && !guest(s) {
             if s.aux.queued == "agent" || s.aux.queued == "open" { s.aux.queued = "" }
+            if text != s.url { s.browser_revision += 1 }
             s.url = move text
         },
         .Find { text } => if s.page == .Browser && !guest(s) && s.thread != 0 {
-            if s.aux.queued == "agent" { s.aux.queued = "" }
+            if s.aux.queued == "agent" || s.aux.queued == "open" { s.aux.queued = "" }
+            if text != s.find { s.browser_revision += 1 }
             if s.notice == FIND_LIMIT || s.notice == FIND_INVALID ||
                 s.notice == FIND_MULTIPLE || s.notice == FIND_SUGGESTED { s.notice = "" }
             s.find = move text

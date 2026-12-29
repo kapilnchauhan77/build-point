@@ -212,6 +212,8 @@ priv fn browser_context(mut s: State, reply: ToolReply) {
 
 priv struct Task {
     revision: u64 = 0
+    project: u64 = 0
+    browser_owner: str = ""
     op: str
     name: str
     args: Vec<str> = []
@@ -221,8 +223,30 @@ priv struct Task {
     thread: u64
 }
 
+priv fn browser_thread(s: State) -> bool {
+    s.page == .Browser && s.project != 0 && s.live && !s.ended && !guest(s) && s.remote.is_empty() &&
+        !locked(s) && !s.nav.search && can_post(s) && s.snapshot.ok &&
+        s.snapshot.project == s.project && s.snapshot.thread == s.thread
+}
+
+// A private launch detaches once the address is handed off. It never
+// supplies an excerpt. Only return to the original, still-current form's
+// thread, without moving keyboard focus from WebKit into the composer.
+priv fn browser_opened(mut s: State, task: Task, ok: bool) {
+    if task.op != "open" || task.name != "browser" || task.page != s.page || task.project != s.project ||
+        task.thread != s.thread || guest(s) { return }
+    if task.page == .Browser {
+        if task.revision != s.browser_revision || task.input != s.url.trim() || s.nav.search { return }
+        if !task.browser_owner.is_empty() {
+            if task.browser_owner != s.me || !browser_thread(s) { return }
+            if ok { show(mut s, .Chat); return }
+        }
+    }
+    s.notice = if ok { "Browser opened." } else { "Could not open the browser." }
+}
+
 priv fn configure(s: State, op: str) -> Task {
-    let task = Task { op: op.clone(), name: "", input: "", page: s.page, thread: s.thread }
+    let task = Task { op: op.clone(), name: "", input: "", page: s.page, project: s.project, thread: s.thread }
     match op {
         "suggest" => {
             task.revision = s.context_version
@@ -323,6 +347,10 @@ priv fn configure(s: State, op: str) -> Task {
             if op == "open" && s.sources.len() > 1 { return task }
             if !browser_issue(s, op).is_empty() { return task }
             task.name = "browser"
+            if op == "open" {
+                task.revision = s.browser_revision
+                if browser_thread(s) { task.browser_owner = s.me.clone() }
+            }
             if op == "agent" && (s.sources.len() > 1 || !s.find.is_empty()) {
                 // Keep addresses and phrases off argv. The first source is
                 // editable here and the browser rechecks the entire list.

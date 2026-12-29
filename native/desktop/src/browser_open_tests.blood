@@ -1,0 +1,90 @@
+namespace studio
+
+priv fn browser_sample() -> State {
+    let s = State { project: 3, thread: 8, live: true, targets: ["codex"], codex: "chosen",
+        snapshot: wire.Response { ok: true, project: 3, thread: 8, read_only_agents: true } }
+    compose_edit(mut s, 8, .Insert("first\n失敗 retry 👋\nlast"))
+    s.editor.range = ui.FieldSelection { anchor: 18, caret: 13 }
+    s.expanded_draft = true
+    event(mut s, .Show(.Browser))
+    event(mut s, .Address("http://127.0.0.1:18451/sheet"))
+    s
+}
+
+test "private browser handoff returns to the active draft with selection, undo and audience intact" {
+    let s = browser_sample()
+    event(mut s, .Find("manual suggestion"))
+    event(mut s, .LaunchBrowser)
+    assert s.page == .Browser && s.aux.queued == "open"
+    let task = configure(s, s.aux.queued)
+    assert task.args == ["--stdin"] && task.input == "http://127.0.0.1:18451/sheet"
+    s.aux.queued = ""
+    browser_opened(mut s, task, true)
+    assert s.page == .Chat && s.thread == 8 && s.project == 3 && s.expanded_draft
+    assert s.url == "https://" && s.find.is_empty() && s.sources.is_empty() && s.notice.is_empty()
+    assert s.targets == ["codex"] && s.codex == "chosen" && s.snapshot.read_only_agents
+    assert s.draft == "first\n失敗 retry 👋\nlast" && s.pending.op.is_empty() && s.copy_now.is_empty()
+    assert s.editor.range.anchor == 18 && s.editor.range.caret == 13
+    compose_edit(mut s, 8, .Insert("done"))
+    assert s.draft == "first\n失敗 done 👋\nlast"
+    compose_edit(mut s, 8, .Undo)
+    assert s.draft == "first\n失敗 retry 👋\nlast"
+    compose_edit(mut s, 8, .Undo)
+    assert s.draft.is_empty()
+}
+
+test "private browser completion never navigates a changed view, owner, selection or session" {
+    for change in ["project", "thread", "owner", "guest", "remote", "offline", "ended", "snapshot",
+                   "archived", "pending", "palette", "page", "reopened", "address", "phrase"] {
+        let s = browser_sample()
+        let task = configure(s, "open")
+        match change {
+            "project" => s.project = 7,
+            "thread" => s.thread = 12,
+            "owner" => s.me = "other",
+            "guest" => s.token = "guest",
+            "remote" => s.remote = "away",
+            "offline" => s.live = false,
+            "ended" => s.ended = true,
+            "snapshot" => s.snapshot.thread = 3,
+            "archived" => s.deferred_archive = true,
+            "pending" => s.pending.op = "archive",
+            "palette" => s.nav.search = true,
+            "page" => show(mut s, .Tools),
+            "reopened" => {
+                show(mut s, .Chat)
+                show(mut s, .Browser)
+                event(mut s, .Address(task.input.clone()))
+            },
+            "address" => {
+                event(mut s, .Address("https://example.invalid/"))
+                event(mut s, .Address(task.input.clone()))
+            },
+            _ => event(mut s, .Find("edited")),
+        }
+        s.notice = "Keep"
+        let page = s.page
+        browser_opened(mut s, task, true)
+        assert s.page == page && s.notice == "Keep" && s.draft == "first\n失敗 retry 👋\nlast"
+    }
+}
+
+test "private launch failure, no thread, mobile and Use with thread preserve their own surfaces" {
+    let s = browser_sample()
+    let task = configure(s, "open")
+    browser_opened(mut s, task, false)
+    assert s.page == .Browser && s.notice.contains("Could not") && s.url == task.input
+    browser_opened(mut s, configure(s, "agent"), true)
+    assert s.page == .Browser && s.draft == "first\n失敗 retry 👋\nlast"
+    let root = State { page: .Browser, url: "https://example.invalid/" }
+    browser_opened(mut root, configure(root, "open"), true)
+    assert root.page == .Browser && root.notice == "Browser opened." && root.thread == 0
+    let phone = State { page: .Mobile, server: true, server_live: true, thread: 8, project: 3 }
+    browser_opened(mut phone, configure(phone, "mobile-window"), true)
+    assert phone.page == .Mobile && phone.notice == "Browser opened." && phone.draft.is_empty()
+    s.snapshot.ok = false
+    let late = configure(s, "open")
+    s.snapshot.ok = true
+    browser_opened(mut s, late, true)
+    assert s.page == .Browser && s.pending.op.is_empty()
+}
