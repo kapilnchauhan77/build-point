@@ -104,7 +104,26 @@ priv fn smoke(core: std.sys.Command, root: str, slow: bool)
     check_turn(core, right.thread, collision, "")?
     check_turn(core, right.thread, wire.Request { client: "fresh", body: "Next", agent: "codex" },
         "Fixture codex, new session, read-only.")?
+    for agent in ["codex", "claude"] {
+        let fresh = request(core, wire.Request { op: "thread", project: p.project, title: "First failure" })?
+        check_turn(core, fresh.thread, wire.Request { client: "failed", body: "BP-EARLY-FAIL", agent: agent.clone() }, "")?
+        check_turn(core, fresh.thread, wire.Request { client: "redirect", body: "Next", agent: agent.clone() },
+            "Fixture $agent, resumed session, read-only.")?
+    }
     if slow {
+        for agent in ["codex", "claude"] {
+            let isolated = request(core, wire.Request { op: "thread", project: p.project, title: "Interrupted" })?
+            let _ = request(core, wire.Request { op: "post", thread: isolated.thread, agent: agent.clone(),
+                client: "first", body: "BP-INTERRUPT" })?
+            let first_turn = settled(core, isolated.thread, true)?
+            std.sys.Clock.sleep(std.time.Duration { ns: 500_000_000 })
+            let _ = request(core, wire.Request { op: "cancel", thread: isolated.thread, job: first_turn.jobs[0].id })?
+            check_turn(core, isolated.thread, wire.Request { client: "redirect", body: "Next", agent: agent.clone() },
+                "Fixture $agent, resumed session, read-only.")?
+            let redirected = settled(core, isolated.thread, false)?
+            if redirected.jobs.len() != 2 || redirected.jobs[1].state != "cancelled" ||
+                redirected.lines.len() != 3 { fail .Failed }
+        }
         let _ = request(core, wire.Request {
             op: "post", thread: right.thread, client: "pair", body: "BP-OVERLAP",
             agents: ["claude", "codex"], claude_account: "one",

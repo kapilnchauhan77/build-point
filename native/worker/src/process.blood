@@ -19,16 +19,46 @@ priv enum Problem {
     Core,
 }
 
+// Validate a complete record before publishing the first identity. Repeated
+// calls consume only newly read bytes and one unfinished line, even when a
+// multibyte character or UUID straddles pipe reads.
+priv fn record(mut reply: ProviderReply, bytes: [u8], remember: |str| -> bool) fails { Problem } {
+    let fresh = reply.session.is_empty() && reply.expected.is_empty()
+    provider_record(mut reply, bytes) catch { _ => fail .Malformed }
+    if fresh && !reply.session.is_empty() && !remember(reply.session) { fail .Malformed }
+}
+
+priv fn drain_records(mut reply: ProviderReply, mut output: std.bytes.Bytes, count: u64, remember: |str| -> bool)
+    fails { Problem } {
+    let from = 0u64
+    for i in (output.len() - count)..output.len() {
+        if output.byte(i) != '\n' { continue }
+        record(mut reply, output.view_range(from, i), remember)?
+        from = i + 1
+    }
+    if count == 0 && !output.is_empty() {
+        record(mut reply, output.view_of(), remember)?
+        from = output.len()
+    }
+    if from > 0 {
+        let remaining = std.bytes.Bytes.new()
+        remaining.push_bytes(output.view_range(from, output.len()))
+        output.zeroize()
+        output = move remaining
+    }
+}
+
 // Read concurrently with writing stdin. Even a child that never reads its
 // prompt, or closes stdout early, must not postpone cancellation or renewal.
 // A read-only poll never resets the independent heartbeat timer.
 priv fn pump(mut child: std.sys.IoChild, input: [u8], limit: u64, budget: u64,
-             interval: u64, check: |bool| -> bool) -> str
+             interval: u64, mut reply: ProviderReply, remember: |str| -> bool, check: |bool| -> bool) -> str
     needs { ProcessAccess } fails { Problem, std.sys.IoError } {
     let start = std.sys.Clock.now()
     let renewed = start
     let checked = start
     let output = std.bytes.Bytes.new()
+    let total = 0u64
     let sent: u64 = 0
     let closed = false
     let eof = false
@@ -64,7 +94,9 @@ priv fn pump(mut child: std.sys.IoChild, input: [u8], limit: u64, budget: u64,
             std.sys.IoError { kind: .TimedOut, .. } => continue,
             e => fail e,
         }
-        if output.len() > limit { fail .Limit }
+        total += count
+        if total > limit { fail .Limit }
+        if !reply.agent.is_empty() { drain_records(mut reply, mut output, count, remember)? }
         if count == 0 {
             if !closed { fail .Failed }
             eof = true
@@ -75,13 +107,14 @@ priv fn pump(mut child: std.sys.IoChild, input: [u8], limit: u64, budget: u64,
 
 // Never forward stderr, a provider event stream or the child's exit text.
 // Aborting the group also stops subprocesses started by the provider.
-priv fn exchange(cmd: std.sys.Command, input: str, limit: u64, interval: u64,
-                 check: |bool| -> bool) -> str needs { ProcessAccess } fails { Problem } {
+priv fn exchange_stream(cmd: std.sys.Command, input: str, limit: u64, interval: u64,
+                        mut reply: ProviderReply, remember: |str| -> bool, check: |bool| -> bool)
+    -> str needs { ProcessAccess } fails { Problem } {
     let options = std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
     }
     let child = std.sys.spawn_io(cmd, options) catch { _ => fail .Unavailable }
-    let output = pump(mut child, input, limit, cmd.timeout_ns, interval, check) catch {
+    let output = pump(mut child, input, limit, cmd.timeout_ns, interval, mut reply, remember, check) catch {
         std.sys.IoError { kind, .. } => {
             std.sys.IoChild.abort(move child)
             if kind == .TimedOut { fail .TimedOut }
@@ -95,4 +128,10 @@ priv fn exchange(cmd: std.sys.Command, input: str, limit: u64, interval: u64,
     let status = std.sys.IoChild.wait(move child) catch { _ => fail .Failed }
     if status != .Code(0) { fail .Failed }
     output
+}
+
+priv fn exchange(cmd: std.sys.Command, input: str, limit: u64, interval: u64,
+                 check: |bool| -> bool) -> str needs { ProcessAccess } fails { Problem } {
+    let plain = ProviderReply {}
+    exchange_stream(cmd, input, limit, interval, mut plain, |_| false, check)?
 }

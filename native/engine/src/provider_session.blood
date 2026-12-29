@@ -1,0 +1,48 @@
+namespace point
+
+// A provider may emit a resumable identity before any answer. Only the
+// worker holding this exact live lease may attach it. The session and the
+// running job change together. Cancellation and expiry still fence replies.
+priv fn bind_first_session(home: str, job: wire.Job, session: str)
+    needs { Native, std.sys.Fs, std.sys.Clock } fails { Issue } {
+    if job.id == 0 || job.thread == 0 || job.project == 0 || job.line == 0 || job.state != "running" ||
+        !job.session.is_empty() || !token_format(job.lease) ||
+        (job.agent != "codex" && job.agent != "claude") || !valid_alias(job.account) { fail .Agent }
+    let path = profile(home, true)?
+    let db = connect(path, false, true)?
+    defer disconnect(db)
+    if migrate(db, true)? != .Current { fail .Storage }
+    apply(db, "BEGIN IMMEDIATE", [])?
+    errdefer rollback(db)
+    let now = now_ms()
+    if now == 0 { fail .Storage }
+    let row = one(db, """
+        SELECT j.session,p.path,p.device,p.inode FROM jobs j
+        JOIN projects p ON p.id=j.project JOIN threads t ON t.id=j.thread AND t.project=p.id
+        WHERE j.id=? AND j.thread=? AND j.project=? AND j.line=? AND j.agent=? AND j.account=?
+          AND j.state='running' AND j.lease=? AND j.deadline>?
+          AND NOT EXISTS (SELECT 1 FROM archived_threads WHERE thread=j.thread)
+        """, ["${job.id}", "${job.thread}", "${job.project}", "${job.line}", job.agent.clone(),
+            job.account.clone(), digest(job.lease)?, "$now"])?
+    if row[1] != job.path || !same_directory(row[1], row[2], row[3]) { fail .Path }
+    if row[0].is_empty() {
+        save_session(db, job, session)?
+        apply(db, "UPDATE jobs SET session=? WHERE id=?", [session.clone(), "${job.id}"])?
+    } else if row[0] != session { fail .Agent }
+    apply(db, "COMMIT", [])?
+}
+
+// No wire operation, lease renewal or profile creation. The normal completion
+// path verifies the same identifier even if a child later changes its output.
+pub fn remember_session(home: str, job: wire.Job, session: str) -> bool
+    needs { Native, std.sys.Fs, std.sys.Clock } {
+    for attempt in 0..2 {
+        if attempt > 0 { std.sys.Clock.sleep(std.time.Duration { ns: 30_000_000 }) }
+        match try bind_first_session(home, job, session) {
+            .Ok(_) => return true,
+            .Err(.Busy) => {},
+            .Err(_) => return false,
+        }
+    }
+    false
+}

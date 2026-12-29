@@ -70,11 +70,11 @@ priv fn disconnect(db: u64) needs { Native } {
     let _ = Native.close(db)
 }
 
-priv fn connect(path: str, read_only: bool = false) -> u64 needs { Native } fails { Issue } {
+priv fn connect(path: str, read_only: bool = false, existing: bool = false) -> u64 needs { Native } fails { Issue } {
     let db = Slot {}
-    // PRIVATECACHE and NOFOLLOW, with either READONLY or READWRITE + CREATE.
+    // PRIVATECACHE and NOFOLLOW. A worker can reopen a job without CREATE.
     // Only a normal owner request may initialize the private profile.
-    let flags: i32 = if read_only { 0x01040001 } else { 0x01040006 }
+    let flags: i32 = if read_only { 0x01040001 } else if existing { 0x01040002 } else { 0x01040006 }
     provide { std.mem.Arena } {
         let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail .Invalid }
         let code = Native.open(name, mut db, flags, 0)
@@ -85,7 +85,7 @@ priv fn connect(path: str, read_only: bool = false) -> u64 needs { Native } fail
     }
     errdefer disconnect(db.raw)
     // Bound both attempts at polling a lease well below the heartbeat interval.
-    checked(Native.timeout(db.raw, if read_only { 125 } else { 5000 }))?
+    checked(Native.timeout(db.raw, if read_only || existing { 125 } else { 5000 }))?
     db.raw
 }
 

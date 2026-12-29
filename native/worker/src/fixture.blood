@@ -30,8 +30,6 @@ pub fn fixture_entry() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio
         std.sys.Stdio.eprintln("PRIVATE-TEST-DIAGNOSTIC")
         return 3
     }
-    if prompt == "BP-SLOW" { std.sys.Clock.sleep(std.time.Duration { ns: 13_000_000_000 }) }
-    if prompt == "BP-OVERLAP" { std.sys.Clock.sleep(std.time.Duration { ns: 3_000_000_000 }) }
     let state = if session.is_empty() { "new" } else { "resumed" }
     let mode = if write { "workspace-write" } else { "read-only" }
     if prompt == "BP-COLLISION" {
@@ -40,12 +38,32 @@ pub fn fixture_entry() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio
         let uuid = std.Uuid.v4() catch { std.os.Errno { .. } => return 2 }
         session = uuid.text()
     }
+    if prompt == "BP-BEFORE-ID" { std.sys.Clock.sleep(std.time.Duration { ns: 13_000_000_000 }) }
+    let start = if agent == "claude" {
+        "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$session\"}\n"
+    } else { "{\"type\":\"thread.started\",\"thread_id\":\"$session\"}\n" }
+    if prompt == "BP-INTERRUPT" || prompt == "BP-EARLY-FAIL" {
+        // Split an identifier across two actual writes, then stay live or
+        // exit unsuccessfully. Neither path emits an assistant reply.
+        let bytes = std.bytes.of_str(start)
+        let split = start.len() - 19
+        std.sys.Stdio.write_out(bytes.view_range(0, split)) catch { std.sys.IoError { .. } => return 2 }
+        std.sys.Clock.sleep(std.time.Duration { ns: 25_000_000 })
+        std.sys.Stdio.write_out(bytes.view_range(split, start.len())) catch { std.sys.IoError { .. } => return 2 }
+        if prompt == "BP-INTERRUPT" { std.sys.Clock.sleep(std.time.Duration { ns: 13_000_000_000 }) }
+        return 3
+    }
+    std.sys.Stdio.write_out(start) catch { std.sys.IoError { .. } => return 2 }
+    if prompt == "BP-SLOW" { std.sys.Clock.sleep(std.time.Duration { ns: 13_000_000_000 }) }
+    if prompt == "BP-OVERLAP" { std.sys.Clock.sleep(std.time.Duration { ns: 3_000_000_000 }) }
     let text = "Fixture $agent, $state session, $mode."
     let response = if agent == "claude" {
-        "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$text\",\"session_id\":\"$session\"}\n"
+        let json = "{\"type\":\"assistant\",\"message\":{\"text\":\"PRIVATE-TEST-INTERNAL\"}}\n"
+        json.push("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$text\",\"session_id\":\"$session\"}\n")
+        json.push("{\"type\":\"system\",\"subtype\":\"task_notification\"}\n")
+        json
     } else {
-        let json = "{\"type\":\"thread.started\",\"thread_id\":\"$session\"}\n"
-        json.push("{\"type\":\"turn.started\"}\n")
+        let json = "{\"type\":\"turn.started\"}\n"
         json.push("{\"type\":\"item.completed\",\"item\":{\"type\":\"reasoning\",\"text\":\"PRIVATE-TEST-REASONING\"}}\n")
         json.push("{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"$text\"}}\n")
         json.push("{\"type\":\"turn.completed\"}\n")

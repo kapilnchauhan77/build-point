@@ -30,3 +30,44 @@ test "a child deadline terminates an unresponsive process" {
         assert attempt is .Err(.TimedOut)
     }
 }
+
+test "provider stream binds only a complete fragmented first record and never a background session" {
+    for agent in ["claude", "codex"] {
+        let reply = ProviderReply { agent: agent.clone() }
+        let bytes = std.bytes.Bytes.new()
+        let noise = "{\"type\":\"system\",\"subtype\":\"task_started\",\"session_id\":\"$OTHER\",\"text\":\"hidden ·\"}\n"
+        bytes.push_str(noise)
+        drain_records(mut reply, mut bytes, noise.len()) { _ => false }?
+        assert reply.session.is_empty() && bytes.is_empty()
+        let intro = if agent == "claude" {
+            "{\"type\":\"system\",\"subtype\":\"init\",\"info\":\"世界\",\"session_id\":\"$SESSION\"}\r\n"
+        } else { "{\"type\":\"thread.started\",\"thread_id\":\"$SESSION\"}\n" }
+        for i in 0..intro.len() {
+            assert reply.session.is_empty()
+            bytes.push_byte(intro.byte(i))
+            drain_records(mut reply, mut bytes, 1) { id => id == SESSION }?
+        }
+        assert reply.session == SESSION && bytes.is_empty() && (try final_answer(reply)).is_err()
+        let tail = if agent == "claude" {
+            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"session_id\":\"$SESSION\",\"is_error\":false}"
+        } else {
+            "{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"ok\"}}\n{\"type\":\"turn.completed\"}"
+        }
+        bytes.push_str(tail)
+        drain_records(mut reply, mut bytes, tail.len()) { _ => false }?
+        drain_records(mut reply, mut bytes, 0) { _ => false }?
+        assert final_answer(reply)?.body == "ok" && bytes.is_empty()
+    }
+}
+
+test "provider stream error result preserves the first ID and no reply or diagnostic" {
+    let reply = ProviderReply { agent: "claude" }
+    let failed = "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"session_id\":\"$SESSION\",\"is_error\":true,\"errors\":[\"private\"]}"
+    record(mut reply, failed) { id => id == SESSION }?
+    assert reply.session == SESSION && reply.body.is_empty() && (try final_answer(reply)).is_err()
+    let resumed = ProviderReply { agent: "claude", expected: OTHER }
+    assert (try record(mut resumed, failed) { _ => true }).is_err()
+    let wrong = ProviderReply { agent: "codex" }
+    let truncated = "{\"type\":\"thread.started\",\"thread_id\":\"$SESSION\""
+    assert (try record(mut wrong, truncated) { _ => true }).is_err() && wrong.session.is_empty()
+}

@@ -42,7 +42,7 @@ priv fn provider_args(job: wire.Job) -> Vec<str> fails { Invalid } {
     }
     if job.agent == "claude" {
         let args: Vec<str> = [
-            "-p", "--output-format", "json", "--permission-mode", "dontAsk",
+            "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk",
             "--tools", "Read,Glob,Grep", "--strict-mcp-config",
             "--disable-slash-commands", "--setting-sources", "",
             "--settings", "{\"disableAllHooks\":true}",
@@ -63,55 +63,101 @@ priv fn answer(body: str, id: str, expected: str) -> Answer fails { Invalid } {
     Answer { body: body.clone(), session: id.clone() }
 }
 
-// The event stream may also include command output, reasoning or tool payloads.
-// Retain only the final assistant response of exactly one completed turn.
-priv fn codex_reply(raw: str, expected: str) -> Answer fails { Invalid, std.json.Bad } {
-    let stream = std.json.Cursor.new(raw)
-    let id = ""
-    let body = ""
-    let started = false
-    let completed = false
-    while stream.next_doc()? is .Some(event) {
-        if completed { fail Invalid {} }
-        let kind = event.field("type")?.as_str()?
-        match kind {
-            "thread.started" => {
-                if !id.is_empty() || started { fail Invalid {} }
-                id = event.field("thread_id")?.as_str()?
-                if !valid_id(id) { fail Invalid {} }
-            },
-            "turn.started" => {
-                if started || id.is_empty() { fail Invalid {} }
-                started = true
-            },
-            "item.completed" => {
-                if !started { fail Invalid {} }
-                let item = event.field("item")?
-                if item.field("type")?.as_str()? == "agent_message" {
-                    let phase = item.str_or("phase", "")?
-                    if phase == "" || phase == "final_answer" {
-                        body = item.field("text")?.as_str()?
-                    }
-                }
-            },
-            "turn.completed" => {
-                if !started { fail Invalid {} }
-                completed = true
-            },
-            "error" | "turn.failed" | "turn.aborted" => fail Invalid {},
-            _ => {},
-        }
-    }
-    if !completed { fail Invalid {} }
-    answer(body, id, expected)?
+// Each provider emits newline-delimited JSON. Retain only the session ID
+// and final public reply. Reasoning, task notifications and tools never
+// become a message, an ID source or an error string.
+priv struct ProviderReply {
+    agent: str = ""
+    expected: str = ""
+    session: str = ""
+    body: str = ""
+    started: bool = false
+    completed: bool = false
+    failed: bool = false
 }
 
-priv fn claude_reply(raw: str, expected: str) -> Answer fails { Invalid, std.json.Bad } {
-    let stream = std.json.Cursor.new(raw)
-    let .Some(event) = stream.next_doc()? else { fail Invalid {} }
-    if stream.next_doc()?.is_some() || event.field("type")?.as_str()? != "result" ||
-       event.field("subtype")?.as_str()? != "success" || event.field("is_error")?.as_bool()? {
-        fail Invalid {}
+// A cursor's default lookup accepts the first matching field. Refuse
+// ambiguous protocol fields, including differently escaped duplicate keys.
+priv fn check_envelope(mut event: std.json.Cursor) fails { Invalid, std.json.Bad } {
+    let seen = 0u64
+    while event.next_field()? is .Some(field) {
+        let bit = if field.key_eq("type") { 1u64 } else if field.key_eq("subtype") { 2u64 }
+            else if field.key_eq("thread_id") { 4u64 } else if field.key_eq("session_id") { 8u64 }
+            else if field.key_eq("is_error") { 16u64 } else if field.key_eq("result") { 32u64 }
+            else if field.key_eq("parent_tool_use_id") { 64u64 } else { 0u64 }
+        if (seen & bit) != 0 { fail Invalid {} }
+        seen = seen | bit
     }
-    answer(event.field("result")?.as_str()?, event.field("session_id")?.as_str()?, expected)?
+}
+
+priv fn identify(mut p: ProviderReply, id: str) fails { Invalid } {
+    if !valid_id(id) || (!p.expected.is_empty() && id != p.expected) ||
+        (!p.session.is_empty() && id != p.session) { fail Invalid {} }
+    p.session = id.clone()
+}
+
+priv fn codex_event(mut p: ProviderReply, kind: str, event: std.json.Cursor) fails { Invalid, std.json.Bad } {
+    if p.completed { fail Invalid {} }
+    match kind {
+        "thread.started" => {
+            if !p.session.is_empty() || p.started { fail Invalid {} }
+            identify(mut p, event.field("thread_id")?.as_str()?)?
+        },
+        "turn.started" => {
+            if p.started || p.session.is_empty() { fail Invalid {} }
+            p.started = true
+        },
+        "item.completed" => {
+            if !p.started { fail Invalid {} }
+            let item = event.field("item")?
+            if item.field("type")?.as_str()? == "agent_message" {
+                let phase = item.str_or("phase", "")?
+                if phase == "" || phase == "final_answer" { p.body = item.field("text")?.as_str()? }
+            }
+        },
+        "turn.completed" => {
+            if !p.started { fail Invalid {} }
+            p.completed = true
+        },
+        "error" | "turn.failed" | "turn.aborted" => fail Invalid {},
+        _ => {},
+    }
+}
+
+priv fn claude_event(mut p: ProviderReply, kind: str, event: std.json.Cursor) fails { Invalid, std.json.Bad } {
+    if kind == "error" { fail Invalid {} }
+    let init = kind == "system" && event.str_or("subtype", "")? == "init"
+    if !init && kind != "result" { return }
+    if p.completed || event.opt_field("parent_tool_use_id")?.is_some() { fail Invalid {} }
+    if init {
+        if p.started { fail Invalid {} }
+        p.started = true
+    } else {
+        // The result also carries the identity on an error. A legacy
+        // single-result CLI remains valid without a separate init event.
+        let subtype = event.field("subtype")?.as_str()?
+        if subtype != "success" && !subtype.starts_with("error_") { fail Invalid {} }
+        let error = event.field("is_error")?.as_bool()?
+        p.failed = error || subtype != "success"
+        if !p.failed { p.body = event.field("result")?.as_str()? }
+        p.completed = true
+    }
+    identify(mut p, event.field("session_id")?.as_str()?)?
+}
+
+priv fn provider_record(mut p: ProviderReply, bytes: [u8]) fails { Invalid, std.json.Bad } {
+    let stream = std.json.Cursor.new(bytes)
+    let .Some(event) = stream.next_doc()? else { return }
+    if stream.next_doc()?.is_some() { fail Invalid {} }
+    let fields = std.json.Cursor.new(event.raw()?)
+    check_envelope(mut fields)?
+    let kind = event.field("type")?.as_str()?
+    if p.agent == "codex" { codex_event(mut p, kind, event)? }
+    else if p.agent == "claude" { claude_event(mut p, kind, event)? }
+    else { fail Invalid {} }
+}
+
+priv fn final_answer(p: ProviderReply) -> Answer fails { Invalid } {
+    if !p.completed || p.failed { fail Invalid {} }
+    answer(p.body, p.session, p.expected)?
 }

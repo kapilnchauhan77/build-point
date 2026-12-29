@@ -61,3 +61,60 @@ test "Claude validates success and exact resumed session" {
     assert (claude_reply(raw.replace("false","true"), SESSION) ?? Answer { body: "" }).body.is_empty()
     assert (claude_reply(raw.replace("success","error"), SESSION) ?? Answer { body: "" }).body.is_empty()
 }
+
+test "provider stream identity comes from the exact envelope and never from verbose metadata" {
+    let claude = """
+        {"type":"system","subtype":"task_started","session_id":"bbbbbbbb-2222-4333-a444-555555555555"}
+        {"type":"system","subtype":"init","session_id":"11111111-2222-4333-a444-555555555555"}
+        {"type":"assistant","message":{"text":"hidden","session_id":"bbbbbbbb-2222-4333-a444-555555555555"}}
+        {"type":"result","subtype":"success","result":"Visible","session_id":"11111111-2222-4333-a444-555555555555","is_error":false}
+        {"type":"system","subtype":"task_notification","message":"private"}
+        """
+    let result = claude_reply(claude, "")?
+    assert result.body == "Visible" && result.session == SESSION
+    assert (try claude_reply(claude, OTHER)).is_err()
+    assert (try claude_reply("$claude\n$claude", "")).is_err()
+    assert (try claude_reply(claude.replace("false", "true"), "")).is_err()
+    let conflict = claude.replace("\"init\",\"session_id\":\"$SESSION\"", "\"init\",\"session_id\":\"$OTHER\"")
+    assert (try claude_reply(conflict, "")).is_err()
+    let duplicate = claude.replace("\"init\",", "\"init\",\"session_id\":\"$OTHER\",")
+    assert (try claude_reply(duplicate, "")).is_err()
+    assert (try claude_reply(claude.replace("\"init\",", "\"init\",\"parent_tool_use_id\":\"tool\","), "")).is_err()
+    let args = provider_args(wire.Job { agent: "claude" })?
+    assert args.contains("stream-json") && args.contains("--verbose") && !args.contains("--include-partial-messages")
+}
+
+test "provider stream refuses duplicate identifiers and never accepts text after an error" {
+    let codex = """
+        {"type":"thread.started","thread_id":"11111111-2222-4333-a444-555555555555"}
+        {"type":"turn.started"}
+        {"type":"item.completed","item":{"type":"agent_message","text":"ok"}}
+        {"type":"turn.completed"}
+        """
+    let duplicate = codex.replace("\"thread_id\":", "\"thread_id\":\"$OTHER\",\"thread_id\":")
+    assert (try codex_reply(duplicate, "")).is_err()
+    assert (try codex_reply(codex.replace("thread.started", "warning"), "")).is_err()
+    assert (try codex_reply(codex.replace("turn.started", "error"), "")).is_err()
+    let claude = """
+        {"type":"system","subtype":"init","session_id":"11111111-2222-4333-a444-555555555555"}
+        {"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"11111111-2222-4333-a444-555555555555"}
+        {"type":"result","subtype":"success","is_error":false,"result":"private","session_id":"11111111-2222-4333-a444-555555555555"}
+        """
+    assert (try claude_reply(claude, "")).is_err()
+}
+
+priv fn fixture_reply(agent: str, raw: str, expected: str) -> Answer fails { Invalid } {
+    let reply = ProviderReply { agent: agent.clone(), expected: expected.clone() }
+    for line in raw.split("\n") {
+        provider_record(mut reply, line) catch { _ => fail Invalid {} }
+    }
+    final_answer(reply)?
+}
+
+priv fn codex_reply(raw: str, expected: str) -> Answer fails { Invalid } {
+    fixture_reply("codex", raw, expected)?
+}
+
+priv fn claude_reply(raw: str, expected: str) -> Answer fails { Invalid } {
+    fixture_reply("claude", raw, expected)?
+}

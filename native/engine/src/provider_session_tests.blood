@@ -1,0 +1,98 @@
+namespace point
+
+test "provider start is private and only the exact live claim can bind its first session" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-start")?
+        defer tmp.close_quiet()
+        let home = tmp.join("one")?
+        let other = tmp.join("two")?
+        let repo = tmp.join("project")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        let session = "01234567-89ab-4def-8123-456789abcdef"
+        let alternate = "11234567-89ab-4def-8123-456789abcdef"
+        enqueue(home, id, "codex", "first", "team")
+        let job = get_job(home)
+        assert job.session.is_empty() && job.agent == "codex"
+        let bad = job.clone()
+        bad.thread += 1
+        assert !remember_session(home, bad, session)
+        bad = job.clone()
+        bad.project += 1
+        assert !remember_session(home, bad, session)
+        bad = job.clone()
+        bad.line += 1
+        assert !remember_session(home, bad, session)
+        bad = job.clone()
+        bad.account = "other"
+        assert !remember_session(home, bad, session)
+        bad = job.clone()
+        bad.agent = "claude"
+        assert !remember_session(home, bad, session)
+        bad = job.clone()
+        bad.lease = "a".repeat(64)
+        assert !remember_session(home, bad, session)
+        assert !remember_session(home, job, "--last") && !remember_session(other, job, session)
+        assert !std.sys.Fs.exists(other)?
+        let second = setup_test(other, repo, false)
+        enqueue(other, second, "codex", "first", "team")
+        let independent = get_job(other)
+        assert independent.id == job.id && independent.thread == id && !remember_session(other, job, session)
+        assert remember_session(other, independent, alternate)
+        assert remember_session(home, job, session) && remember_session(home, job, session)
+        assert !remember_session(home, job, alternate) && lease_current(home, job)
+        let grant = request(wire.Request { op: "grant", thread: id, role: "viewer", name: "Reader" }, home, false)
+        let forbidden = wire.Request { op: "remember_session", job: job.id, thread: id,
+            lease: job.lease.clone(), session: session.clone(), token: grant.token.clone() }
+        assert !request(forbidden, home, true).ok && !request(forbidden, home, false).ok
+        let guest = request(wire.Request { op: "read", token: grant.token.clone() }, home, true)
+        let live = request(wire.Request { op: "read", thread: id }, home, false)
+        assert guest.ok && live.active_tasks == 1 && live.lines.len() == 1
+        for item in [guest, live, request(wire.Request { op: "fleet" }, home, false)] {
+            let raw = std.json.encode(item)
+            assert !raw.contains(session) && !raw.contains(job.lease)
+        }
+        assert !completed(home, job, alternate) && completed(home, job, session)
+        assert !remember_session(home, job, session)
+    }
+}
+
+test "provider start survives cancellation but cannot race a replacement claim or cross logins" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-cancel-session")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("project")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        let session = "01234567-89ab-4def-8123-456789abcdef"
+        let alternate = "11234567-89ab-4def-8123-456789abcdef"
+        enqueue(home, id, "claude", "first", "team")
+        let first = get_job(home)
+        assert remember_session(home, first, session)
+        assert request(wire.Request { op: "cancel", thread: id, job: first.id }, home, false).ok
+        assert !remember_session(home, first, session) && !completed(home, first, session)
+        assert get_job(home).id == 0
+        enqueue(home, id, "claude", "followup", "team")
+        let next = get_job(home)
+        assert next.session == session && !remember_session(home, first, alternate)
+        assert !completed(home, first, session) && completed(home, next, session)
+        enqueue(home, id, "claude", "another", "two")
+        let second = get_job(home)
+        assert second.session.is_empty() && !remember_session(home, second, session)
+        assert request(wire.Request { op: "cancel", thread: id, job: second.id }, home, false).ok
+        assert !remember_session(home, second, alternate)
+        enqueue(home, id, "claude", "after", "two")
+        let fresh = get_job(home)
+        assert fresh.session.is_empty()
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        apply(db, "UPDATE jobs SET deadline=1 WHERE id=?", ["${fresh.id}"])?
+        assert !remember_session(home, fresh, alternate)
+        assert request(wire.Request { op: "retry", thread: id, job: fresh.id }, home, false).ok
+        let retry = get_job(home)
+        assert retry.id == fresh.id && retry.lease != fresh.lease && retry.session.is_empty()
+        assert !remember_session(home, fresh, alternate) && !completed(home, fresh, alternate)
+        assert remember_session(home, retry, alternate) && completed(home, retry, alternate)
+    }
+}

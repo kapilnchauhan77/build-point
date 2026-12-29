@@ -44,14 +44,12 @@ priv fn external(home: str, job: wire.Job) -> Answer
     needs { QueueAccess } fails { Problem } {
     let cmd = provider_command(home, job)?
     checked_project(job.path, home)?
-    let raw = exchange(cmd, job.body, 8_388_608, LEASE_POLL) { heartbeat =>
+    let stream = ProviderReply { agent: job.agent.clone(), expected: job.session.clone() }
+    let _ = exchange_stream(cmd, job.body, 8_388_608, LEASE_POLL, mut stream,
+        |id| point.remember_session(home, job, id)) { heartbeat =>
         if heartbeat { alive(home, job) } else { point.lease_current(home, job) }
     }?
-    let result = if job.agent == "codex" {
-        codex_reply(raw, job.session) catch { _ => fail .Malformed }
-    } else {
-        claude_reply(raw, job.session) catch { _ => fail .Malformed }
-    }
+    let result = final_answer(stream) catch { Invalid {} => fail .Malformed }
     if result.body.len() > 65_536 { fail .Limit }
     if result.body.contains("\0") { fail .Malformed }
     result
