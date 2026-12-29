@@ -42,6 +42,12 @@ Type **@** at a word boundary in a local project to find a file. Select a match 
 
 Select text in a reply or open a code block in the reader. **Add to draft** carries the selection back to your prompt with its source. For a local project, open **Files & changes** to read a file, inspect a staged or unstaged diff, or search across files. Open a search result to select the match in the source. Use Escape to go back.
 
+**Writing with a file open?** Choose **Thread** in a project file to return to your draft. Click the filename near the thread title to go back to the selection. A narrow window shows a file icon. Ctrl+Shift+L switches both ways. The window keeps one position for this thread. Build Point reads the file again each time. If the content changed, it opens at the start for review. Save or discard unsaved edits before switching.
+
+Paste a phrase into **Find** to search across line breaks and tabs in a thread, expanded draft or file. The search field shows line breaks as `\n` and tabs as `\t`. Pasting the two literal characters `\n` instead searches for those characters. Search across all threads takes a single line.
+
+For CSV and TSV files, choose **Grid** to line up columns. Select a cell or drag across a range. **Source** shows the same selection with its original delimiters. Copy preserves the source bytes. **Add to draft** includes the path and physical line numbers and uses the draft’s line endings. [Grid limits](native/project/README.md#reading-tables) explain when a file opens only as text.
+
 To follow a call, select a name in a saved source file and choose **Find uses**. Build Point searches for the exact text with the same capitalization. The first result from another file on the first page is highlighted when available. Press Enter to see it alongside your original selection. Press Escape once for the result list and again for the original file. This is a text search, so comments and unrelated names can match.
 
 To compare a function with its tests, open the source in read-only mode and choose **Split**. Pick a second file. Search, scroll or select text independently in either pane. **Swap** exchanges the two read-only files. **Change** replaces the current file. The snapshot stays fixed until you close it or leave Files. Reload a file to see changes on disk. On narrow tiles, the panes stack and Ctrl+B opens the sidebar as a drawer.
@@ -52,7 +58,7 @@ To ask another agent about specific lines, select them in the reader or a comple
 
 In **Files → Changes**, choose **Review together** to compare related changes in one read-only document. A file filter limits the review to matching paths. Select lines across files and choose **Add to draft** to include the filenames and signed changes. Use **Full diff** on a file to inspect all of its changes or preview an undo. **Thread** returns directly to the original draft. The back arrow returns to the file list.
 
-After running a local check, choose **Review rerun** to confirm the command and folder again. The next result includes the previous output for comparison. Choose **See previous** to search or quote the earlier result. See [local checks](native/check/README.md) for when results are cleared.
+After running a local check, choose **Review rerun** to confirm the command and folder again. You can compare three neighboring results at once. Open any of the six most recent runs to search or quote its output. See [local checks](native/check/README.md) for when results are cleared.
 
 | Shortcut on Linux | Action |
 | --- | --- |
@@ -70,7 +76,7 @@ After running a local check, choose **Review rerun** to confirm the command and 
 | Ctrl+Shift+N | Start a private thread from a shared prompt, selected source or selected check output |
 | Ctrl+Shift+P in a project file | Pick a second file or close the snapshot |
 | Ctrl+Shift+I with two selections | Add both cited excerpts to the draft |
-| Ctrl+Shift+L in project files | Return directly to the thread and focus the draft |
+| Ctrl+Shift+L | Switch between a thread’s draft and its most recent project file |
 | Ctrl+Shift+D in Changes | Review the matching files together |
 | Ctrl+Shift+J | Switch from project files to Checks, or from a completed check to Changes |
 | Ctrl+R on a completed check | Review the same command for another run |

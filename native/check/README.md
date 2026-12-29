@@ -17,9 +17,11 @@ check** restores the completed result with its search and selection.
 Ctrl+Shift+J switches between the two views. Use Command on macOS.
 Returning does not run the command again. Choose **Review rerun** or press
 Ctrl+R on a finished check to review the command and directory again. You
-still need to choose **Run check**. A new run shows the previous output
-tail above the current result. Choose **See previous** and **See latest**
-to search or quote either one. Both results stay in this window's memory.
+still need to choose **Run check**. Up to two summaries show the last
+lines of neighboring runs above the current result. Choose **See previous**,
+**See latest** or a run number to search or quote a different result.
+The window keeps six results for the current command, up to 128 KiB per
+result. An unsuccessful attempt can take up one slot until the next review.
 Clearing the check, changing the command or timeout, switching threads,
 losing project access or closing the window removes them.
 

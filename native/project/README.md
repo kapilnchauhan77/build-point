@@ -1,5 +1,22 @@
 # Local project review
 
+## Reading tables
+
+Open a local CSV or TSV file in the desktop reader and choose **Grid**. Lettered
+column headings stay visible. The first record is data. Click a cell to select
+the original field, including its quotation marks. Shift extends the selection.
+Arrow keys move by field and record. Click a line number to select a physical
+source line. Quoted fields may span several lines.
+
+**Source** returns to the raw file. Find searches the original text in both
+views. Grid is available only for a single, read-only buffer. Editing switches
+to Source. A malformed file, inconsistent column counts or an oversized table
+stays in Source with an explanation. Grid accepts rectangular input up to
+512 KiB, 2–64 columns, 8,193 indexed lines including a final empty line,
+32,768 field fragments, 8 KiB per field and 2 KiB per physical fragment.
+
+## Project helper
+
 Build the sibling executable with `blood build viewer.main -o /path/to/build-point-project` in
 this directory. The pinned Blood packages provide pure Git format decoders,
 ignore matching and line comparison. There is no Git executable dependency.

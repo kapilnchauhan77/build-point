@@ -15,7 +15,10 @@ For several sources, choose **Keep page** before navigating away. Review the sav
 
 The browser accepts up to five references, 4,096 bytes of text per reference and 8 KiB for the encoded result. Returned links omit query strings and fragments. Some sensitive-looking paths and titles are omitted too. Pasted text can include private information, so remove anything you do not want in the thread.
 
-**Open browser** starts a separate browsing session without the draft controls.
+**Open browser** starts a separate private WebKit window without the draft controls.
+When launched from an active local thread, the desktop returns to that thread and keeps
+the unsent prompt. You can tile the windows side by side. WebKit reports page load errors.
+Choose **Use with thread** separately to review references before adding them to the draft.
 
 ## Cite a local page
 
