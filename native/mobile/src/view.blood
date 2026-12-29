@@ -7,8 +7,8 @@ priv fn html(value: str) -> str {
         .replace("\"", "&quot;").replace("'", "&#39;")
 }
 
-priv fn frame(content: str, live: bool = false) -> str {
-    let refresh = if live { r#"<meta http-equiv="refresh" content="12">"# } else { "" }
+priv fn frame(content: str, live: bool = false, seconds: u64 = 12) -> str {
+    let refresh = if live { "<meta http-equiv=\"refresh\" content=\"$seconds\">" } else { "" }
     """
     <!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -114,9 +114,7 @@ priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route
     let summary = if scope.thread == 0 { guest_activity(view.active_tasks) } else { task_summary(view) }
     // Keep a message field off the refreshing page. The link is before the
     // transcript in keyboard and document order and stays available on scroll.
-    let write = if scope.thread != 0 || view.role == "contributor" {
-        r#"<div class="reply"><a class="button" href="/mobile/compose">Write a message <span aria-hidden="true">↗</span></a></div>"#
-    } else { "" }
+    let write = reply_actions(view, scope)
     let content = """
         ${bar(csrf)}${heading(view)}${flash(notice)}$summary$write
         <nav><h2>$section</h2>$toggle</nav>
@@ -148,7 +146,7 @@ priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route
     if write.is_empty() {
         content.push(r#"<footer><p>View only</p><a class="quiet" href="/mobile/">Refresh</a></footer>"#)
     }
-    frame(content, live)
+    frame(content, live, refresh_interval(view, now))
 }
 
 priv fn compose(view: wire.Response, csrf: str, draft: Form, error: str, scope: Owner = Owner {}) -> str {

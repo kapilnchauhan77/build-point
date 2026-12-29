@@ -99,7 +99,7 @@ priv fn issue(mut state: State, q: Control, now: u64) -> Receipt needs { point.A
             state.pairing = Pairing {
                 code: "owner-$key", issued: now,
                 scope: Owner {
-                    thread: view.thread, project: project.id, write: project.write,
+                    thread: view.thread, project: project.id, write: project.write && !view.read_only_agents,
                     device: file.dev, inode: file.inode,
                     claude: q.claude_account.clone(), codex: q.codex_account.clone(),
                 },

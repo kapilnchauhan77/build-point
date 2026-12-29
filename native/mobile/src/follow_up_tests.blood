@@ -1,0 +1,99 @@
+namespace mobile
+
+test "new activity refreshes promptly while paused, composing and review screens stay put" {
+    let scope = Owner { thread: 4, write: true, claude: "source", codex: "night" }
+    let v = wire.Response { thread: 4, role: "owner", active_tasks: 1, lines: [
+        wire.Line { kind: "assistant", author: "codex", body: "Answer" },
+        wire.Line { kind: "user", body: "Can we?", at: 10_000 }] }
+    assert refresh_interval(v, 10_100) == 1 && refresh_interval(v, 22_000) == 4
+    let page = feed(v, "csrf", "", 11_000, .Feed, scope)
+    assert page.contains("content=\"1\"") && page.contains("/mobile/ask-codex") && page.contains("Write a message")
+    assert !page.contains("textarea") && !page.contains("ask-claude")
+    assert !feed(v, "csrf", "", 11_000, .Paused, scope).contains("http-equiv")
+    assert !feed(v, "csrf", "", 11_000, .Older, scope).contains("http-equiv")
+    let f = quick_form(v, "csrf", Form { body: "</textarea><script>" }, "", scope, .AskCodex)
+    assert f.contains("night · Read only") && f.contains("&lt;/textarea&gt;&lt;script&gt;")
+    assert !f.contains("http-equiv") && !f.contains("source") && !f.contains("name=\"write\"")
+    v.active_tasks = 0
+    assert refresh_interval(v, 11_000) == 12
+    v.jobs = [wire.Job { state: "running" }]
+    assert refresh_interval(v, 11_000) == 1
+    assert tasks(v, "csrf", 11_000, true, "").contains("content=\"1\"")
+    assert !tasks(v, "csrf", 11_000, false, "").contains("http-equiv")
+    v.lines.push(wire.Line { kind: "assistant", author: "claude" })
+    assert reply_actions(v, scope).contains("Ask Claude") && !reply_actions(v, scope).contains("Ask Codex")
+    v.role = "contributor"
+    assert !reply_actions(v, Owner {}).contains("ask-")
+    v.role = "viewer"
+    assert reply_actions(v, Owner {}).is_empty()
+    v.lines = [wire.Line { kind: "guest", author: "codex" }]
+    assert !reply_actions(v, scope).contains("ask-")
+}
+
+test "the phone keeps worker recovery advice until progress, for each role" {
+    let session = Session { csrf: "c", id: "s", issued: 9, wake_failed: true }
+    let view = wire.Response { active_tasks: 1 }
+    assert session_notice(mut session, view).contains("Ask the host")
+    assert session_notice(mut session, view).contains("Ask the host")
+    view.active_tasks = 0
+    assert session_notice(mut session, view).is_empty() && !session.wake_failed
+    session.owner = Owner { thread: 4 }
+    session.wake_failed = true
+    view.jobs = [wire.Job { state: "queued" }]
+    assert session_notice(mut session, view).contains("your desktop")
+    assert session_notice(mut session, view).contains("your desktop")
+    view.jobs[0].state = "running"
+    assert session_notice(mut session, view).is_empty() && !session.wake_failed
+    session.notice = "Task cancelled."
+    assert session_notice(mut session, view) == "Task cancelled."
+    assert session_notice(mut session, view).is_empty()
+}
+
+test "phone follow-ups bind the agent and account, reject injected fields and require an exact review" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-follow-up")?
+        defer tmp.close_quiet()
+        let home = tmp.join("profile")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let project = point.request(wire.Request { op: "project", path: repo.clone(), write: true }, home, false)
+        let thread = point.request(wire.Request { op: "thread", project: project.project, title: "T" }, home, false)
+        assert project.ok && thread.ok
+        let q = Control { op: "pair", thread: thread.thread, claude_account: "blue", codex_account: "red" }
+        let state = State { home: home.clone() }
+        let receipt = issue(mut state, q, 100)
+        let cookie = sign_in_for(mut state, wire.Response { token: receipt.token.clone() }, 101)?
+        assert state.sessions[0].owner.write
+        let confirm = Head { route: .Confirm, cookie: cookie.clone() }
+        let read = wire.Request { op: "read", thread: thread.thread }
+        for i in 0..3 {
+            let claude = i == 2
+            let route: Route = if claude { .ReviewClaude } else { .ReviewCodex }
+            let client = random_id()?
+            let body = "csrf=${state.sessions[0].csrf}&client=$client&body=The%20question%20$i"
+            let head = Head { route, cookie: cookie.clone(), size: body.len() }
+            for extra in ["codex=1", "claude=1", "write=1", "account=wrong", "thread=2", "confirm=1", "review=1"] {
+                let bad = "$body&$extra"
+                assert (try parse_form(Head { route, size: bad.len() }, bad)).is_err()
+            }
+            let preview = respond(mut state, head, parse_form(head, body)?, 102)?
+            assert !preview.body.contains("name=\"write\"") && !preview.body.contains("http-equiv")
+            assert preview.body.contains(if claude { "blue · Read only" } else { "red · Read only" })
+            assert preview.body.contains("The question $i")
+            let id = state.sessions[0].pending.id.clone()
+            let approve = Form { csrf: state.sessions[0].csrf.clone(), action: id, confirmed: true, write: i == 0 }
+            if i == 0 {
+                assert (try respond(mut state, confirm, approve, 103)).is_err()
+                assert point.request(read, home, false).jobs.is_empty()
+            } else {
+                assert point.request(read, home, false).jobs.len() == i - 1
+                assert respond(mut state, confirm, approve, 103)?.status == 303
+                assert (try respond(mut state, confirm, approve, 104)).is_err()
+                let queued = point.request(read, home, false)
+                assert queued.jobs.len() == i && queued.lines.len() == i && !queued.jobs[0].write
+                assert queued.jobs[0].account == (if claude { "blue" } else { "red" })
+                assert queued.jobs[0].agent == quick_agent(route)
+            }
+        }
+    }
+}

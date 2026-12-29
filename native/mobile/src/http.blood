@@ -14,6 +14,7 @@ priv const KEY: str = "bp_mobile"
 priv enum Route {
     Home, Health, Style, Feed, Paused, Older, Compose, Join, Post, Leave,
     Tasks, TaskPaused, Send, Review, Cancel, Confirm, Discard,
+    AskCodex, AskClaude, ReviewCodex, ReviewClaude,
 }
 
 @derive(Copy, Eq, Show)
@@ -51,7 +52,16 @@ priv struct Page {
 
 priv fn is_post(route: Route) -> bool {
     route == .Join || route == .Post || route == .Leave || route == .Older ||
+        quick_review(route) ||
         route == .Send || route == .Review || route == .Cancel || route == .Confirm || route == .Discard
+}
+
+priv fn quick_review(route: Route) -> bool {
+    route == .ReviewCodex || route == .ReviewClaude
+}
+
+priv fn has_message(route: Route) -> bool {
+    route == .Post || route == .Send || quick_review(route)
 }
 
 priv fn opaque(text: str) -> bool {
@@ -81,6 +91,8 @@ priv fn parse_head(text: str) -> Head fails { Problem } {
         "GET /mobile/ HTTP/1.1" => .Feed,
         "GET /mobile/paused HTTP/1.1" => .Paused,
         "GET /mobile/compose HTTP/1.1" => .Compose,
+        "GET /mobile/ask-codex HTTP/1.1" => .AskCodex,
+        "GET /mobile/ask-claude HTTP/1.1" => .AskClaude,
         "GET /mobile/tasks HTTP/1.1" => .Tasks,
         "GET /mobile/tasks/paused HTTP/1.1" => .TaskPaused,
         "POST /mobile/join HTTP/1.1" => .Join,
@@ -88,6 +100,8 @@ priv fn parse_head(text: str) -> Head fails { Problem } {
         "POST /mobile/post HTTP/1.1" => .Post,
         "POST /mobile/leave HTTP/1.1" => .Leave,
         "POST /mobile/send HTTP/1.1" => .Send,
+        "POST /mobile/ask-codex HTTP/1.1" => .ReviewCodex,
+        "POST /mobile/ask-claude HTTP/1.1" => .ReviewClaude,
         "POST /mobile/review HTTP/1.1" => .Review,
         "POST /mobile/cancel HTTP/1.1" => .Cancel,
         "POST /mobile/confirm HTTP/1.1" => .Confirm,
@@ -167,11 +181,11 @@ priv fn parse_form(head: Head, body: str) -> Form fails { Problem } {
                 form.token = value.trim()
             },
             "body" => {
-                if head.route != .Post && head.route != .Send { fail .Bad }
+                if !has_message(head.route) { fail .Bad }
                 form.body = value.replace("\r\n", "\n")
             },
             "client" => {
-                if (head.route != .Post && head.route != .Send) || !opaque(value) { fail .Bad }
+                if !has_message(head.route) || !opaque(value) { fail .Bad }
                 form.client = move value
             },
             "review" | "navigator" | "claude" | "codex" => {
@@ -194,7 +208,7 @@ priv fn parse_form(head: Head, body: str) -> Form fails { Problem } {
     }
     if !opaque(form.csrf) { fail .Forbidden }
     if head.route == .Older && form.before == 0 { fail .Bad }
-    if (head.route == .Post || head.route == .Send) && (form.client.is_empty() || !seen.contains("body")) { fail .Bad }
+    if has_message(head.route) && (form.client.is_empty() || !seen.contains("body")) { fail .Bad }
     if head.route == .Review && form.line == 0 { fail .Bad }
     if head.route == .Cancel && form.job == 0 { fail .Bad }
     if (head.route == .Confirm || head.route == .Discard) && form.action.is_empty() { fail .Bad }

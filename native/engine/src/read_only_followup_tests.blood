@@ -1,0 +1,68 @@
+namespace point
+
+test "a single read-only follow-up resumes the same account without changing later project permission" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-ask")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("project")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, true)
+        let q = wire.Request { op: "post", thread: id, client: "a", body: "Explain",
+            agents: ["codex"], codex_account: "code-work" }
+        let first = request(q, home, false)
+        assert first.ok
+        let job = get_job(home)
+        let session = "01234567-89ab-4def-8123-456789abcdef"
+        assert job.write && completed(home, job, session)
+        q.op = "post_read_only"
+        assert !request(q, home, false).ok
+        q.client = "b"
+        let sent = request(q, home, false)
+        assert sent.ok && request(q, home, false).revision == sent.revision
+        q.op = "post"
+        assert !request(q, home, false).ok
+        let next = get_job(home)
+        assert !next.write && next.account == "code-work" && next.session == session && next.line == sent.revision
+        assert request(wire.Request { op: "fail", job: next.id, lease: next.lease.clone(), error: "test" }, home, false).ok
+        assert request(wire.Request { op: "retry", job: next.id, thread: id }, home, false).ok
+        let retry = get_job(home)
+        assert retry.id == next.id && !retry.write && completed(home, retry, session)
+        q.client = "c"
+        assert request(q, home, false).ok
+        let last = get_job(home)
+        assert last.write && last.session == session && completed(home, last, session)
+        assert get_job(home).id == 0
+    }
+}
+
+test "read-only follow-up forbids contradictory permissions, visitors, draft claims and archived threads" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-ask-policy")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("project")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, true)
+        let grant = request(wire.Request { op: "grant", thread: id, name: "Pat", role: "contributor" }, home, false)
+        assert grant.ok
+        let q = wire.Request { op: "post_read_only", thread: id, client: "a", body: "Hi",
+            agents: ["codex"], token: grant.token.clone() }
+        assert !request(q, home, true).ok && !request(q, home, false).ok
+        q.token = ""
+        q.write = true
+        assert !request(q, home, false).ok
+        q.write = false
+        q.resume_draft = true
+        assert !request(q, home, false).ok
+        q.resume_draft = false
+        q.agents = ["codex", "claude"]
+        assert !request(q, home, false).ok
+        q.agents = []
+        assert !request(q, home, false).ok
+        q.agents = ["claude"]
+        assert request(wire.Request { op: "revoke", thread: id, grant: grant.grants[0].id }, home, false).ok
+        assert request(wire.Request { op: "archive", thread: id }, home, false).ok
+        assert request(q, home, false).archived && get_job(home).id == 0
+    }
+}

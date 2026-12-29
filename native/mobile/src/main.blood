@@ -51,12 +51,12 @@ priv fn process(mut state: State, head: Head, form: Form) -> Page
     let now = wall_ms()
     if now == 0 { return reject(.Unavailable) }
     let page = respond(mut state, head, form, now) catch { reason => return reject(reason) }
-    if page.wake && !point.wake() {
+    if page.wake {
+        let failed = !point.wake()
         let i = locate(state, head.cookie)
         if i < state.sessions.len() {
-            state.sessions[i].notice = if state.sessions[i].owner.thread != 0 {
-                "Task saved. Start the worker from your desktop."
-            } else { "Message saved. Ask the host to start the worker." }
+            state.sessions[i].wake_failed = failed
+            if failed { state.sessions[i].notice = "" }
         }
     }
     page

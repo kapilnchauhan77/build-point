@@ -83,6 +83,13 @@ priv fn theme() -> str {
     .discard{text-align:center;margin:-12px 0 24px}
     .reply{position:sticky;top:0;z-index:1;padding:calc(10px + env(safe-area-inset-top)) 0 8px;background:var(--bg)}
     .reply+nav{padding-top:2px}
+    .reply.pair{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+    .pair .button{padding-inline:11px;justify-content:center;gap:7px;font-size:.94rem}
+    .pair .ask{background:var(--paper);color:var(--accent);border:1px solid var(--border)}
+    .follow .selection{margin-bottom:14px}
+    .follow p{margin-bottom:14px}
+    @media(max-width:359px){.pair .button span{display:none}.pair .button{padding-inline:7px;font-size:.88rem}}
+    @media(max-width:279px){.reply.pair{grid-template-columns:1fr;position:static}}
     .reply~article,.reply~form,.reply~nav{scroll-margin-top:calc(74px + env(safe-area-inset-top))}
     .delivery{margin:0 0 12px}
     .send-note,.ask-agents{display:none}

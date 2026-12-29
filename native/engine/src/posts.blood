@@ -70,7 +70,10 @@ priv fn post(db: u64, q: wire.Request, who: Principal, now: u64, owner_draft: bo
     if !body_ok(q.client, 128) || q.client.trim() != q.client { fail .Client }
     let agents = targets(q, who)?
     let joined = std.text.join(agents, ",")
-    let accounts = receipt_accounts(q)
+    let read_only = q.op == "post_read_only"
+    // Three consecutive colons cannot occur in either legacy receipt.
+    // Bind the restriction to the retry ID in both directions.
+    let accounts = if read_only { ":::ro:${receipt_accounts(q)}" } else { receipt_accounts(q) }
     let thread_id = who.thread
     let project_row = one(db, """
         SELECT p.id,p.writable FROM threads t JOIN projects p ON p.id=t.project WHERE t.id=?
@@ -93,7 +96,7 @@ priv fn post(db: u64, q: wire.Request, who: Principal, now: u64, owner_draft: bo
         ["$thread_id", "${who.id}", q.client.clone(), "$id", joined, accounts])?
     queue_jobs(db, wire.Job {
         project: number(project_row[0])?, thread: thread_id, line: id,
-        write: who.id == 0 && project_row[1] == "1",
+        write: !read_only && who.id == 0 && project_row[1] == "1",
     }, q, agents, now)?
     let sent = wire.Response { ok: true, thread: thread_id, revision: id }
     if owner_draft { retire_private_draft(db, q, mut sent)? }

@@ -51,6 +51,16 @@ priv fn task_for(view: wire.Response, id: u64) -> wire.Job fails { Problem } {
 priv fn proposal(scope: Owner, view: wire.Response, route: Route, form: Form, now: u64)
     -> Pending needs { std.sys.Random } fails { Problem } {
     let pending = Pending { id: random_id()?, issued: now }
+    if quick_review(route) {
+        if !opaque(form.client) || !form.agents.is_empty() || form.write || form.body.trim().is_empty() ||
+            form.body.len() > wire.PROMPT_LIMIT { fail .Bad }
+        let q = wire.Request { op: "post_read_only", thread: scope.thread, body: form.body.clone(),
+            client: "phone-owner-${form.client}", agents: [quick_agent(route)] }
+        if route == .ReviewCodex { q.codex_account = scope.codex.clone() }
+        else { q.claude_account = scope.claude.clone() }
+        pending.request = move q
+        return pending
+    }
     if route == .Cancel {
         pending.job = task_for(view, form.job)?
         pending.request = wire.Request { op: "cancel", thread: scope.thread, job: form.job }
@@ -92,7 +102,7 @@ priv fn confirm(home: str, view: wire.Response, mut session: Session, form: Form
         let old = pending.job
         if current.state != old.state || current.started != old.started || current.line != old.line ||
             (old.state == "queued" && old.updated != current.updated) { fail .Forbidden }
-    } else if q.op != "approve" && q.op != "post" { fail .Forbidden }
+    } else if q.op != "approve" && q.op != "post" && q.op != "post_read_only" { fail .Forbidden }
     let result = point.request(q, home, false)
     if !result.ok {
         session.notice = result.error.clone()
@@ -115,6 +125,7 @@ priv fn owner_page(home: str, mut session: Session, route: Route, form: Form, no
         Problem.Archived => {
             session.pending = Pending {}
             session.notice = ""
+            session.wake_failed = false
             if is_post(route) {
                 session.csrf = random_id()?
                 return Page { status: 303 }
@@ -125,29 +136,35 @@ priv fn owner_page(home: str, mut session: Session, route: Route, form: Form, no
     }
     match route {
         .Feed | .Paused | .Older => {
-            let body = feed(view, session.csrf, session.notice, now, route, scope)
-            session.notice = ""
+            let notice = session_notice(mut session, view)
+            let body = feed(view, session.csrf, notice, now, route, scope)
             return Page { body }
         },
         .Tasks | .TaskPaused => {
-            let body = tasks(view, session.csrf, now, route == .Tasks, session.notice)
-            session.notice = ""
+            let notice = session_notice(mut session, view)
+            let body = tasks(view, session.csrf, now, route == .Tasks, notice)
             return Page { body }
         },
         .Compose => {
             return Page { body: compose(view, session.csrf, Form { client: random_id()? }, "", scope) }
         },
+        .AskCodex | .AskClaude => {
+            return Page { body: quick_form(view, session.csrf, Form { client: random_id()? }, "", scope, route) }
+        },
         .Confirm | .Discard => {
             session.csrf = random_id()?
             return confirm(home, view, mut session, form, route, now)?
         },
-        .Send | .Review | .Cancel => {},
+        .Send | .Review | .Cancel | .ReviewCodex | .ReviewClaude => {},
         _ => fail .Forbidden,
     }
     session.csrf = random_id()?
     session.pending = Pending {}
-    if route == .Send && (form.body.len() > wire.PROMPT_LIMIT || form.body.trim().is_empty()) {
+    if (route == .Send || quick_review(route)) && (form.body.len() > wire.PROMPT_LIMIT || form.body.trim().is_empty()) {
         let warning = "Enter a message of up to 64 KiB."
+        if quick_review(route) {
+            return Page { status: 400, body: quick_form(view, session.csrf, form, warning, scope, route) }
+        }
         return Page { status: 400, body: compose(view, session.csrf, form, warning, scope) }
     }
     if route == .Review && form.agents.is_empty() {

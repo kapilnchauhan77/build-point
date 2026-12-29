@@ -48,7 +48,7 @@ priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str, schema
         fail .Restricted
     }
     let owner = Principal { thread: q.thread }
-    if q.op == "read" || q.op == "post" || q.op == "approve" || q.op == "grant" {
+    if q.op == "read" || q.op == "post" || q.op == "post_read_only" || q.op == "approve" || q.op == "grant" {
         require_open(db, q.thread)?
     }
     match q.op {
@@ -77,6 +77,13 @@ priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str, schema
         "select_login" => select_login(db, q)?,
         "task_events" => task_events(db, q, now)?,
         "post" => post(db, q, owner, now, q.token.is_empty() && (q.resume_draft || q.draft_version > 0))?,
+        // Explicit operation so a previous core cannot silently ignore a
+        // read-only flag on a writable project. Never consume a desktop draft.
+        "post_read_only" => {
+            if !q.token.is_empty() || q.write || q.resume_draft || q.draft_version != 0 ||
+                q.agents.len() != 1 || !(q.agents[0] == "claude" || q.agents[0] == "codex") { fail .Invalid }
+            post(db, q, owner, now)?
+        },
         "approve" => approve(db, q, now)?,
         "grant" => grant(db, q, now)?,
         "revoke" => revoke(db, q, now)?,

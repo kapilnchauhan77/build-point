@@ -96,7 +96,7 @@ priv fn tasks(view: wire.Response, csrf: str, now: u64, live: bool, notice: str)
         content.push("</article>")
     }
     content.push(r#"<footer><a class="button" href="/mobile/">Back to thread <span aria-hidden="true">↖</span></a></footer>"#)
-    frame(content, live)
+    frame(content, live, refresh_interval(view, now))
 }
 
 priv fn archived_page(csrf: str) -> str {
@@ -164,9 +164,11 @@ priv fn confirmation(view: wire.Response, csrf: str, pending: Pending) -> str {
             """)
     } else {
         let guest = q.op == "approve"
-        let title = if guest { "Approve guest message #${q.line}?" } else { "Send to agents?" }
+        let title = if guest { "Approve guest message #${q.line}?" }
+            else if q.agents.len() == 1 { "Send to ${display_agent(q.agents[0])}?" } else { "Send to agents?" }
         let name = if guest { pending.author.clone() } else { "You" }
         submit = if guest { "Approve and run" } else { "Send and run" }
+        if q.op == "post_read_only" { submit = "Send read-only question" }
         content.push("<h2 class=\"section\">$title</h2>${preview(name, q.body)}")
         for agent in q.agents {
             content.push("""

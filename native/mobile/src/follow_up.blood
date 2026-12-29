@@ -1,0 +1,63 @@
+namespace mobile
+
+// Poll a short burst only on a live feed immediately after work starts.
+// No compose, review, paused or older page includes an automatic reload.
+priv fn refresh_interval(view: wire.Response, now: u64) -> u64 {
+    if task_counts(view).active == 0 { return 12 }
+    if !view.lines.is_empty() {
+        let at = view.lines[view.lines.len() - 1].at
+        if at > 0 && now >= at && now - at < 12_000 { return 1 }
+    }
+    4
+}
+
+priv fn quick_agent(route: Route) -> str {
+    match route {
+        .AskCodex | .ReviewCodex => "codex",
+        .AskClaude | .ReviewClaude => "claude",
+        _ => "",
+    }
+}
+
+// Only a provider-authored line may suggest a follow-up. The link selects
+// a fixed path. No identity, text, token or login is copied into the URL.
+priv fn reply_actions(view: wire.Response, scope: Owner) -> str {
+    if scope.thread == 0 && view.role != "contributor" { return "" }
+    let write = r#"<a class="button" href="/mobile/compose">Write a message <span aria-hidden="true">↗</span></a>"#
+    if scope.thread != 0 {
+        let i = view.lines.len()
+        while i > 0 {
+            i -= 1
+            let line = view.lines[i]
+            if line.kind != "assistant" { continue }
+            let ask = match line.author {
+                "codex" => r#"<a class="button ask" href="/mobile/ask-codex">Ask Codex</a>"#,
+                "claude" => r#"<a class="button ask" href="/mobile/ask-claude">Ask Claude</a>"#,
+                _ => "",
+            }
+            if ask.is_empty() { break }
+            return "<div class=\"reply pair\">$write$ask</div>"
+        }
+    }
+    "<div class=\"reply\">$write</div>"
+}
+
+priv fn quick_form(view: wire.Response, csrf: str, draft: Form, error: str, scope: Owner, route: Route) -> str {
+    let agent = quick_agent(route)
+    let name = display_agent(agent)
+    let account = assignment(agent, scope.claude, scope.codex, false)
+    let path = if agent == "codex" { "/mobile/ask-codex" } else { "/mobile/ask-claude" }
+    frame("""
+        ${bar(csrf)}${heading(view)}${flash(error)}
+        <form method="post" action="$path" autocomplete="off" class="compose message follow">
+        <input type="hidden" name="csrf" value="$csrf">
+        <input type="hidden" name="client" value="${draft.client}">
+        <p class="selection"><strong>Ask $name</strong><span>$account</span></p>
+        <label for="message">Follow-up question</label>
+        <textarea id="message" name="body" dir="auto" rows="4" maxlength="${wire.PROMPT_LIMIT}" required
+            placeholder="What would you like to know?">${html(draft.body)}</textarea>
+        <p>Uses your paired login. Other logins have separate sessions. $name may send project data to the provider.</p>
+        <button type="submit" class="button">Review question <span aria-hidden="true">↑</span></button>
+        <a class="quiet" href="/mobile/">Cancel</a></form>
+        """)
+}

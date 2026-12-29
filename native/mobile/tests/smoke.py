@@ -254,7 +254,7 @@ def paired(binaries, temp):
             if entry.is_file():
                 contents = entry.read_bytes()
                 check(token.encode() not in contents and old.encode() not in contents, "owner code persisted")
-        for route in ("tasks", "tasks/paused"):
+        for route in ("tasks", "tasks/paused", "ask-claude", "ask-codex"):
             visitor.send(ROOT + route, status=403)
         visitor_feed = visitor.send()
         hidden = Forms(visitor_feed).forms[ROOT + "leave"]
@@ -263,6 +263,8 @@ def paired(binaries, temp):
             ("review", dict(line=line, codex=1)),
             ("cancel", dict(job=sibling_job["id"])),
             ("send", dict(client=secrets.token_hex(32), body="attempt", claude=1)),
+            ("ask-claude", dict(client=secrets.token_hex(32), body="attempt")),
+            ("ask-codex", dict(client=secrets.token_hex(32), body="attempt")),
             ("confirm", dict(action=secrets.token_hex(32), confirm=1, write=1)),
             ("join", dict(token=token)),
         ):
@@ -361,6 +363,40 @@ def paired(binaries, temp):
         check("Invitation link" in owner.send() and "Synthetic read" in visitor.send(), "selective unpair")
         check(len(core("read", thread=thread)["jobs"]) == 3, "stale action changed a job")
         owner.join(control(*args))
+        # A paired question uses the same provider login and session but
+        # cannot inherit write access or dispatch a second target.
+        check("Ask Claude" in owner.send() and "/mobile/ask-" not in visitor.send(), "owner follow-up link")
+        for agent, alias in (("claude", "blue"), ("codex", "red")):
+            path = ROOT + "ask-" + agent
+            form = owner.send(path)
+            check("http-equiv" not in form and alias + " · Read only" in form, "unsafe follow-up form")
+            ask = dict(Forms(form).forms[path], body="Where is <lunch>?")
+            for extra in [dict(write=1), dict(claude=1), dict(codex=1), dict(account="alt"), dict(thread=sibling)]:
+                owner.send(path, dict(ask, **extra), 400)
+            page = owner.send(path, ask)
+            check("Where is &lt;lunch&gt;?" in page and 'name="write"' not in page and "http-equiv" not in page,
+                  "question review")
+            consent = dict(Forms(page).forms[ROOT + "confirm"], confirm=1)
+            owner.send(ROOT + "confirm", dict(consent, write=1), 403)
+            owner.send(ROOT + "confirm", consent, 403)
+            check(not core("claim")["job"]["id"], "unconfirmed question ran")
+            ask = dict(Forms(owner.send(path)).forms[path], body="Which day?")
+            page = owner.send(path, ask)
+            consent = dict(Forms(page).forms[ROOT + "confirm"], confirm=1)
+            owner.send(ROOT + "confirm", consent, 303)
+            owner.send(ROOT + "confirm", consent, 403)
+            for _ in range(2):
+                check("Start the worker from your desktop." in owner.send(), "worker notice lost after a reload")
+            active = core("claim")["job"]
+            check("Start the worker" not in owner.send(), "worker notice persisted after job start")
+            check(active["agent"] == agent and active["account"] == alias and not active["write"]
+                  and active["body"] == "Which day?", "wrong question job")
+            if agent == "claude":
+                check(active["session"] == session, "follow-up did not resume")
+            sid = session if agent == "claude" else "01234567-89ab-4def-8123-456789abcdee"
+            core("complete", job=active["id"], lease=active["lease"], body="Thursday", session=sid)
+            check("Thursday" in owner.send() and not core("claim")["job"]["id"], "question duplicated or missing")
+        check(len(core("read", thread=thread)["jobs"]) == 5, "unexpected follow-up count")
         core("revoke", grant=guest["grants"][0]["id"])
         core("archive", thread=thread, project=p)
         paused = owner.send(ROOT + "tasks")

@@ -35,7 +35,8 @@ priv fn answer(line: str, home: str, guest: bool) -> wire.Response needs { Acces
     }
     if thread_search_op(q.op) { return local_history(q, home, guest) }
     let result = request(q, home, guest)
-    if result.ok && ((q.op == "post" && (!q.agents.is_empty() || q.agent != "")) || q.op == "retry" || q.op == "approve") {
+    let dispatch = (q.op == "post" || q.op == "post_read_only") && (!q.agents.is_empty() || q.agent != "")
+    if result.ok && (dispatch || q.op == "retry" || q.op == "approve") {
         // The commit precedes dispatch. Keep the committed message visible on
         // launch failure. The owner can wake the same queue without reposting.
         if !wake() { result.error = "Saved. Start the worker to run the queued task." }

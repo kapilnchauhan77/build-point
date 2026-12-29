@@ -14,6 +14,21 @@ priv struct Session {
     owner: Owner = Owner {}
     pending: Pending = Pending {}
     notice: str = ""
+    wake_failed: bool = false
+}
+
+// Keep the recovery action through fast refreshes. Drop it on actual
+// progress, completion, or a new successful worker launch.
+priv fn session_notice(mut session: Session, view: wire.Response) -> str {
+    let notice = std.mem.take(mut session.notice)
+    if !session.wake_failed { return notice }
+    if task_counts(view).active == 0 { session.wake_failed = false; return notice }
+    for job in view.jobs {
+        if job.state == "running" { session.wake_failed = false; return notice }
+    }
+    if !notice.is_empty() { return notice }
+    if session.owner.thread != 0 { "Task saved. Start the worker from your desktop." }
+    else { "Message saved. Ask the host to start the worker." }
 }
 
 priv struct State {
@@ -192,7 +207,6 @@ priv fn respond(mut state: State, head: Head, form: Form, now: u64) -> Page
         if view.role != "contributor" { fail .Forbidden }
         return Page { body: compose(view, state.sessions[i].csrf, Form { client: random_id()? }, "") }
     }
-    let page = Page { body: feed(view, state.sessions[i].csrf, state.sessions[i].notice, now, head.route) }
-    state.sessions[i].notice = ""
-    page
+    let notice = session_notice(mut state.sessions[i], view)
+    Page { body: feed(view, state.sessions[i].csrf, notice, now, head.route) }
 }
