@@ -34,7 +34,7 @@ SSH account permissions and thread permissions are separate. A normal shell logi
 
 Choose the Claude and Codex accounts you want on the desktop. Open **Mobile control** and check the thread and both logins. Select **Copy owner code** and paste it on your own phone within two minutes. This code works once. Generating a new code ends any earlier owner session or unused code. The phone cannot change the paired thread, provider accounts or the project's write setting.
 
-- **Write a message** to post a note or select agents. Review the exact text, providers and logins before starting agents. Only Codex can edit a writable project, and you must check the write permission on each confirmation.
+- Choose **Write a message** above the conversation to post a note or select agents. The editor stays open without refreshing. With no agents selected, **Send message** posts immediately. With agents selected, **Review request** opens a confirmation showing the text, providers and logins. Older browsers label both actions **Continue**. Only Codex can edit a writable project, and you must check the write permission on each confirmation.
 - Under a guest message, choose **Review & assign**. Select agents and check the full original request. Approving schedules work on that message without adding a copy. A repeated approval for the same message, agent and login cannot restart a previous task.
 - **Tasks** counts all queued and running tasks in this thread. The list shows up to 80 tasks, giving active work priority. If more are active, the page tells you how many are visible. More appear as tasks finish or you cancel them.
 - Pause the live view to inspect a task. Choose **Review cancellation** and confirm to return to **Tasks**. A running provider may take a few seconds to stop. Existing filesystem changes remain. Check the workspace and retry failed or interrupted tasks from the desktop.
@@ -64,7 +64,7 @@ The form accepts `buildpoint://HOST/TOKEN` or the raw 64-character lowercase hex
 
 The newest messages appear first. The live view refreshes every 12 seconds. While work is queued or running, a guest sees an active task count for this thread only. The count disappears when the work ends. Task details and controls stay with the owner. **Pause** holds the page still. **Show older messages** opens the preceding page. **Resume live** returns to the latest messages.
 
-A viewer can read only. A contributor can choose **Write a message** to open a separate composer that does not refresh while typing. Each message can contain up to 16 KiB in UTF-8. When the host allows it, the contributor can select Review, Navigator or both for a read-only local check. Leaving both unchecked sends just the message.
+A viewer can read only. A contributor can choose **Write a message** to open a separate composer that does not refresh while typing. Each message can contain up to 65,536 UTF-8 bytes. When the host allows it, the contributor can select Review, Navigator or both for a read-only local check. Leaving both unchecked sends just the message.
 
 The host must have `build-point-worker` and `build-point-core` installed beside `build-point-mobile` for local agent replies. If a worker cannot start, the message and queued job remain saved. The host can start the worker from the app.
 

@@ -111,7 +111,7 @@ priv fn archived_page(csrf: str) -> str {
 priv fn owner_choices(scope: Owner, selected: Vec<str>) -> str {
     let result = """
         <fieldset><legend>Agents</legend>
-        <p>Claude and Codex may send project data to their providers. Review and Navigator run locally.</p>
+        <p>Claude and Codex may send project data to their providers.</p>
         <div class="agents">
         """
     for agent in ["codex", "claude", "review", "navigator"] {

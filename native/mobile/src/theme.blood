@@ -81,7 +81,41 @@ priv fn theme() -> str {
     .consent{margin-bottom:16px;border-color:#775537}
     .button.stop{background:#ffab99;color:#370d04}
     .discard{text-align:center;margin:-12px 0 24px}
-    @media(max-width:390px){.agents{grid-template-columns:1fr}}
+    .reply{position:sticky;top:0;z-index:1;padding:calc(10px + env(safe-area-inset-top)) 0 8px;background:var(--bg)}
+    .reply+nav{padding-top:2px}
+    .reply~article,.reply~form,.reply~nav{scroll-margin-top:calc(74px + env(safe-area-inset-top))}
+    .delivery{margin:0 0 12px}
+    .send-note,.ask-agents{display:none}
+    @supports selector(form:has(input:checked)){
+      .message .fallback,.message .delivery{display:none}
+      .message:has(.agents input:checked) .ask-agents,.message:not(:has(.agents input:checked)) .send-note{display:block}
+    }
+    .message fieldset{margin-bottom:12px}
+    .agents .choice span{min-width:0}
+    .agents .choice:has(:checked){background:#222e22}
+    .message .agents{gap:8px;margin-top:10px}
+    .message .agents .choice{padding:10px 8px;gap:6px}
+    .message .agents em{margin-top:3px}
+    .message textarea{min-height:92px;field-sizing:content;max-height:50svh}
+    @media(max-width:520px){
+      .heading{padding-top:14px}
+      .heading h1{font-size:1.42rem;margin:3px 0 5px}
+      .compose.message{margin-top:14px}
+      .message textarea{padding:10px 12px;margin:6px 0 12px}
+      .tasks{margin-top:12px;padding:11px 13px}
+      .reply .button{min-height:46px}
+    }
+    @media(max-width:359px),(max-height:710px){
+      main{padding-inline:12px}
+      .heading{padding-top:8px}
+      .compose.message{margin-top:10px}
+      .message textarea{min-height:70px;height:76px;resize:vertical}
+      .message .agents{gap:6px;margin-top:6px}
+      .message .agents .choice{padding:7px 5px}
+      .message .choice em{font-size:.79rem}
+    }
+    @media(max-width:310px){.agents{grid-template-columns:1fr}}
+    @media(max-height:370px){.reply{position:static}}
     @media(max-width:279px){
       main{padding-inline:12px}
       header,nav{flex-wrap:wrap}

@@ -1,5 +1,28 @@
 namespace mobile
 
+test "Reply comes before the mobile transcript and opens a separate non-refreshing form" {
+    let view = wire.Response { thread: 4, role: "owner", title: "Follow <up>", active_tasks: 1 }
+    let scope = Owner { thread: 4, write: true, claude: "editor", codex: "work" }
+    let page = feed(view, "csrf", "", 1, .Feed, scope)
+    assert page.contains("Write a message") && page.contains("http-equiv")
+    let split = page.split_once("Write a message")?
+    assert split.before.contains("Tasks") && split.after.contains("Latest messages")
+    assert !page.contains("<textarea")
+    let form = compose(view, "csrf", Form { body: "A\n</textarea>" }, "", scope)
+    assert !form.contains("http-equiv") && form.contains("A\n&lt;/textarea&gt;")
+    assert form.contains("Follow &lt;up&gt;") && form.contains("Without agents")
+    assert form.contains("Review request") && form.contains("Send message")
+    assert theme().contains(".message:has(.agents input:checked) .ask-agents")
+    assert form.contains("work · Can edit files") && form.contains("editor · Read only")
+    assert form.contains("action=\"/mobile/send\"") && !form.contains("action=\"/mobile/confirm\"")
+    assert !form.contains(" checked") && form.contains("rows=\"4\"")
+    let guest = wire.Response { thread: 4, role: "viewer", title: "Follow up" }
+    assert !feed(guest, "csrf", "", 1, .Paused).contains("/mobile/compose")
+    guest.role = "contributor"
+    assert feed(guest, "csrf", "", 1, .Older).contains("Write a message")
+    assert !compose(guest, "csrf", Form {}, "").contains("name=\"codex\"")
+}
+
 test "A narrow paired thread gives the task summary its own row" {
     let view = wire.Response { thread: 9, role: "owner", active_tasks: 23,
         title: "Night review of step-free platform changes, accessible transfers and desk updates for train N734" }
