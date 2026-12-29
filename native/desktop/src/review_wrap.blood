@@ -55,8 +55,11 @@ priv fn review_sheet(s: State, mut v: ui.View<Msg>, width: f32, height: f32) nee
 }
 
 priv fn flow_columns(b: CodeBuffer, width: f32, cell: f32) -> u64 {
-    let inset = if b.patch.is_empty() { 0.0 } else { 76.0 }
-    review_columns(width - inset, cell)
+    if b.patch.is_empty() { return review_columns(width, cell) }
+    // The patch margin is a fixed width. Reserve the same pixels for
+    // input and paint plus one column for the caret on wrapped lines.
+    let room = (width - diff_gutter(width) - CODE_EDGE - 2.0) / std.num.max(cell, 1.0)
+    std.num.max(8.0, room - 1.0).to_u64()
 }
 
 priv fn flow_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, height: f32,

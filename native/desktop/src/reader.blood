@@ -9,6 +9,7 @@ priv struct Reader {
     project: u64 = 0
     path: str = ""
     diff: bool = false
+    overview: ReviewGroup = ReviewGroup {}
     comparison: str = ""
     hunks: Vec<u64> = []
     mode: str = ""
@@ -41,7 +42,8 @@ priv fn reader_allowed(s: State, serial: u64) -> bool {
     if s.thread != r.thread || guest(s) != r.shared || (guest(s) && !s.live) { return false }
     if r.project != 0 {
         return r.message == 0 && !guest(s) && r.project == s.project && s.files.project == r.project &&
-            !r.path.is_empty() && (r.buffer.read_only || file_authorized(s))
+            (!r.path.is_empty() || (multi_diff(r) && r.buffer.read_only)) &&
+            (r.buffer.read_only || file_authorized(s))
     }
     r.message != 0 && r.buffer.read_only && s.thread != 0 && s.snapshot.thread == s.thread
 }
@@ -104,9 +106,11 @@ priv fn quote_code(mut s: State, serial: u64) {
         return
     }
     let where = code_location(s.reader, pick.first, pick.last)
-    let source = s.reader.source.clone()
+    let source = review_source(s.reader, pick.first)
     let lang = if s.reader.language == "Code" { "" } else { s.reader.language.clone() }
+    let grouped = multi_diff(s.reader)
     insert_excerpt(mut s, Excerpt { source, where, lang }, pick.text)
+    if s.page == .Chat && grouped { s.expanded_draft = true }
 }
 
 priv struct Excerpt {
@@ -158,7 +162,9 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
             let first = code_index(b.rows, b.range.start()) + 1
             let last = code_index(b.rows, b.range.end() - 1) + 1
             let count = code_location(s.reader, first, last)
-            label(mut v, "selection", count, 13.0, PRIMARY, ui.FACE_MEDIUM)
+            let limit = if width < 520.0 { width - 244.0 } else if width < 810.0 { width - 431.0 } else { width - 623.0 }
+            let mark = fitted(mut v, count, std.num.max(64.0, limit), 13.0, ui.FACE_MEDIUM)
+            label(mut v, "selection", mark, 13.0, PRIMARY, ui.FACE_MEDIUM)
         } else {
             let count = if b.rows.len() == 1 { "1 line" } else { "${b.rows.len()} lines" }
             label(mut v, "size", count, 13.0, MUTED, ui.FACE_MEDIUM)

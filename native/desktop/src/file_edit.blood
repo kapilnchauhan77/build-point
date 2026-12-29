@@ -18,7 +18,7 @@ priv fn saving_file(s: State) -> bool {
 }
 
 priv fn navigates_away(msg: Msg) -> bool {
-    if msg is .Browse { action } { return action is .Compare | .ViewFile }
+    if msg is .Browse { action } { return action is .Compare | .ViewFile | .ReviewAll | .SingleDiff }
     msg is .RequestExit | .Back | .Show | .NewThread | .Cycle | .Open | .Project | .Share | .SearchProject |
         .Detail | .Join | .Leave | .QuoteCode | .ForkSource | .Archive | .InspectLink | .InspectSources | .SearchMessages
 }

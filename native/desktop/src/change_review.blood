@@ -1,0 +1,183 @@
+namespace studio
+
+// A review page never has a file version or undo authority. The file
+// headers are part of the selectable text and live at physical line numbers.
+priv struct ReviewSection {
+    path: str
+    first: u64
+}
+
+priv struct ReviewGroup {
+    sections: Vec<ReviewSection> = []
+    pages: Vec<u64> = []
+    total: u64 = 0
+}
+
+priv fn multi_diff(r: Reader) -> bool {
+    r.diff && r.path.is_empty() && r.project != 0 && !r.overview.sections.is_empty()
+}
+
+priv fn can_review_files(s: State) -> bool {
+    s.page == .Files && file_scope(s) && s.remote.is_empty() && !has_reference(s) && !s.deferred_archive &&
+        s.files.changes && !s.files.searching && s.files.data.ok && s.files.data.git &&
+        !s.files.waiting && s.files.queued.op.is_empty() && !file_indices(s.files).is_empty()
+}
+
+priv fn section_at(r: Reader, line: u64) -> u64 {
+    let index = 0u64
+    for i in 0..r.overview.sections.len() {
+        if r.overview.sections[i].first > line { break }
+        index = i
+    }
+    index
+}
+
+priv fn previous_group(r: Reader) -> u64 {
+    let n = r.overview.pages.len()
+    if n == 0 { 0u64 } else { r.overview.pages[n - 1] }
+}
+
+priv fn review_source(r: Reader, first: u64) -> str {
+    if !multi_diff(r) { return r.source.clone() }
+    let file = r.overview.sections[section_at(r, first)]
+    "${r.source} from ${file.path}"
+}
+
+priv fn current_section(r: Reader) -> u64 {
+    section_at(r, 1 + code_index(r.buffer.rows, r.buffer.range.start()))
+}
+
+priv fn request_group(mut s: State, mode: str, start: u64) {
+    if !file_scope(s) || !s.files.changes || has_reference(s) || s.deferred_archive ||
+        !s.remote.is_empty() || !s.files.queued.op.is_empty() || s.files.waiting || start == 0 { return }
+    if s.page == .Reader {
+        let r = s.reader
+        if !multi_diff(r) || !reader_allowed(s, s.serial) { return }
+        if start != 1 && (r.mode != mode || (r.next != start && previous_group(r) != start)) { return }
+    } else if !can_review_files(s) || start != 1 { return }
+    request_file(mut s, wire.ProjectRequest { op: "review", project: s.project, start, limit: 12,
+        mode: mode.clone(), query: s.files.filter.trim() })
+}
+
+priv fn inspect_change(mut s: State, serial: u64, index: u64) {
+    if !file_scope(s) || s.page != .Reader || !multi_diff(s.reader) || !reader_allowed(s, serial) ||
+        !s.files.queued.op.is_empty() || index != current_section(s.reader) { return }
+    let path = s.reader.overview.sections[index].path.clone()
+    request_file(mut s, wire.ProjectRequest { op: "diff", project: s.project, path, start: 1,
+        limit: 500, mode: s.reader.mode.clone() })
+}
+
+priv fn valid_group(q: wire.ProjectRequest, data: wire.ProjectResponse) -> bool {
+    if q.op != "review" || !q.path.is_empty() || q.start == 0 || !data.ok || !data.git || data.writable ||
+        !data.comparison.is_empty() || !data.hunks.is_empty() || data.restore.is_some() ||
+        !data.version.is_empty() || data.files.len() > 12 || data.lines.len() > 512 ||
+        data.files.is_empty() || data.lines.is_empty() || q.start > data.total ||
+        data.files.len() - 1 > data.total - q.start { return false }
+    if data.next > 0 && (data.next > data.total || data.next <= q.start || data.next - q.start != data.files.len()) {
+        return false
+    }
+    if data.next == 0 && data.files.len() - 1 != data.total - q.start { return false }
+    let seen = 0u64
+    let content = false
+    for row in data.lines {
+        if row.text.contains("\n") || row.text.contains("\0") { return false }
+        if row.kind == "file" {
+            if seen >= data.files.len() || (seen > 0 && !content) || row.text != data.files[seen].path ||
+                row.text.is_empty() || row.text.starts_with("/") || row.text.contains("\r") ||
+                data.files[seen].previous.contains("\n") || data.files[seen].previous.contains("\r") ||
+                data.files[seen].previous.contains("\0") ||
+                row.old != 0 || row.new != 0 { return false }
+            seen += 1
+            content = false
+        } else {
+            if seen == 0 { return false }
+            if row.kind != "context" && row.kind != "hunk" && row.kind != "add" && row.kind != "remove" &&
+                row.kind != "note" { return false }
+            content = true
+        }
+    }
+    content && seen == data.files.len()
+}
+
+priv fn read_group(mut s: State, q: wire.ProjectRequest, move data: wire.ProjectResponse) {
+    if !file_scope(s) || q.project != s.project || !s.files.changes || s.deferred_archive ||
+        s.files.filter.trim() != q.query || has_reference(s) || !s.remote.is_empty() ||
+        (s.page == .Reader && !multi_diff(s.reader)) { return }
+    if data.total == 0 && data.ok && data.lines.is_empty() {
+        s.notice = "No changes in that comparison."
+        return
+    }
+    if !valid_group(q, data) { s.notice = "Changes could not be grouped. Refresh the file list."; return }
+    let overview = ReviewGroup { total: data.total }
+    if s.page == .Reader && s.reader.mode == q.mode && q.start != 1 {
+        overview.pages = s.reader.overview.pages.clone()
+        if s.reader.next == q.start { overview.pages.push(s.reader.start) }
+        else if previous_group(s.reader) == q.start { overview.pages.truncate(overview.pages.len() - 1) }
+        else { return }
+    }
+    let text = std.text.Builder.new()
+    let patch: Vec<Margin> = []
+    for row in data.lines {
+        if !patch.is_empty() { text.push_str("\n") }
+        let kind: MarginKind = match row.kind {
+            "file" => .File, "add" => .Add, "remove" => .Remove, "context" => .Context, "hunk" => .Hunk, _ => .Note,
+        }
+        if kind == .File {
+            let file = data.files[overview.sections.len()]
+            overview.sections.push(ReviewSection { path: file.path.clone(), first: patch.len() + 1 })
+            text.push_str("File   ")
+            if !file.previous.is_empty() { text.push_str("${file.previous} → ") }
+        }
+        let sign = match kind { .Add => "+", .Remove => "-", .Context => " ", _ => "" }
+        text.push_str(sign)
+        text.push_str(row.text)
+        patch.push(Margin { old: row.old, new: row.new, kind })
+    }
+    let b = code_open(text.finish(), "review.diff", s.serial + 1)
+    if !b.supported || b.rows.len() != patch.len() {
+        s.notice = "Open a single file to review these changes."
+        return
+    }
+    b.patch = move patch
+    b.read_only = true
+    let end = q.start + data.files.len() - 1
+    let name = if data.total == 1 { "1 file" } else if data.total == data.files.len() { "${data.total} files" }
+        else { "${q.start}–$end of ${data.total}" }
+    let scope = match q.mode { "staged" => "Staged", "unstaged" => "Unstaged", _ => "Combined" }
+    s.serial += 1
+    s.reader = Reader { buffer: move b, thread: s.thread, project: s.project, title: "Changes  ·  $name",
+        source: "$scope changes", diff: true, overview: move overview, language: "diff", mode: q.mode.clone(),
+        back: .Files, start: q.start, next: data.next, added: data.added, removed: data.removed }
+    show(mut s, .Reader)
+    s.notice = data.note.clone()
+}
+
+priv fn group_toolbar(s: State, mut v: ui.View<Msg>, width: f32) {
+    let r = s.reader
+    let previous = previous_group(r)
+    let at = current_section(r)
+    let compact = width < 575.0
+    v.row("file-actions", ui.Box { h: .Fixed(34.0), align: .Center, gap: if compact { 3.0 } else { 6.0 } }) { mut v =>
+        comparison(mut v, r, "combined", "All", 40.0)
+        comparison(mut v, r, "staged", "Staged", 68.0)
+        comparison(mut v, r, "unstaged", "Unstaged", 85.0)
+        if width >= 590.0 {
+            let room = width - if previous > 0 || r.next > 0 { 438.0 } else { 380.0 }
+            let path = fitted(mut v, r.overview.sections[at].path, room, 13.0, code_face())
+            label(mut v, "path", path, 13.0, MUTED, code_face())
+        }
+        gap(mut v, "space")
+        if previous != 0 {
+            icon_button(mut v, "prev", "chevron-left", "Previous files",
+                .Browse(.Compare { mode: r.mode.clone(), start: previous }), .Plain, 28.0)
+        }
+        if r.next != 0 {
+            icon_button(mut v, "next", "chevron-right", "Next files",
+                .Browse(.Compare { mode: r.mode.clone(), start: r.next }), .Plain, 28.0)
+        }
+        let action = Msg.Browse(.SingleDiff { serial: s.serial, index: at })
+        if compact {
+            icon_button(mut v, "open", "file-diff", "Full diff for the selected file", move action, .Plain)
+        } else { command_button(mut v, "open", "file-diff", "Full diff", move action, .Plain, .Hug, 31.0, true) }
+    }
+}

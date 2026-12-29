@@ -118,7 +118,14 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
             }
         }
         gap(mut v, "space")
-        if n != 0 && !loading {
+        if can_review_files(s) {
+            if width >= 600.0 {
+                label(mut v, "keys", "Enter to open one file", 12.5, SUBTLE)
+            }
+            command_button(mut v, "review-page", "file-diff", if width < 475.0 { "Review" }
+                else if files.filter.trim().is_empty() { "Review together" } else { "Review matches" },
+                .Browse(.ReviewAll(s.file_stamp)), .Active, .Hug, 28.0)
+        } else if n != 0 && !loading {
             label(mut v, "keys", if changed { "↑ ↓ to select    Enter to review" }
                 else { "↑ ↓ to select    Enter to open" }, 12.5, SUBTLE)
         }

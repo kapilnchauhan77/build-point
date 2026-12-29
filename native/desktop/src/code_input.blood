@@ -38,7 +38,7 @@ priv fn code_query_id(parent: ui.Id) -> ui.Id { parent.child("code").child("find
 priv fn code_frame(b: CodeBuffer, width: f32, height: f32, cell: f32) -> CodeFrame {
     let n = b.rows.len()
     let digits = std.num.max(2u64, "$n".len())
-    let gutter = if b.patch.is_empty() { digits.to_f32() * cell + 32.0 } else { 108.0 }
+    let gutter = if b.patch.is_empty() { digits.to_f32() * cell + 32.0 } else { diff_gutter(width) }
     let cols = std.num.max(1u64, (std.num.max(0.0, width - gutter - CODE_EDGE - 2.0) / cell).to_u64())
     let rows = std.num.max(1u64, (std.num.max(0.0, height - CODE_TOP - CODE_EDGE) / CODE_LINE).to_u64())
     let active = code_active(b)

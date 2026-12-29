@@ -1,0 +1,118 @@
+namespace studio
+
+priv fn review_sample() -> State {
+    let s = sample_project(true)
+    event(mut s, .Browse(.Switch(true)))
+    let r = wire.ProjectResponse { ok: true, git: true, total: 3, files: [
+        wire.ProjectFile { path: "day/cart.ts" }, wire.ProjectFile { path: "day/order.ts" },
+        wire.ProjectFile { path: "night/view.ts" }] }
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(r))
+    assert can_review_files(s)
+    s
+}
+
+priv fn group_sample() -> wire.ProjectResponse {
+    wire.ProjectResponse { ok: true, git: true, total: 2, added: 2, removed: 1, files: [
+        wire.ProjectFile { path: "day/cart.ts" }, wire.ProjectFile { path: "day/order.ts" }],
+        lines: [wire.ProjectLine { kind: "file", text: "day/cart.ts" },
+            wire.ProjectLine { kind: "hunk", text: "@@ -3 +3 @@" },
+            wire.ProjectLine { kind: "remove", old: 3, text: "let n = 2" },
+            wire.ProjectLine { kind: "add", new: 3, text: "let n = 9" },
+            wire.ProjectLine { kind: "file", text: "day/order.ts" },
+            wire.ProjectLine { kind: "hunk", text: "@@ -0,0 +1 @@" },
+            wire.ProjectLine { kind: "add", new: 1, text: "assert(n == 9)" }] }
+}
+
+test "review together preserves file attribution and selection without granting edits, posting or sending" {
+    let s = review_sample()
+    s.draft = "Check the price"
+    event(mut s, .Browse(.Filter("day/")))
+    event(mut s, .Browse(.ReviewAll(s.file_stamp)))
+    let q = s.files.queued
+    assert q.op == "review" && q.path.is_empty() && q.query == "day/" && q.start == 1
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(group_sample()))
+    assert s.page == .Reader && reader_allowed(s, s.serial) && multi_diff(s.reader) && !file_authorized(s)
+    assert s.reader.buffer.read_only && s.reader.path.is_empty() && s.reader.buffer.rows.len() == 7
+    assert s.reader.comparison.is_empty() && active_hunk(s) == 0 && !can_split(s)
+    let sn = s.serial
+    event(mut s, .BeginEdit(sn))
+    event(mut s, .Browse(.ViewFile))
+    event(mut s, .Browse(.UndoHunk { serial: sn, hunk: 2 }))
+    assert s.reader.buffer.read_only && s.files.queued.op.is_empty()
+    assert code_location(s.reader, 3, 4) == "old 3 → new 3"
+    assert code_location(s.reader, 4, 7) == "2 files"
+    assert review_source(s.reader, 4).contains("day/cart.ts")
+    assert review_source(s.reader, 7).contains("day/order.ts")
+    assert code_destination(s.reader.buffer, 1).is_none()
+    assert code_destination(s.reader.buffer, 3) == .Some(3u64)
+    s.reader.buffer.range = code_caret(s.reader.buffer.rows[5].start)
+    assert code_destination(s.reader.buffer, 3).is_none()
+    assert code_destination(s.reader.buffer, 1) == .Some(6u64)
+    assert code_address(s.reader.buffer, "1-3").is_none()
+    let compact = code_frame(s.reader.buffer, 360.0, 470.0, 8.0)
+    let full = code_frame(s.reader.buffer, 710.0, 470.0, 8.0)
+    assert compact.gutter < full.gutter && flow_columns(s.reader.buffer, 360.0, 8.0) + 1 == compact.cols
+    s.reader.buffer.range = ui.FieldSelection { anchor: s.reader.buffer.rows[3].start, caret: s.reader.buffer.doc.len() }
+    event(mut s, .QuoteCode(sn))
+    assert s.page == .Chat && s.expanded_draft && s.pending.op.is_empty() && s.targets.is_empty()
+    assert s.draft.starts_with("Check the price") && s.draft.contains("day/cart.ts") && s.draft.contains("day/order.ts")
+    assert s.draft.contains("+let n = 9") && s.draft.contains("+assert(n == 9)") && !s.draft.contains("-let n = 2")
+    compose_edit(mut s, s.thread, .Undo)
+    assert s.draft == "Check the price"
+}
+
+test "review paging keeps actual file boundaries and a stale request cannot switch to another path" {
+    let s = review_sample()
+    event(mut s, .Browse(.ReviewAll(s.file_stamp)))
+    let d = group_sample()
+    d.next = 3
+    d.total = 5
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(d))
+    event(mut s, .Browse(.Compare { mode: "combined", start: 4 }))
+    assert s.files.queued.op.is_empty()
+    event(mut s, .Browse(.Compare { mode: "combined", start: 3 }))
+    assert s.files.queued.op == "review" && s.files.queued.start == 3
+    d.next = 5
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(d))
+    assert previous_group(s.reader) == 1 && s.reader.start == 3
+    let late = s.serial
+    event(mut s, .Browse(.Compare { mode: "combined", start: 1 }))
+    d.next = 3
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(d))
+    assert previous_group(s.reader) == 0
+    event(mut s, .Browse(.SingleDiff { serial: late, index: 0 }))
+    assert s.files.queued.op.is_empty()
+    s.reader.buffer.range = ui.FieldSelection { anchor: s.reader.buffer.doc.len(), caret: s.reader.buffer.doc.len() }
+    event(mut s, .Browse(.SingleDiff { serial: s.serial, index: 0 }))
+    assert s.files.queued.op.is_empty()
+    event(mut s, .Browse(.SingleDiff { serial: s.serial, index: 1 }))
+    assert s.files.queued.op == "diff" && s.files.queued.path == "day/order.ts"
+}
+
+test "grouped review refuses guests, invalid headers, write metadata and replies after leaving the file list" {
+    let s = review_sample()
+    s.token = "guest"
+    assert !can_review_files(s)
+    event(mut s, .Browse(.ReviewAll(s.file_stamp)))
+    assert s.files.queued.op.is_empty()
+    s.token = ""
+    event(mut s, .Browse(.ReviewAll(s.file_stamp)))
+    let task = configure(s, "browse")
+    let q = s.files.queued.clone()
+    let d = group_sample()
+    assert valid_group(q, d)
+    d.lines[0].text = "other-file.ts"
+    assert !valid_group(q, d)
+    d = group_sample()
+    d.writable = true
+    assert !valid_group(q, d)
+    d.writable = false
+    d.lines[3].text = "inject\nnext"
+    assert !valid_group(q, d)
+    d = group_sample()
+    d.next = 1
+    assert !valid_group(q, d)
+    event(mut s, .Back)
+    browse_reply(mut s, task, std.json.encode(group_sample()))
+    assert s.page == .Chat && s.reader.project == 0 && s.draft.is_empty()
+}

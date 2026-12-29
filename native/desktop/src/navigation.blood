@@ -268,6 +268,9 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     }
     if s.project != 0 { v.key(.Char('f'), ui.Mods { cmd: true, shift: true }, .SearchProject) }
     if s.page == .Files {
+        if can_review_files(s) {
+            v.key(.Char('d'), ui.Mods { cmd: true, shift: true }, .Browse(.ReviewAll(s.file_stamp)))
+        }
         v.key(.Down, ui.Mods {}, .Browse(.Move(true)))
         v.key(.Up, ui.Mods {}, .Browse(.Move(false)))
         v.key(.Enter, ui.Mods {}, .Browse(.Activate))

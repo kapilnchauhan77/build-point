@@ -62,7 +62,7 @@ priv fn fork_source(mut s: State, serial: u64, mut cmds: ui.Cmds<Msg>) {
     let .Some(pick) = code_pick(s.reader.buffer) else { return }
     let where = code_location(s.reader, pick.first, pick.last)
     let lang = if s.reader.language == "Code" { "" } else { s.reader.language.clone() }
-    let label = Excerpt { source: s.reader.source.clone(), where, lang }
+    let label = Excerpt { source: review_source(s.reader, pick.first), where, lang }
     prepare_excerpt(mut s, label, pick.text, mut cmds)
 }
 

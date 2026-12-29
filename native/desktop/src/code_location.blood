@@ -8,7 +8,16 @@ priv fn code_destination(b: CodeBuffer, line: u64) -> Option<u64> {
         if line > b.rows.len() { return .None }
         return .Some(line - 1)
     }
-    for i in 0..std.num.min(b.rows.len(), b.patch.len()) {
+    let n = std.num.min(b.rows.len(), b.patch.len())
+    let first = 0u64
+    if n != 0 && b.patch[0].kind == .File {
+        // A grouped review can show the same line number in many files.
+        // Both ends of a range belong to the selected file.
+        first = std.num.min(code_index(b.rows, b.range.start()), n - 1)
+        while first > 0 && b.patch[first].kind != .File { first -= 1 }
+    }
+    for i in first..n {
+        if b.patch[i].kind == .File && i > first { break }
         if b.patch[i].new == line { return .Some(i) }
     }
     .None
@@ -81,7 +90,8 @@ priv fn code_location_bar(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: 
     v.row("location", ui.Box { h: .Fixed(42.0), style: pane, pad: ui.Insets.xy(8.0, 4.0), gap: 6.0, align: .Center }) { mut v =>
         let spec = field(mut v, .Fill, 32.0)
         let query = ui.TextField { value: b.location.value.clone(), selection: b.location.selection, rev: b.location.rev }
-        let hint = if !b.patch.is_empty() { "New line in this diff" } else { "Line, line:column or range" }
+        let hint = if !b.patch.is_empty() && b.patch[0].kind == .File { "New line in this file" }
+            else if !b.patch.is_empty() { "New line in this diff" } else { "Line, line:column or range" }
         let right = if width >= 500.0 { 320.0 } else { 139.0 }
         query.layout(host, ui.FieldFont { size: 14.0, face: ui.FACE_REGULAR }, std.num.max(24.0, width - right))
         v.text_field("position", hint, query, spec,

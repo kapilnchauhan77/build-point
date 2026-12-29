@@ -128,6 +128,7 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) {
         if s.page != .Chat {
             body -= 38.0
             body -= checks_width(s)
+            if file_scope(s) && can_post(s) { body -= 40.0 }
         } else {
             body -= if guest(s) { 190.0 } else if s.thread == 0 { 230.0 }
                 else if available < 435.0 { 150.0 } else { 228.0 }

@@ -1,21 +1,33 @@
 namespace studio
 
 @derive(Copy, Eq)
-priv enum MarginKind { Context, Add, Remove, Hunk, Note }
+priv enum MarginKind { Context, Add, Remove, Hunk, Note, File }
 
 @derive(Copy)
 priv struct Margin { old: u64, new: u64, kind: MarginKind }
+
+priv fn diff_gutter(width: f32) -> f32 {
+    if width < 535.0 { 60.0 } else { 108.0 }
+}
 
 priv fn patch_margin(mut v: ui.View<Msg>, f: CodeFrame, m: Margin, y: f32, font: ui.Font) {
     let ink = match m.kind {
         .Add => PRIMARY, .Remove => DANGER, .Hunk => BLUE, _ => SUBTLE,
     }
     let bg = match m.kind {
-        .Add => 0x172f27u32, .Remove => 0x371e24u32, .Hunk => 0x19283du32, _ => 0u32,
+        .Add => 0x172f27u32, .Remove => 0x371e24u32, .Hunk => 0x19283du32, .File => 0x253341u32, _ => 0u32,
     }
     if bg != 0 {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, f.width - CODE_EDGE, CODE_LINE),
             fill: rgb(bg) })
+    }
+    if f.width < 535.0 {
+        let number = if m.new != 0 { m.new } else { m.old }
+        if number > 0 {
+            let _ = v.paint_text("$number", ui.PaintText { at: ui.Rect.new(0.0, y, 47.0, CODE_LINE),
+                font, color: rgb(ink) })
+        }
+        return
     }
     if m.old != 0 {
         let _ = v.paint_text("${m.old}", ui.PaintText { at: ui.Rect.new(0.0, y, 41.0, CODE_LINE),
@@ -30,6 +42,10 @@ priv fn patch_margin(mut v: ui.View<Msg>, f: CodeFrame, m: Margin, y: f32, font:
 priv fn code_location(r: Reader, first: u64, last: u64) -> str {
     if !r.diff {
         return if first == last { "line $first" } else { "lines $first–$last" }
+    }
+    if multi_diff(r) {
+        let files = section_at(r, last) - section_at(r, first) + 1
+        if files > 1 { return "$files files" }
     }
     let a = 0u64
     let z = 0u64
@@ -117,6 +133,7 @@ priv fn comparison(mut v: ui.View<Msg>, r: Reader, key: str, text: str, width: f
 
 priv fn project_toolbar(s: State, mut v: ui.View<Msg>, width: f32) {
     let r = s.reader
+    if multi_diff(r) { group_toolbar(s, mut v, width); return }
     v.row("file-actions", ui.Box { h: .Fixed(34.0), align: .Center, gap: 5.0 }) { mut v =>
         if r.diff {
             let undo = active_hunk(s)

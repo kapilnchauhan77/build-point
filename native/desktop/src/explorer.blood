@@ -21,6 +21,8 @@ priv struct Explorer {
 }
 
 priv enum FileAction {
+    ReviewAll { stamp: u64 }
+    SingleDiff { serial: u64, index: u64 }
     FindUses { pick: UseSelection }
     Search, MatchCase, PathFilter { text: str }
     Switch { changes: bool }
@@ -38,7 +40,7 @@ priv enum FileAction {
 priv fn file_scope(s: State) -> bool {
     if guest(s) || s.ended || s.project == 0 || s.files.project != s.project { return false }
     if s.page == .Files { return true }
-    s.page == .Reader && s.reader.project == s.project && !s.reader.path.is_empty()
+    s.page == .Reader && s.reader.project == s.project && (!s.reader.path.is_empty() || multi_diff(s.reader))
 }
 
 priv fn file_search_id() -> ui.Id { chat_id().child("filter").child("query") }
@@ -114,6 +116,14 @@ priv fn open_file_row(mut s: State, slot: u64, stamp: u64) {
 
 priv fn file_action(mut s: State, move action: FileAction, mut cmds: ui.Cmds<Msg>) {
     if !file_scope(s) { return }
+    if action is .ReviewAll { stamp } {
+        if stamp == s.file_stamp && can_review_files(s) { request_group(mut s, "combined", 1) }
+        return
+    }
+    if action is .SingleDiff { serial, index } {
+        inspect_change(mut s, serial, index)
+        return
+    }
     if action is .FindUses { pick } { find_uses(mut s, pick, mut cmds); return }
     if action is .UndoHunk { serial, hunk } { prepare_undo(mut s, serial, hunk); return }
     if action is .Focus {
@@ -123,12 +133,13 @@ priv fn file_action(mut s: State, move action: FileAction, mut cmds: ui.Cmds<Msg
     }
     if action is .Compare { mode, start } {
         if s.page != .Reader || (mode != "combined" && mode != "staged" && mode != "unstaged") { return }
+        if multi_diff(s.reader) { request_group(mut s, mode, start); return }
         request_file(mut s, wire.ProjectRequest { op: "diff", project: s.project, path: s.reader.path.clone(),
             mode: mode.clone(), start: std.num.max(1u64, start), limit: 500 })
         return
     }
     if action is .ViewFile {
-        if s.page != .Reader { return }
+        if s.page != .Reader || multi_diff(s.reader) { return }
         request_file(mut s, wire.ProjectRequest { op: "open", project: s.project, path: s.reader.path.clone() })
         return
     }
@@ -228,6 +239,8 @@ priv fn browse_reply(mut s: State, task: Task, raw: str) {
                 if s.files.data.matches[i].path != s.reference.path { s.files.cursor = i; break }
             }
         }
+    } else if q.op == "review" {
+        read_group(mut s, q, move data)
     } else if q.op == "open" || q.op == "diff" {
         if !q.snapshot.is_empty() && !matching_hit(s.files, q, data) {
             s.notice = "The file has changed. Search again before opening it."
