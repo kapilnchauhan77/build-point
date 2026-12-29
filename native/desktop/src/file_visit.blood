@@ -1,6 +1,6 @@
 namespace studio
 
-// Remember one position in the current local thread. Never retain the file
+// Remember two positions in the current local thread. Never retain the file
 // body, an edit history or write authority in the prompt. On each return the
 // ordinary project helper must open the file anew.
 priv struct FileVisit {
@@ -29,11 +29,28 @@ priv fn visit_content(b: CodeBuffer) -> str {
     std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
 }
 
-priv fn file_visit_valid(s: State) -> bool {
-    let mark = s.recent_file
+priv fn file_visit_scope(s: State, mark: FileVisit) -> bool {
     mark.serial != 0 && !mark.path.is_empty() && !s.ended && !guest(s) && s.remote.is_empty() &&
         !s.deferred_archive && s.thread != 0 && mark.owner == s.me && current_visit(s) == mark.visit &&
-        !mark.folder.is_empty() && mark.folder == current_folder(s)
+        !mark.folder.is_empty() && mark.folder == current_folder(s) && active_visit(s.catalog, mark.visit) &&
+        (s.snapshot.role.is_empty() || s.snapshot.role == "owner")
+}
+
+priv fn file_visit_valid(s: State) -> bool { file_visit_scope(s, s.recent_file) }
+
+priv fn forget_file_visits(mut s: State) {
+    s.recent_file = FileVisit {}
+    s.alternate_file = FileVisit {}
+    if s.files.recall { stop_browse(mut s) }
+}
+
+priv fn remember_file_visit(mut s: State, move mark: FileVisit) {
+    if !file_visit_scope(s, mark) { return }
+    if !file_visit_valid(s) { forget_file_visits(mut s) }
+    if s.recent_file.path != mark.path {
+        s.alternate_file = std.mem.replace(mut s.recent_file, FileVisit {})
+    }
+    s.recent_file = move mark
 }
 
 priv fn source_visit(s: State, r: Reader) -> FileVisit {
@@ -53,7 +70,7 @@ priv fn source_visit(s: State, r: Reader) -> FileVisit {
 
 priv fn park_file(mut s: State) {
     let mark = source_visit(s, s.reader)
-    if mark.serial != 0 { s.recent_file = move mark }
+    remember_file_visit(mut s, move mark)
 }
 
 priv fn can_return_file(s: State) -> bool {
@@ -70,8 +87,12 @@ priv fn reopen_source(mut s: State, serial: u64) {
     if serial != s.recent_file.serial || !can_return_file(s) || locked(s) || s.nav.drawer || s.nav.search ||
         !s.aux.peer.is_empty() || !s.aux.queued.is_empty() || !s.editor.marked.is_empty() ||
         !active_visit(s.catalog, current_visit(s)) { return }
-    let path = s.recent_file.path.clone()
     show(mut s, .Files)
+    request_visit(mut s)
+}
+
+priv fn request_visit(mut s: State) {
+    let path = s.recent_file.path.clone()
     request_file(mut s, wire.ProjectRequest { op: "open", project: s.project, path: move path })
     if s.files.queued.op == "open" {
         s.files.recall = true
@@ -86,7 +107,13 @@ priv fn restore_file_position(mut s: State) {
     let b = s.reader.buffer
     if mark.content != visit_content(b) || mark.range.end() > b.doc.len() || mark.top > b.doc.len() {
         s.notice = "File changed on disk. Review the latest copy."
-        s.recent_file = FileVisit {}
+        // A previous Files filter can include a line suffix. A fresh copy
+        // with a different digest must not inherit even that selection.
+        code_move(mut s.reader.buffer, 0, false)
+        s.reader.buffer.first = 0
+        s.reader.buffer.center_jump = false
+        s.reader.top = 0
+        s.recent_file = std.mem.replace(mut s.alternate_file, FileVisit {})
         return
     }
     s.reader.buffer.range = mark.range
@@ -123,4 +150,55 @@ priv fn file_visit_button(s: State, mut v: ui.View<Msg>, width: f32) {
         command_button(mut v, "resume-file", "file-code", "$file$suffix", move open, .Plain, .Fixed(width - 8.0), 31.0, true)
         v.describe(0u8, tip)
     }
+}
+
+// A fresh open from Files leaves the last position in recent_file. A
+// resumed source already occupies that slot, so use the other one.
+priv fn other_file(s: State) -> Option<FileVisit> {
+    if s.page != .Reader || !file_scope(s) || !reader_allowed(s, s.serial) || s.reader.diff ||
+        s.reader.path.is_empty() || !s.reader.buffer.supported || s.reference.buffer.serial != 0 ||
+        !file_visit_valid(s) { return .None }
+    if s.recent_file.path != s.reader.path { return .Some(s.recent_file.clone()) }
+    if file_visit_scope(s, s.alternate_file) && s.alternate_file.path != s.reader.path {
+        return .Some(s.alternate_file.clone())
+    }
+    .None
+}
+
+priv fn source_switch_ready(s: State) -> bool {
+    s.live && !locked(s) && !s.nav.drawer && !s.nav.search && !s.aux.running && s.aux.peer.is_empty() &&
+        s.aux.queued.is_empty() && s.files.queued.op.is_empty() && !s.files.waiting && s.resume_after.is_none() &&
+        !file_dirty(s) && !saving_file(s) && s.editor.marked.is_empty() && s.reader.buffer.mark.is_empty() &&
+        !s.reader.buffer.finding && !s.reader.buffer.locating && s.reader.buffer.drag == .Idle
+}
+
+priv fn switch_source(mut s: State, serial: u64, target: u64) {
+    if s.serial != serial || !source_switch_ready(s) { return }
+    let .Some(mark) = other_file(s) else { return }
+    if mark.serial != target { return }
+    // Leaving Reader captures its latest clean position. Promote the target
+    // before the usual fresh helper read, retaining the source for return.
+    show(mut s, .Files)
+    remember_file_visit(mut s, move mark)
+    request_visit(mut s)
+}
+
+priv fn switch_file_button(s: State, mut v: ui.View<Msg>, mark: FileVisit, width: f32) {
+    let enabled = source_switch_ready(s)
+    let tip = if file_dirty(s) { "Save edits to switch to ${mark.path}" }
+        else { "Switch to ${mark.path}:${mark.line} · ${shortcut("Shift+O")}" }
+    let named = width >= 80.0
+    let style = button_style(mut v, .Plain, named)
+    let ink = if enabled { TEXT } else { SUBTLE }
+    v.row("switch-file", ui.Box { style, w: .Fixed(if named { width - 8.0 } else { 31.0 }),
+        h: .Fixed(31.0), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+        icon(mut v, "glyph", "files", 15.0, ink)
+        if named {
+            let path = std.path.file_name(mark.path) ?? mark.path.clone()
+            let file = fitted(mut v, path, width - 44.0, 12.5, ui.FACE_SEMIBOLD)
+            label(mut v, "name", file, 12.5, ink, ui.FACE_SEMIBOLD)
+        }
+    }
+    if enabled { click(mut v, tip, .SwitchFile { serial: s.serial, target: mark.serial }) }
+    else { v.describe(ui.DISABLED, tip) }
 }

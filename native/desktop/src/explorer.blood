@@ -202,8 +202,10 @@ priv fn current_browse(s: State, task: Task) -> bool {
 priv fn browse_failed(mut s: State, task: Task) {
     if !current_browse(s, task) { return }
     let writing = saving_file(s)
+    let recall = s.files.recall
     s.resume_after = .None
     stop_browse(mut s)
+    if recall { forget_file_visits(mut s) }
     s.notice = if writing { "Save couldn’t be confirmed. Copy your edits before reloading." }
         else { "Couldn’t read the project. Refresh to try again." }
 }
@@ -219,9 +221,11 @@ priv fn browse_reply(mut s: State, task: Task, raw: str) {
     let recall = s.files.recall
     stop_browse(mut s)
     if recall {
-        if !file_visit_valid(s) || q.op != "open" || q.path != s.recent_file.path ||
-            !active_visit(s.catalog, current_visit(s)) { return }
-        if !data.ok { s.recent_file = FileVisit {} }
+        if !file_visit_valid(s) || q.op != "open" || q.path != s.recent_file.path {
+            forget_file_visits(mut s)
+            return
+        }
+        if !data.ok { forget_file_visits(mut s) }
     }
     if !data.ok { s.resume_after = .None; s.notice = data.error.clone(); return }
     if q.op == "diff" && q.hunk > 0 { apply_undo_preview(mut s, q, move data); return }

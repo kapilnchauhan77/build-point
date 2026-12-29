@@ -9,7 +9,7 @@ priv enum Msg {
     ReviewFileCheck { serial: u64 }
     RequestExit, KeepEditing, DiscardFile, ResumeAfterSave
     BeginEdit { serial: u64 }, SaveFile { serial: u64 }
-    ResumeFile { serial: u64 }
+    ResumeFile { serial: u64 }, SwitchFile { serial: u64, target: u64 }
     Browse { action: FileAction }, SearchProject
     SearchMessages { text: str }, Search { action: SearchAction }
     Context { action: ContextAction }
@@ -68,6 +68,7 @@ priv struct State {
     context_version: u64 = 0
     reader: Reader = Reader {}
     recent_file: FileVisit = FileVisit {}
+    alternate_file: FileVisit = FileVisit {}
     reference: Reader = Reader {}
     review: TextReview = TextReview {}
     handoff: Handoff = Handoff {}
@@ -373,7 +374,7 @@ priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
         if s.project != project || !command_scope(s) { s.recent_command = ProjectCommand {} }
         s.visit_pending = false
-        s.recent_file = FileVisit {}
+        forget_file_visits(mut s)
         s.reference = Reader {}
         forget_check(mut s)
         s.handoff = Handoff {}
@@ -425,7 +426,7 @@ priv fn switch_to(mut s: State, project: u64, thread_id: u64, visit: bool = true
 // message, naming a new project, or waiting for a background read.
 priv fn close_archived(mut s: State) {
     s.recent_command = ProjectCommand {}
-    s.recent_file = FileVisit {}
+    forget_file_visits(mut s)
     forget_check(mut s)
     if s.page == .Reader && s.reader.project != 0 {
         s.deferred_archive = true
@@ -440,7 +441,7 @@ priv fn close_archived(mut s: State) {
 
 priv fn leave(mut s: State) {
     s.recent_command = ProjectCommand {}
-    s.recent_file = FileVisit {}
+    forget_file_visits(mut s)
     close_context(mut s)
     forget_messages(mut s)
     // Erase the guest context before returning to local threads, even when
@@ -595,6 +596,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .BeginEdit { serial } => begin_edit(mut s, serial, mut cmds),
         .SaveFile { serial } => save_file(mut s, serial),
         .ResumeFile { serial } => reopen_source(mut s, serial),
+        .SwitchFile { serial, target } => switch_source(mut s, serial, target),
         .KeepEditing => keep_editing(mut s, mut cmds),
         .DiscardFile => discard_edits(mut s, mut cmds),
         .ResumeAfterSave => resume_after_save(mut s, mut cmds),

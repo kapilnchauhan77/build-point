@@ -1,0 +1,123 @@
+namespace studio
+
+priv fn two_source_sample() -> State {
+    let s = visit_sample()
+    event(mut s, .BeginEdit(s.serial))
+    show(mut s, .Files)
+    assert s.recent_file.path == "src/long-style-reference.tsv"
+    let q = wire.ProjectRequest { op: "open", project: 8, path: "test/service.test.ts" }
+    read_project(mut s, q, wire.ProjectResponse { ok: true, text: "case\nassert sample\n", writable: true,
+        version: "c".repeat(64) })
+    s.reader.buffer.range = ui.FieldSelection { anchor: 5, caret: 11 }
+    s
+}
+
+test "source pair • two local positions alternate on fresh opens and Chat still returns to the last source" {
+    let s = two_source_sample()
+    let from = s.serial
+    let dest = s.recent_file.serial
+    event(mut s, .SwitchFile { serial: from, target: dest })
+    assert s.page == .Files && s.files.recall && s.alternate_file.serial == from
+    visit_reply(mut s, "row\tstyle\n2\tété\n3\tplain\n", false)
+    assert s.reader.buffer.range.anchor == 17 && s.reader.buffer.range.caret == 12
+    assert s.reader.buffer.manual && !s.reader.wrapping && s.reader.top == 10 && s.reader.buffer.read_only
+    event(mut s, .SwitchFile { serial: from, target: dest })
+    assert s.page == .Reader && !s.files.recall
+    event(mut s, .SwitchFile { serial: s.serial, target: from })
+    assert s.files.recall && s.files.queued.op == "open" && s.files.queued.path == "test/service.test.ts"
+    assert s.files.queued.text.is_none() && s.reader.buffer.doc.len() == 0
+    let reply = wire.ProjectResponse { ok: true, text: "case\nassert sample\n", version: "d".repeat(64) }
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(reply))
+    assert s.reader.buffer.range.anchor == 5 && s.reader.buffer.range.caret == 11
+    show(mut s, .Chat)
+    assert s.draft == "Use the shared style guide." && can_return_file(s)
+    assert s.recent_file.path == "test/service.test.ts" && s.alternate_file.path == "src/long-style-reference.tsv"
+    event(mut s, .ResumeFile(s.recent_file.serial))
+    assert s.files.queued.path == "test/service.test.ts" && s.files.recall && s.pending.op.is_empty()
+}
+
+test "source pair • source switch rejects stale actions, dirty buffers, IME, references and helpers" {
+    for mode in 0..15 {
+        let s = two_source_sample()
+        let target = s.recent_file.serial
+        let from = s.serial
+        if mode == 0 { from += 1 }
+        if mode == 1 { target += 1 }
+        if mode == 2 { s.reader.buffer.mark = "ni" }
+        if mode == 3 { s.editor.marked = "ni" }
+        if mode == 4 { s.reader.buffer.finding = true }
+        if mode == 5 { s.aux.running = true }
+        if mode == 6 { s.aux.queued = "another" }
+        if mode == 7 { s.nav.search = true }
+        if mode == 8 { s.busy = "post" }
+        if mode == 9 { s.remote = "other" }
+        if mode == 10 { s.token = "guest" }
+        if mode == 11 { s.me = "other" }
+        if mode == 12 { s.live = false }
+        if mode == 13 { s.reader.buffer.read_only = false; s.reader.saved = "previous"; assert file_dirty(s) }
+        if mode == 14 { s.files.waiting = true }
+        event(mut s, .SwitchFile { serial: from, target })
+        assert s.page == .Reader && !s.files.recall && s.reader.buffer.range.anchor == 5
+        assert s.reader.buffer.doc.text() == "case\nassert sample\n"
+    }
+    let split = visit_split_sample()
+    assert other_file(split).is_none()
+    event(mut split, .SwitchFile { serial: split.serial, target: split.recent_file.serial })
+    assert split.page == .Reader && has_reference(split) && !split.files.recall
+}
+
+test "source pair • both source positions expire on scope changes, revoked access and stale replies" {
+    for mode in 0..8 {
+        let s = two_source_sample()
+        event(mut s, .SwitchFile { serial: s.serial, target: s.recent_file.serial })
+        assert s.files.recall && s.alternate_file.serial != 0
+        let task = configure(s, "browse")
+        if mode == 0 { close_archived(mut s) }
+        if mode == 1 { select_thread(mut s, 8, 9) }
+        if mode == 2 { let _ = apply_snapshot(mut s, wire.Response { ok: true, thread: 4, project: 8, role: "viewer" }) }
+        if mode == 3 || mode == 4 {
+            let catalog = s.catalog.clone()
+            if mode == 3 { catalog.projects[0].path = "/elsewhere" } else { catalog.projects[0].write = false }
+            apply_catalog(mut s, move catalog)
+        }
+        if mode == 5 { s.me = "other" }
+        if mode == 6 { browse_failed(mut s, task) }
+        if mode == 7 { browse_reply(mut s, task, std.json.encode(wire.ProjectResponse { ok: false, error: "Denied" })) }
+        browse_reply(mut s, task, std.json.encode(wire.ProjectResponse { ok: true, text: "late reply" }))
+        assert s.recent_file.serial == 0 && s.alternate_file.serial == 0 && !s.files.recall
+        assert s.page != .Reader && s.reader.buffer.doc.len() == 0
+    }
+    let changed = two_source_sample()
+    event(mut changed, .SwitchFile { serial: changed.serial, target: changed.recent_file.serial })
+    visit_reply(mut changed, "changed on disk\n", true)
+    assert changed.reader.buffer.read_only && changed.reader.buffer.range.empty() && changed.reader.top == 0
+    assert changed.notice.contains("changed") && changed.recent_file.path == "test/service.test.ts"
+}
+
+test "source pair • the switch button and shortcut fit beside the title, Checks and Thread" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 941.0, 1280.0] {
+            let s = two_source_sample()
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let header = ui.key("desktop").child("window").child("main").child("header")
+            let target = header.child("switch-file")
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let .Some(btn) = w.rect_of(target) else { assert false; return }
+            let .Some(checks) = w.rect_of(header.child("checks")) else { assert false; return }
+            let .Some(prompt) = w.rect_of(header.child("prompt")) else { assert false; return }
+            assert btn.x > 0.0 && btn.right() <= checks.x && checks.right() <= prompt.x && prompt.right() <= width
+            if width <= 471.0 {
+                assert btn.w == 31.0
+                w.input_with(mut s, .Focus { id: target }, check_window_test_draw, composer_test_on)
+                w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+            } else {
+                assert btn.w >= 100.0
+                w.input_with(mut s, .Key { key: .Char('o'), mods: ui.Mods { cmd: true, shift: true } },
+                    check_window_test_draw, composer_test_on)
+            }
+            assert s.files.recall && s.page == .Files && s.pending.op.is_empty()
+        }
+    }
+}

@@ -259,6 +259,9 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
         v.key(.Char('f'), mods, .SearchMessages(s.messages.query.clone()))
     }
     if s.project != 0 { v.key(.Char('j'), mods, .Show(.Files)) }
+    if s.page == .Reader && source_switch_ready(s) && other_file(s) is .Some(mark) {
+        v.key(.Char('o'), ui.Mods { cmd: true, shift: true }, .SwitchFile { serial: s.serial, target: mark.serial })
+    }
     if file_scope(s) && can_post(s) && !s.deferred_archive {
         // Keep Ctrl+L for the physical line and Ctrl+[ for outdent.
         v.key(.Char('l'), ui.Mods { cmd: true, shift: true }, .Show(.Chat))

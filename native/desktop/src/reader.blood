@@ -104,7 +104,7 @@ priv fn quote_code(mut s: State, serial: u64) {
         // successful snapshot quote should return to the pinned source.
         let mark = source_visit(s, s.reference)
         insert_excerpt(mut s, label, pick.text)
-        if s.page == .Chat { s.recent_file = move mark }
+        if s.page == .Chat { remember_file_visit(mut s, move mark) }
         return
     }
     if s.page != .Reader || !reader_allowed(s, serial) || !can_post(s) || locked(s) { return }
