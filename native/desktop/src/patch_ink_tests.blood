@@ -1,0 +1,65 @@
+namespace studio
+
+test "review together shows full per-file totals alongside source colors without changing a quoted line" {
+    let s = review_sample()
+    event(mut s, .Browse(.ReviewAll(s.file_stamp)))
+    let reply = group_sample()
+    reply.files[0].added = 1
+    reply.files[0].removed = 1
+    reply.files[1].added = 1
+    reply.files[1].previous = "old/order.ts"
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(reply))
+    let b = s.reader.buffer
+    assert b.doc.text().starts_with("File   day/cart.ts   +1   −1\n@@")
+    assert b.doc.text().contains("File   old/order.ts → day/order.ts   +1\n@@")
+    assert b.rows[0].lexer.language is .Diff && b.rows[1].lexer.language is .Diff
+    assert b.rows[2].lexer.language is .WebScript && b.rows[6].lexer.language is .WebScript
+    assert diff_fragment(b, 2) == "2" && diff_fragment(b, 3) == "9"
+    let raw = b.doc.text()[b.rows[3].start..b.rows[3].end]
+    let lexer = b.rows[3].lexer
+    let spans: Vec<syntax.Span> = []
+    patch_lex(mut lexer, raw, mut spans)
+    let numbers = 0u64
+    for token in spans {
+        assert token.start > 0 && token.end <= raw.len()
+        if token.tone is .Number { numbers += 1; assert raw[token.start..token.end] == "9" }
+    }
+    assert numbers == 1
+    s.reader.buffer.range = ui.FieldSelection { anchor: b.rows[2].start, caret: b.rows[3].end }
+    event(mut s, .QuoteCode(s.serial))
+    assert s.draft.contains("-let n = 2\n+let n = 9") && !s.draft.contains("−1")
+    assert s.pending.op.is_empty()
+}
+
+test "inline diff keeps two lexer histories and resets both on a disjoint hunk" {
+    let b = diff_example("@@ first\n-/* a very long comment\n+let cost = 2\n-old */\n+/* next\n@@ last\n+let size = 4")
+    color_patch(mut b, "logic.ts", [])
+    let code = syntax.start("ts")
+    assert b.rows[1].lexer == code && b.rows[2].lexer == code
+    assert b.rows[3].lexer != code && b.rows[6].lexer == code
+    assert b.rows[0].lexer.language is .Diff && b.rows[5].lexer.language is .Diff
+    let wrapped = review_rows(b, 9)
+    for row in wrapped.lines {
+        assert row.lexer == b.rows[row.number - 1].lexer
+    }
+    assert wrapped.lines.len() > b.rows.len()
+    let plain = diff_example("-abc\n+def")
+    color_patch(mut plain, "README.txt", [])
+    assert plain.rows[0].lexer.language is .Diff && plain.rows[1].lexer.language is .Diff
+}
+
+test "inline diff source color boundaries count UTF-8 bytes including the sign" {
+    let lexer = syntax.start("py")
+    let spans: Vec<syntax.Span> = []
+    let raw = "+    return '猫🐝' * 4"
+    patch_lex(mut lexer, raw, mut spans)
+    let keyword = false
+    let number = false
+    for token in spans {
+        assert token.start > 0 && token.end <= raw.len()
+        let part = raw[token.start..token.end]
+        if token.tone is .Keyword && part == "return" { keyword = true }
+        if token.tone is .Number && part == "4" { number = true }
+    }
+    assert keyword && number
+}

@@ -130,6 +130,7 @@ priv fn read_project(mut s: State, q: wire.ProjectRequest, move data: wire.Proje
         }
     }
     attach_patch(mut buffer, move patch)
+    if diff { color_patch(mut buffer, q.path, []) }
     buffer.read_only = true
     let deleted = !data.files.is_empty() && data.files[0].status == "deleted"
     s.reader = Reader { buffer: move buffer, thread: s.thread, project: s.project, title, source, diff,

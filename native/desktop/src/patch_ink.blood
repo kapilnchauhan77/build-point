@@ -1,0 +1,41 @@
+namespace studio
+
+// Keep the diff sign outside the language grammar. Paint offsets in
+// original document bytes, including when a token crosses a soft wrap.
+priv fn patch_lex(mut lexer: syntax.Lexer, raw: str, mut spans: Vec<syntax.Span>) {
+    if raw.is_empty() { spans.clear(); return }
+    code_lex(mut lexer, raw[1..raw.len()], mut spans)
+    for i in 0..spans.len() {
+        spans[i].start += 1
+        spans[i].end += 1
+    }
+}
+
+// Keep independent old and new lexer states across adjacent edits. A
+// removed block opener must not turn the replacement into a comment.
+// Every gap in the source resets both states, as does changing files.
+priv fn color_patch(mut b: CodeBuffer, path: str, files: Vec<ReviewSection>) {
+    if !b.supported || b.patch.is_empty() || b.rows.len() != b.patch.len() { return }
+    let left = syntax.start(extension(path))
+    let right = left
+    let section = 0u64
+    let spans: Vec<syntax.Span> = []
+    for i in 0..b.rows.len() {
+        let kind = b.patch[i].kind
+        if kind == .File {
+            if section >= files.len() || files[section].first != i + 1 { return }
+            left = syntax.start(extension(files[section].path))
+            right = left
+            section += 1
+            continue
+        }
+        if kind == .Hunk { left.reset(); right.reset(); continue }
+        if kind == .Note || left.language is .Plain | .Diff { continue }
+        let row = b.rows[i]
+        let text = b.doc.text()[row.start..row.end]
+        if text.is_empty() { continue }
+        b.rows[i].lexer = if kind == .Remove { left } else { right }
+        if kind != .Add { patch_lex(mut left, text, mut spans) }
+        if kind != .Remove { patch_lex(mut right, text, mut spans) }
+    }
+}

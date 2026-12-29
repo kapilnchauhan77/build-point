@@ -131,6 +131,13 @@ priv fn read_group(mut s: State, q: wire.ProjectRequest, move data: wire.Project
         let sign = match kind { .Add => "+", .Remove => "-", .Context => " ", _ => "" }
         text.push_str(sign)
         text.push_str(row.text)
+        if kind == .File {
+            let file = data.files[overview.sections.len() - 1]
+            if !file.binary && !file.skipped {
+                if file.added != 0 { text.push_str("   +${file.added}") }
+                if file.removed != 0 { text.push_str("   −${file.removed}") }
+            }
+        }
         patch.push(Margin { old: row.old, new: row.new, kind })
     }
     let b = code_open(text.finish(), "review.diff", s.serial + 1)
@@ -139,6 +146,7 @@ priv fn read_group(mut s: State, q: wire.ProjectRequest, move data: wire.Project
         return
     }
     attach_patch(mut b, move patch)
+    color_patch(mut b, "", overview.sections)
     b.read_only = true
     let end = q.start + data.files.len() - 1
     let name = if data.total == 1 { "1 file" } else if data.total == data.files.len() { "${data.total} files" }

@@ -124,7 +124,12 @@ priv fn code_paint_row(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: Co
     // token never changes its color. Only paint the visible byte range.
     let start_of_line = if row.number > 0 { row.logical_start } else { row.start }
     let end_of_line = if row.number > 0 { row.logical_end } else { row.end }
-    if !prepared { code_lex(mut lexer, b.doc.text()[start_of_line..end_of_line], mut spans) }
+    if !prepared {
+        let raw = b.doc.text()[start_of_line..end_of_line]
+        if !b.patch.is_empty() && !(lexer.language is .Diff | .Plain) {
+            patch_lex(mut lexer, raw, mut spans)
+        } else { code_lex(mut lexer, raw, mut spans) }
+    }
     let start = 0u64
     let tone = TEXT
     for token in spans {
