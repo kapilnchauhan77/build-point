@@ -121,7 +121,7 @@ test "A late paired confirmation restores text without authority and sends only 
         let confirm = Head { cookie: cookie.clone(), route: .Confirm }
         let msg = Form { csrf: state.sessions[0].csrf.clone(), body: "\nSketch the queue · 猫", agents: ["codex"], client: random_id()? }
         let first = respond(mut state, send, msg, 105)?
-        assert first.body.contains("name=\"write\"") && first.body.contains("Review expires in 2 minutes.")
+        assert first.body.contains("name=\"write\"") && first.body.contains("Review lasts up to 2 minutes while paired.")
         let stale = Form { csrf: state.sessions[0].csrf.clone(), action: state.sessions[0].pending.id.clone(),
             write: true, confirmed: true }
         clean(mut state, REVIEW_MS + 105)

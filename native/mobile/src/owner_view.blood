@@ -186,7 +186,7 @@ priv fn confirmation(view: wire.Response, csrf: str, pending: Pending) -> str {
         Allow Codex to edit files in this project</label>
         """
     } else { "" }
-    content.push("<p class=\"expiry\">Review expires in 2 minutes.</p>")
+    content.push("<p class=\"expiry\">Review lasts up to 2 minutes while paired.</p>")
     let kind = if q.op == "cancel" { "button stop" } else { "button" }
     let revise = if q.op == "post" || q.op == "post_read_only" {
         let title = if q.op == "post" { "Edit message" } else { "Edit question" }

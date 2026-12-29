@@ -51,14 +51,13 @@ priv fn reply_to(line: wire.Line, csrf: str) -> str {
 priv fn reply_actions(view: wire.Response, scope: Owner, csrf: str) -> str {
     if scope.thread == 0 && view.role != "contributor" { return "" }
     let write = r#"<a class="button" href="/mobile/compose">Write a message <span aria-hidden="true">↗</span></a>"#
-    if scope.thread != 0 {
+    if scope.thread != 0 && scope.thread == view.thread && view.role == "owner" {
         let i = view.lines.len()
         while i > 0 {
             i -= 1
             let line = view.lines[i]
-            if line.kind != "assistant" { continue }
-            let agent = answer_agent(view, line.id)
-            if agent.is_empty() { break }
+            if !can_follow(line) { continue }
+            let agent = line.author
             return """
                 <div class="reply pair">
                 <form method="post" action="/mobile/reply">
