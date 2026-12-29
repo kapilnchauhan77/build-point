@@ -180,23 +180,39 @@ priv fn theme() -> str {
     .reading .topic{padding-bottom:0}
     .reading .topic h1{max-height:2.4em;overflow:auto}
     .reading .quiet[href="/mobile/live"]{color:var(--accent);font-weight:600}
-    .thread-tools{padding:0 0 5px;gap:12px}
+    .thread-tools{padding:0;gap:12px}
     .thread-tools a,.focus-question{display:inline-flex;align-items:center;min-height:44px;min-width:44px;
       font-size:.89rem;font-weight:600;gap:6px}
     .thread-tools a:first-child{color:var(--dim)}
     .thread-tools a:last-child{margin-left:auto}
     .focus-question{color:var(--accent);margin:-10px 0 -8px}
     .reading .notice{margin:0 0 6px;padding:8px 10px;grid-column:1/-1}
+    /* Leave the preceding exchange in view as a new reply arrives. Keep
+       one scrollable transcript and the full 44px Follow up targets. */
+    .reading+.conversation article{padding:6px 11px}
+    .reading+.conversation article:not(:last-child){margin-bottom:6px}
+    .reading+.conversation .agent{padding-top:9px}
+    .reading+.conversation .by{margin-bottom:2px}
+    .reading+.conversation .agent .by{margin-bottom:5px;row-gap:10px}
+    .reading+.conversation :is(.reply-to,.focus-question){margin-block:-9px -5px}
+    .reading+.conversation .prose{line-height:1.36}
+    .reading+.conversation .prose p.break{margin-top:.3em}
+    .reading+.conversation .assign{margin-top:-4px}
+    @media(min-height:511px){
+      .reading header,.question-check header{padding-block:calc(env(safe-area-inset-top) + 2px) 2px}
+      .reading .topic,.question-check .topic{padding-top:5px}
+    }
     .compose.message.follow{margin-top:4px;border-top:1px solid #384246;padding:10px 2px calc(env(safe-area-inset-bottom) + 10px)}
     .target,.question-actions{display:flex;gap:8px;align-items:center;justify-content:space-between}
     .target span,.follow p{font-size:.82rem;line-height:1.35;color:var(--dim)}
     .target span{text-align:right}
     .reading~.follow .target{flex-wrap:wrap;row-gap:1px}
     .reading~.follow .target span{max-width:100%;text-align:left;word-break:break-all;text-wrap:balance}
-    .reading~.follow textarea{resize:none}
     .target label,.target span{min-width:0}
     .follow p.notice{margin:0 0 8px;padding:8px 10px;color:#ffcd97}
     .message.follow textarea{padding:9px 11px;margin:8px 0;min-height:4.4rem;max-height:30dvh;scroll-margin:4rem}
+    .reading~.message.follow{padding-top:6px}
+    .reading~.follow textarea{min-height:3.75rem;margin-block:7px;padding-block:5px;resize:none;outline-offset:1px}
     .question-actions{margin-top:10px}
     .question-actions .quiet{width:auto;padding-inline:9px;margin:0}
     .question-actions .button{width:auto;min-width:0;min-height:46px;flex:1;gap:8px;justify-content:center}

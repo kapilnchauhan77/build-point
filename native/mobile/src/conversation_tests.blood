@@ -25,6 +25,7 @@ test "Mobile conversations keep the chosen reply in context, apart from the subm
         assert split.before.contains("<strong>Chosen answer</strong>") && !page.contains("Later answer")
         assert !split.after.contains("Chosen answer") && split.after.contains("paired · Read only")
         assert split.after.contains("name=\"line\" value=\"83\"") && split.after.contains("required autofocus")
+        assert split.after.contains("rows=\"3\"")
         assert split.after.contains(">\n\nAsk &lt;only&gt; **this**</textarea>") && split.after.contains("Review question")
         assert split.after.contains("aria-describedby=\"account sharing\"")
         if !warning.is_empty() { assert split.after.contains(warning) }
@@ -169,6 +170,7 @@ test "the paired feed binds one stationary question to the newest supported repl
         let pair = page.split_once("action=\"/mobile/ask-claude\"")?
         assert pair.before.split_once("Selected answer")?.after.split_once("Later visitor")?.after.contains("Local result")
         assert !pair.before.contains("<textarea") && pair.after.contains("required autofocus")
+        assert pair.after.contains("rows=\"2\"")
         assert pair.after.contains("name=\"line\" value=\"2\"") && pair.after.contains("work · Read only")
         assert pair.after.contains("Review question") && !pair.after.contains("Selected answer")
         let client = pair.after.split_once("name=\"client\" value=\"")?.after.split_once("\"")?.before

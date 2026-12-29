@@ -230,8 +230,9 @@ def run(temp, binaries, chrome, shots, direct_only=False):
                 browser.tap("#token")
                 browser.call("Input.insertText", text=code)
                 browser.navigate("form[action='/mobile/join'] button")
-                latest = direct_question(browser, shots, latest, core, thread, reply, paired)
+                direct_question(browser, shots, latest, core, thread, reply, paired)
                 if not direct_only:
+                    latest = compare_replies(browser, shots, core, thread, reply, paired)
                     exercise(browser, shots, first, latest, core, thread)
             finally:
                 # Let the browser finish flushing its disposable profile
@@ -337,13 +338,21 @@ def direct_question(browser, shots, latest, core, thread, reply, paired):
               paired in see("document.querySelector('.selection').textContent"), "rotation changed review")
         browser.snapshot(shots, f"confirm-{width}x{height}")
     check(not core("claim")["job"]["id"], "review started work")
+    finish_question(browser, core, thread, paired, body, "Use a short backoff.")
+    check(see("document.querySelector('article[aria-current]').innerText.includes('Use a short backoff.') && "
+              "document.querySelector('.turns').innerText.includes('Newer answer')"), "background message lost")
+    browser.snapshot(shots, "inline-after-reply")
+
+
+def finish_question(browser, core, thread, paired, body, answer):
+    see = browser.evaluate
     browser.navigate("button[name=confirm]")
     check(see("!!document.querySelector('meta[http-equiv=refresh]') && !document.querySelector('textarea')"),
           "sending did not resume live updates")
     job = core("claim")["job"]
     check(job["thread"] == thread and job["agent"] == "claude" and not job["write"] and
           job["account"] == paired and job["body"] == body, "wrong inline job")
-    core("complete", job=job["id"], lease=job["lease"], body="Use a short backoff.",
+    core("complete", job=job["id"], lease=job["lease"], body=answer,
          session="a1000000-0000-4000-8000-000000000011")
     lines = core("read", thread=thread)["lines"]
     check(sum(row["body"] == body for row in lines) == 1 and not core("claim")["job"]["id"], "duplicate job or post")
@@ -360,11 +369,59 @@ def direct_question(browser, shots, latest, core, thread, reply, paired):
             if see("!!document.querySelector('.reading')"):
                 break
     check(see("document.querySelector('.follow [name=line]').value") == str(lines[-1]["id"]) and
-          see("document.querySelector('article[aria-current]').innerText.includes('Use a short backoff.') && "
-              "document.querySelector('.turns').innerText.includes('Newer answer') && "
-              "document.querySelector('#message').value === ''"), "answer or updated context missing")
-    browser.snapshot(shots, "inline-after-reply")
+          see("document.querySelector('#message').value === ''"), "answer or updated context missing")
     return lines[-1]["id"]
+
+
+def compare_replies(browser, shots, core, thread, reply, paired):
+    # A quoted result, the first answer, the question and its reply should
+    # fit together at phone size, including when the paired login wraps.
+    see = browser.evaluate
+    first = reply("claude", "blue", "Retry test in staging.\nThe first trace shows a wait of\n750 ms before retrying.",
+                  "**West** · .claude\n\nThe second trace shows a wait of\n450 ms before retrying.", "compare")
+    browser.navigate()
+    browser.expect_autofocus()
+    check(see("document.querySelector('.follow [name=line]').value") == str(first), "wrong comparison target")
+    body = "Which wait was longer,\nand by how much?"
+    browser.call("Input.insertText", text=body)
+    check(browser.bounds("article:nth-last-child(2)")["top"] >= browser.bounds(".conversation")["top"],
+          "typing the comparison obscured its context")
+    browser.navigate(".follow button")
+    check(see("document.querySelector('.review .text').textContent") == body and
+          "450 ms" in see("document.querySelector('.reply-context').innerText") and
+          not see("document.body.textContent.includes('750 ms')"), "review mixed two messages")
+    answer = "**West** · .claude\n\nThe first trace waited 300 ms longer\nbefore retrying."
+    latest = finish_question(browser, core, thread, paired, body, answer)
+    browser.snapshot(shots, "comparison-390")
+    check(see("""(() => {
+        const view = document.querySelector('.conversation').getBoundingClientRect();
+        const rows = [...document.querySelectorAll('.turns article')].slice(-4);
+        const expected = ['750 ms', '450 ms', 'Which wait', '300 ms'];
+        return rows.length === 4 && rows[3].matches('[aria-current]') && rows.every((row, i) => {
+            const r = row.getBoundingClientRect();
+            return row.innerText.includes(expected[i]) && r.top >= view.top && r.bottom <= view.bottom &&
+                r.left >= 0 && r.right <= innerWidth && row.scrollHeight <= row.clientHeight;
+        });
+    })()"""), "the original quote, direct answer, sent question and comparison must all be visible")
+    for width, height in ((320, 568), (390, 462), (568, 320), (390, 844)):
+        browser.size(width, height)
+        check(see("""(() => {
+            const view = document.querySelector('.conversation');
+            const rows = view.querySelectorAll('article');
+            const box = view.getBoundingClientRect();
+            for (const row of [rows[rows.length-3], rows[rows.length-1]]) {
+                const a = row.querySelector('button,.focus-question');
+                a.scrollIntoView({block:'center',behavior:'instant'});
+                const r = a.getBoundingClientRect();
+                if (r.height < 44 || r.top < box.top || r.bottom > box.bottom ||
+                    !a.contains(document.elementFromPoint(r.left+r.width/2, r.top+r.height/2))) return false;
+            }
+            view.scrollTop = 0;
+            return box.bottom < document.querySelector('#message').getBoundingClientRect().top &&
+                document.querySelector('.follow button').getBoundingClientRect().bottom <= innerHeight &&
+                document.documentElement.scrollWidth <= innerWidth;
+        })()"""), f"comparison controls obscured at {width} by {height}")
+    return latest
 
 
 def exercise(browser, shots, first, latest, core, thread):

@@ -161,13 +161,15 @@ priv fn question_form(csrf: str, draft: Form, error: str, scope: Owner, agent: s
     let line = if draft.line == 0 { "" } else { "<input type=\"hidden\" name=\"line\" value=\"${draft.line}\">" }
     let target = if draft.line == 0 { "Ask $name" } else { "Ask $name · #${draft.line}" }
     let cancel = if separate { r#"<a class="quiet" href="/mobile/">Cancel</a>"# } else { "" }
+    // Fallback for browsers without auto-growing text fields.
+    let rows = if separate { "3" } else { "2" }
     """
         <form method="post" action="$path" autocomplete="off" class="compose message follow">
         <input type="hidden" name="csrf" value="$csrf">$line
         <input type="hidden" name="client" value="${draft.client}">
         ${flash(error)}
         <div class="target"><label for="message">$target</label><span id="account">Paired · $account</span></div>
-        <textarea id="message" name="body" dir="auto" rows="3" maxlength="${wire.PROMPT_LIMIT}" required autofocus
+        <textarea id="message" name="body" dir="auto" rows="$rows" maxlength="${wire.PROMPT_LIMIT}" required autofocus
             aria-describedby="account sharing" placeholder="Ask a follow-up question…">${textarea_text(draft.body)}</textarea>
         <p id="sharing">Everyone in this thread can read your question. $name may receive project data.</p>
         <div class="question-actions">
