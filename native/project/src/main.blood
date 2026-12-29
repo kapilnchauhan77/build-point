@@ -20,7 +20,7 @@ priv fn failure(issue: Issue) -> wire.ProjectResponse {
         .External => "Git metadata is outside this project. Project files remain available.",
         .Stale => "This search result changed. Search again before opening it.",
         .ReadOnly => "This file is available for viewing only.",
-        .Conflict => "The file changed or is in use. Reopen it before saving.",
+        .Conflict => "File changed or busy. Copy edits first.",
         .Save => "Could not safely save this file. Keep your edits and reopen the file.",
         .Recovery => "Save was interrupted. Keep your edits and check the private .build-point-save-* folder beside the file before retrying.",
     }

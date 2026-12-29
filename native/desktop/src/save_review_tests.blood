@@ -129,6 +129,32 @@ test "save and review keeps three passive saved lines out of the request, transc
     }
 }
 
+priv fn check_saved_excerpt_draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    for text in ["    return minute >= start or minute < stop", "limit = adjust(α, 'ℹ️', 'cafe\u{301}', '東京', 909)"] {
+        let font = ui.Font.sized(13.0, source_face(text))
+        let width = v.measure_text(text, font) * 0.72
+        let (first, rest) = saved_line_parts(mut v, text, text.len(), width, true)
+        assert !first.is_empty() && !rest.is_empty() && "$first$rest" == text
+        assert std.text.next_grapheme(text, std.text.prev_grapheme(text, first.len())) == first.len()
+        assert v.measure_text(first, font) <= width && v.measure_text(rest, font) <= width
+        let (last, empty) = saved_line_parts(mut v, text, text.len(), width, false)
+        assert last.starts_with("…") && last.ends_with(text[text.len() - 4..]) && empty.is_empty()
+        assert v.measure_text(last, font) <= width
+        let (start, _) = saved_line_parts(mut v, text, 0, width, false)
+        assert start.ends_with("…") && start.starts_with(text[0..4])
+    }
+    check_window_test_draw(s, mut v)
+}
+
+test "save and review wraps the current line or retains its edited end" {
+    provide { ui.WindowHost } {
+        let s = review_dirty_file()
+        let w = ui.Scene.open<Msg>(4096, 390.0, 700.0)
+        let shell = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_saved_excerpt_draw)
+    }
+}
+
 test "save and review fits narrow tiles, preserves the plan and keeps Ctrl+R and Enter distinct from Run" {
     provide { ui.WindowHost } {
         for width in [390.0f32, 471.0, 540.0, 690.0, 941.0, 1140.0] {

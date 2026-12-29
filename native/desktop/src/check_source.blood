@@ -7,6 +7,7 @@ priv struct CheckSource {
     visit: u64 = 0
     first: u64 = 0
     focus: u64 = 0
+    column: u64 = 0
     lines: Vec<str> = []
 }
 
@@ -22,11 +23,43 @@ priv fn saved_check_source(s: State) -> CheckSource {
         if row.end - row.start > 320 { return CheckSource {} }
         let text = b.doc.text()[row.start..row.end]
         if hidden_format(text) { return CheckSource {} }
+        if i > at && text.trim().is_empty() { break }
+        if i == at && b.range.caret > row.start {
+            let end = ui.doc.boundary(text, std.num.min(text.len(), b.range.caret - row.start), .Before)
+            sample.column = end
+            for byte in 0..end {
+                if text.byte(byte) == 9 { sample.column += 3 }
+            }
+        }
         // A slice must not retain the rest of the file after the reader closes.
         let .Ok(copy) = try std.bytes.of_str(text).to_str() else { return CheckSource {} }
         sample.lines.push(move copy)
     }
     move sample
+}
+
+// A change near the right edge should survive a narrow review. Use a
+// second row for a complete line when it fits. Otherwise keep the caret
+// in view. All slices of the display text end at grapheme boundaries.
+priv fn saved_line_parts(mut v: ui.View<Msg>, text: str, at: u64, space: f32, wrap: bool) -> (str, str) {
+    let face = source_face(text)
+    let head = fitted(mut v, text, space, 13.0, face)
+    if head == text || !head.ends_with("…") { return (head, "") }
+    let font = ui.Font.sized(13.0, face)
+    let split = head.len() - "…".len()
+    if wrap && split > 0 && v.measure_text(text[split..], font) <= space {
+        let stop = split
+        while stop > split / 2 && text.byte(stop - 1) != 32 {
+            stop = std.text.prev_grapheme(text, stop)
+        }
+        if stop <= split / 2 || v.measure_text(text[stop..], font) > space { stop = split }
+        return (text[0..stop].clone(), text[stop..].clone())
+    }
+    if at < split || at > text.len() { return (head, "") }
+    let budget = std.num.max(space * 0.55, space - v.measure_text(text[at..], font) - 2.0)
+    let start = snippet_begin(mut v, text, at, budget, font)
+    if start == 0 { return (head, "") }
+    (fitted(mut v, "…${text[start..]}", space, 13.0, face), "")
 }
 
 priv fn check_source_view(s: State, mut v: ui.View<Msg>, width: f32, room: f32) -> f32 {
@@ -36,8 +69,11 @@ priv fn check_source_view(s: State, mut v: ui.View<Msg>, width: f32, room: f32) 
         !same_project_command(s, s.check) || s.review.buffer.finding || s.review.buffer.locating ||
         s.nav.search || s.nav.drawer || width < 310.0 { return 0.0 }
     let h = REPEAT_HEAD + REPEAT_LINE * c.lines.len().to_f32()
-    if room < h + 10.0 { return 0.0 }
+    if room < h + 10.0 || c.focus < c.first || c.focus - c.first >= c.lines.len() { return 0.0 }
     let .Ok(name) = try std.path.file_name(s.recent_file.path) else { return 0.0 }
+    let active = c.lines[c.focus - c.first].replace("\t", "    ")
+    let (shown, tail) = saved_line_parts(mut v, active, c.column, width - 84.0, room >= h + 10.0 + REPEAT_LINE)
+    if !tail.is_empty() { h += REPEAT_LINE }
     let style = fill(mut v, PANEL, 8.0)
     v.col("source", ui.Box { style, h: .Fixed(h), pad: ui.Insets.xy(10.0, 3.0) }) { mut v =>
         let heading = fitted(mut v, "Saved snapshot · $name", width - 28.0, 12.5, ui.FACE_SEMIBOLD)
@@ -48,12 +84,18 @@ priv fn check_source_view(s: State, mut v: ui.View<Msg>, width: f32, room: f32) 
             let n = c.first + i
             let text = c.lines[i].replace("\t", "    ")
             let face = source_face(text)
-            let line = fitted(mut v, text, width - 84.0, 13.0, face)
+            let line = if n == c.focus { shown.clone() } else { fitted(mut v, text, width - 84.0, 13.0, face) }
             v.row("line-$n", ui.Box { h: .Fixed(REPEAT_LINE), align: .Center, gap: 8.0 }) { mut v =>
                 v.row("gutter", ui.Box { w: .Fixed(44.0), justify: .End }) { mut v =>
                     label(mut v, "number", "$n", 12.0, if n == c.focus { PRIMARY } else { SUBTLE }, code_face())
                 }
                 label(mut v, "text", line, 13.0, if n == c.focus { TEXT } else { MUTED }, face)
+            }
+            if n == c.focus && !tail.is_empty() {
+                v.row("continuation", ui.Box { h: .Fixed(REPEAT_LINE), align: .Center, gap: 8.0 }) { mut v =>
+                    v.spacer("gutter", .Fixed(44.0), .Fixed(REPEAT_LINE))
+                    label(mut v, "text", tail.clone(), 13.0, TEXT, face)
+                }
             }
         }
     }
