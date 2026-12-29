@@ -823,6 +823,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             } else {
                 if s.loading_logins { s.early_input = true }
                 toggle(mut s.targets, name)
+                if s.editor.issue == .Receipt { accept_edit(mut s) }
                 s.client = ""
             }
         },

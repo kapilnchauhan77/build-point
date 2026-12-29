@@ -242,12 +242,12 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
         "select_login" => {
             if guest(s) || q.thread != s.thread || q.project != s.project ||
                 r.thread != q.thread || r.project != q.project { return false }
+            s.notice = ""
+            reconcile_receipt(mut s, q.agent, q.account)
             if q.agent == "claude" { s.claude = q.account.clone() }
             if q.agent == "codex" { s.codex = q.account.clone() }
-            s.client = ""
             // Changing a selection must not shift the list under the pointer.
             // The selected row and current login both update in place.
-            s.notice = ""
             s.next_poll = 0
         },
         "read" => {
@@ -255,6 +255,8 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             // second owner window changed its own selector.
             if s.loading_logins && !guest(s) && s.thread != 0 && r.thread == s.thread &&
                 r.project == s.project && q.after == 0 && q.before == 0 {
+                reconcile_receipt(mut s, "claude", r.claude_account)
+                reconcile_receipt(mut s, "codex", r.codex_account)
                 s.claude = r.claude_account.clone()
                 s.codex = r.codex_account.clone()
                 s.loading_logins = false
@@ -295,7 +297,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             else if now < s.active_until { s.next_poll = now + 95_000_000 }
             else if shared { s.next_poll = now + 175_000_000 }
             else if work > 0 { s.next_poll = now + 250_000_000 }
-            if !connected && !(q.resume_draft && r.draft_changed) { s.notice = "" }
+            if !connected && !(q.resume_draft && r.draft_changed) && s.editor.issue != .Receipt { s.notice = "" }
             return apply_snapshot(mut s, move r) || !connected
         },
         "post" => {

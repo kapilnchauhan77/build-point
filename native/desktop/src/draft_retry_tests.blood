@@ -1,0 +1,74 @@
+namespace studio
+
+test "draft retry waits for the authoritative account instead of trusting a lost login change" {
+    let s = State { project: 8, thread: 4, instance: "owner", page: .Accounts,
+        codex: "work", accounts: ["codex/work", "codex/home"] }
+    s.held.push(HeldDraft { body: "Ask the work account", client: "prior", targets: ["codex"], codex: "work", claude: "" })
+    event(mut s, .UseAlias("codex/home"))
+    let q = next_request(mut s, 1)
+    assert q.op == "select_login"
+    s.busy = q.op.clone()
+    offline(mut s)
+    event(mut s, .Show(.Chat))
+    event(mut s, .RecoverDraft(4))
+    assert s.loading_logins && s.held.len() == 1 && s.draft.is_empty() && s.client.is_empty()
+    let response = wire.Response { ok: true, project: 8, thread: 4, codex_account: "home" }
+    assert receive(mut s, wire.Request { op: "read", thread: 4 }, move response, 2)
+    event(mut s, .RecoverDraft(4))
+    assert s.page == .Preview && s.draft == "Ask the work account" && s.targets.is_empty()
+    assert s.held.is_empty() && s.client.is_empty() && s.pending.op.is_empty()
+}
+
+test "draft retry keeps the current IME text and the saved post when recovery is clicked" {
+    let s = State { project: 8, thread: 4, instance: "owner" }
+    s.held.push(HeldDraft { body: "Prior", client: "prior", targets: ["review"], codex: "", claude: "" })
+    compose_edit(mut s, 4, .Insert("Work in progress"))
+    compose_edit(mut s, 4, .Mark { text: "試", caret: 3 })
+    event(mut s, .RecoverDraft(4))
+    assert s.page == .Chat && s.editor.marked == "試" && s.draft == "Work in progress"
+    assert s.held.len() == 1 && s.held[0].client == "prior"
+}
+
+test "draft retry keeps the receipt on an identical or unused login after success or a lost reply" {
+    for loss in [false, true] {
+        for choice in ["codex/work", "claude/other", "codex/home"] {
+            let s = State { project: 8, thread: 4, instance: "owner", targets: ["codex"], codex: "work",
+                accounts: ["codex/work", "codex/home", "claude/other"] }
+            event(mut s, .Draft("Check permissions"))
+            event(mut s, .Send)
+            let first = next_request(mut s, 1)
+            s.busy = "post"
+            offline(mut s)
+            assert !first.client.is_empty() && s.client == first.client
+            event(mut s, .Show(.Accounts))
+            event(mut s, .UseAlias(choice.clone()))
+            let select = next_request(mut s, 2)
+            assert select.op == "select_login"
+            if loss {
+                s.busy = select.op.clone()
+                offline(mut s)
+                let r = wire.Response { ok: true, project: 8, thread: 4,
+                    codex_account: if choice == "codex/home" { "home" } else { "work" },
+                    claude_account: if choice == "claude/other" { "other" } else { "" } }
+                assert receive(mut s, wire.Request { op: "read", thread: 4 }, move r, 3)
+            } else { assert receive(mut s, select, wire.Response { ok: true, project: 8, thread: 4 }, 3) }
+            assert s.draft == first.body && s.pending.op.is_empty()
+            if choice == "codex/home" {
+                assert s.client.is_empty() && s.targets.is_empty() && s.notice.contains("Login")
+                event(mut s, .Show(.Chat))
+                event(mut s, .Send)
+                assert s.pending.op.is_empty() && s.editor.issue == .Receipt
+                event(mut s, .Agent("codex"))
+                event(mut s, .Send)
+                let second = next_request(mut s, 4)
+                assert second.op == "post" && second.codex_account == "home" && second.client != first.client
+            } else {
+                event(mut s, .Show(.Chat))
+                event(mut s, .Send)
+                let repeat = next_request(mut s, 4)
+                assert repeat.client == first.client && repeat.op == "post" && repeat.body == first.body
+                assert repeat.agents == first.agents && repeat.codex_account == first.codex_account
+            }
+        }
+    }
+}

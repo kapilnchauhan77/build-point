@@ -4,7 +4,7 @@ namespace studio
 // the author meant to remove. Keep this state with the editor in this window,
 // independent of transient notices, clipboard content and provider refreshes.
 @derive(Copy, Eq)
-priv enum DraftIssue { None, NoText, Limit, Invalid, Cut }
+priv enum DraftIssue { None, NoText, Limit, Invalid, Cut, Receipt }
 
 priv fn edit_reason(issue: DraftIssue) -> str {
     match issue {
@@ -13,6 +13,7 @@ priv fn edit_reason(issue: DraftIssue) -> str {
         .Limit => "No text inserted. The message would exceed 64 KiB.",
         .Invalid => "The clipboard contains non-text data.",
         .Cut => "Cut failed. The selected text is still in your draft.",
+        .Receipt => "Login changed. Check delivery before selecting agents again.",
     }
 }
 
@@ -44,7 +45,7 @@ priv fn keep_text(s: State) -> Msg {
 priv fn warning_line(s: State, width: f32) -> str {
     let brief = match s.editor.issue {
         .NoText => "No text pasted.", .Limit => "Over 64 KiB.", .Cut => "Cut failed.",
-        .Invalid => "Invalid text.", .None => return "",
+        .Invalid => "Invalid text.", .Receipt => "Login changed.", .None => return "",
     }
     if width < 470.0 { return "$brief Send paused." }
     "Send paused. ${edit_reason(s.editor.issue)}"

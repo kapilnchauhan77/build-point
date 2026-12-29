@@ -24,6 +24,18 @@ priv fn same_logins(s: State, item: HeldDraft) -> bool {
         (!item.targets.contains("codex") || s.codex == item.codex)
 }
 
+// The core binds a retry to the exact author, text, agents and their logins.
+// Changing another provider does not change that delivery. A new destination
+// needs an explicit choice before the unconfirmed text can be posted again.
+priv fn reconcile_receipt(mut s: State, agent: str, next: str) {
+    if s.client.is_empty() || !s.targets.contains(agent) { return }
+    if (agent == "codex" && next == s.codex) || (agent == "claude" && next == s.claude) { return }
+    s.client = ""
+    s.targets = []
+    if s.editor.issue == .None { reject_edit(mut s, .Receipt) }
+    else { s.notice = edit_reason(.Receipt) }
+}
+
 priv fn recover_delivery(mut s: State) {
     let pending = std.mem.replace(mut s.submitting, .None)
     let .Some(item) = move pending else { return }
@@ -41,6 +53,8 @@ priv fn recover_delivery(mut s: State) {
 // switching logins must not reuse a receipt issued for another account.
 priv fn review_held(mut s: State) {
     if !can_post(s) || locked(s) || s.page != .Chat || s.held.is_empty() { return }
+    if !s.editor.marked.is_empty() { s.notice = "Finish composing the current text first."; return }
+    if s.loading_logins && !guest(s) { s.notice = "Waiting for this thread’s saved logins."; return }
     let .Ok(item) = try s.held.remove(0) else { return }
     if !s.draft.is_empty() { s.held.push(hold_draft(s)) }
     let changed = !same_logins(s, item)

@@ -165,11 +165,11 @@ priv fn offline(mut s: State) {
     if s.busy == "select_login" && !guest(s) {
         // The commit might have succeeded just before the connection broke.
         // Resolve the selection from storage before allowing provider work.
+        // The read will reconcile a retry ID against the resolved accounts.
         s.loading_logins = true
         s.snapshot = wire.Response {}
         s.previous = false
         s.history = HistoryAnchor {}
-        s.client = ""
     }
     s.notice = if s.busy == "post" {
         if s.held.is_empty() { "Delivery is unconfirmed. You can retry the same message safely." }
