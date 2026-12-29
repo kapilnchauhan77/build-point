@@ -27,6 +27,7 @@ priv fn begin_edit(mut s: State, serial: u64, mut cmds: ui.Cmds<Msg>) {
     if s.page != .Reader || !reader_allowed(s, serial) || !file_authorized(s) ||
         !s.reader.buffer.read_only || !s.files.queued.op.is_empty() { return }
     s.reader.saved = s.reader.buffer.doc.to_str()
+    s.reader.grid = DataGrid {}
     s.reader.buffer.read_only = false
     s.reader.buffer.notice = ""
     s.notice = ""

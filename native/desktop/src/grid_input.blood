@@ -1,0 +1,204 @@
+namespace studio
+
+priv const GRID_HEIGHT: f32 = 28.0
+
+priv enum GridAction {
+    Show { enabled: bool }
+    Input { frame: CodeFrame, event: ui.InputEvent }
+}
+
+priv fn grid_available(s: State) -> bool {
+    let r = s.reader
+    s.page == .Reader && r.project != 0 && !r.diff && r.message == 0 && !r.shared &&
+        r.buffer.read_only && r.buffer.supported && grid_separator(r.path) != 0 &&
+        s.remote.is_empty() && !has_reference(s) && file_scope(s) && reader_allowed(s, s.serial)
+}
+
+priv fn grid_active(s: State) -> bool { !s.reader.grid.lines.is_empty() && grid_available(s) }
+
+// Spend some spare width on padding without changing scroll units.
+priv fn grid_column(table: DataGrid, f: CodeFrame, i: u64) -> GridColumn {
+    let col = table.columns[i]
+    if f.cols <= table.width { return col }
+    let extra = std.num.min(12u64, (f.cols - table.width) / table.columns.len())
+    GridColumn { start: col.start + i * extra, width: col.width + extra }
+}
+
+priv fn grid_current(table: DataGrid, b: CodeBuffer) -> u64 {
+    let row = table.lines[std.num.min(code_active(b), table.lines.len() - 1)]
+    for i in row.begin..row.end {
+        if table.cells[i].last >= b.range.caret { return i }
+    }
+    row.end - 1
+}
+
+priv fn grid_frame(r: Reader, width: f32, height: f32, cell: f32) -> CodeFrame {
+    let f = code_frame(r.buffer, width, height, cell)
+    let table = r.grid
+    let n = table.lines.len()
+    f.rows = std.num.max(1u64, ((height - GRID_HEIGHT - CODE_EDGE) / GRID_HEIGHT).to_u64())
+    f.max_top = n - std.num.min(n, f.rows)
+    f.first = std.num.min(r.buffer.first, f.max_top)
+    f.max_left = table.width - std.num.min(f.cols, table.width)
+    f.left = std.num.min(table.left, f.max_left)
+    if !r.buffer.manual {
+        let current = table.cells[grid_current(table, r.buffer)]
+        let col = table.columns[current.column]
+        if f.active < f.first { f.first = f.active }
+        if f.active >= f.first + f.rows { f.first = std.num.min(f.max_top, f.active + 1 - f.rows) }
+        if col.start < f.left { f.left = col.start }
+        if col.start + col.width > f.left + f.cols {
+            f.left = col.start + col.width - std.num.max(f.cols, col.width)
+        }
+        // A Find hit or source caret may be deep within a wide field.
+        let span = r.buffer.range
+        if col.width > f.cols && (span.empty() || span.start() > current.first || span.end() < current.last) {
+            let at = col.start + 1 + grid_offset(r.buffer.doc.text(), current, span.start()).to_u64()
+            let margin = std.num.min(4u64, f.cols / 4)
+            f.left = std.num.min(f.max_left, std.num.max(col.start, at - std.num.min(at, margin)))
+        }
+    }
+    f
+}
+
+priv fn grid_select(mut r: Reader, span: ui.FieldSelection, extend: bool) {
+    if !extend { r.grid.origin = span }
+    let from = r.grid.origin
+    code_focus(mut r.buffer)
+    r.buffer.range = if span.start() < from.start() {
+        ui.FieldSelection { anchor: from.end(), caret: span.start() }
+    } else { ui.FieldSelection { anchor: from.start(), caret: span.end() } }
+}
+
+// Each field can span several fragments. A column to the left or right
+// of a continuation still belongs to the same logical record.
+priv fn grid_cell(table: DataGrid, row: u64, column: u64) -> ui.FieldSelection {
+    let at = table.lines[row].begin
+    while at > 0 && table.cells[at].column > column { at -= 1 }
+    while at + 1 < table.cells.len() && table.cells[at].column < column { at += 1 }
+    let value = table.cells[at]
+    ui.FieldSelection { anchor: value.first, caret: value.last }
+}
+
+priv fn grid_pointer(mut r: Reader, f: CodeFrame, e: ui.InputEvent, begin: bool) {
+    let drag = r.buffer.drag
+    if (begin && f.max_top > 0 && e.x >= f.width - CODE_EDGE) || (!begin && drag == .Vertical) {
+        code_drag_bar(mut r.buffer, f, true, e.y, begin)
+        r.grid.left = f.left
+        return
+    }
+    if (begin && f.max_left > 0 && e.y >= f.height - CODE_EDGE && e.x >= f.gutter) ||
+        (!begin && drag == .Horizontal) {
+        let source = r.buffer.left
+        code_drag_bar(mut r.buffer, f, false, e.x - f.gutter, begin)
+        r.grid.left = r.buffer.left
+        r.buffer.left = source
+        r.buffer.first = f.first
+        return
+    }
+    if begin && e.y < GRID_HEIGHT { return }
+    let slot = (std.num.max(0.0, e.y - GRID_HEIGHT) / GRID_HEIGHT).to_u64()
+    if begin && (slot >= f.rows || f.first + slot >= r.grid.lines.len()) { return }
+    let row = std.num.min(f.first + slot, r.grid.lines.len() - 1)
+    let lines = if begin { e.x < f.gutter } else { drag == .Lines }
+    let span = ui.FieldSelection {}
+    if lines {
+        span.anchor = r.buffer.rows[row].start
+        span.caret = if row + 1 < r.buffer.rows.len() { r.buffer.rows[row + 1].start } else { r.buffer.doc.len() }
+    } else {
+        let x = f.left + (std.num.max(0.0, e.x - f.gutter) / f.cell).to_u64()
+        let last = grid_column(r.grid, f, r.grid.columns.len() - 1)
+        if begin && x >= last.start + last.width { return }
+        let col = 0u64
+        while col + 1 < r.grid.columns.len() && grid_column(r.grid, f, col + 1).start <= x { col += 1 }
+        span = grid_cell(r.grid, row, col)
+    }
+    if begin && e.mods.shift { r.grid.origin = r.buffer.range }
+    grid_select(mut r, span, !begin || e.mods.shift)
+    r.buffer.drag = if lines { .Lines } else { .Text }
+}
+
+priv fn grid_step(mut r: Reader, f: CodeFrame, key: ui.KeyIn, shift: bool) {
+    let row = std.num.min(f.active, r.grid.lines.len() - 1)
+    let column = r.grid.cells[grid_current(r.grid, r.buffer)].column
+    if key is .Right && column + 1 < r.grid.columns.len() { column += 1 }
+    if key is .Left && column > 0 { column -= 1 }
+    if key is .Home { column = 0 }
+    if key is .End { column = r.grid.columns.len() - 1 }
+    if key is .PageDown { row = std.num.min(row + f.rows, r.grid.lines.len() - 1) }
+    if key is .PageUp { row -= std.num.min(row, f.rows) }
+    let record = r.grid.lines[row].record
+    if key is .Down && record + 1 < r.grid.records {
+        while r.grid.lines[row].record == record { row += 1 }
+    }
+    if key is .Up && record > 0 {
+        while r.grid.lines[row].record == record { row -= 1 }
+    }
+    let span = grid_cell(r.grid, row, column)
+    if shift { r.grid.origin = ui.FieldSelection { anchor: r.buffer.range.anchor, caret: r.buffer.range.anchor } }
+    grid_select(mut r, span, shift)
+}
+
+priv fn grid_event(mut r: Reader, f: CodeFrame, e: ui.InputEvent) {
+    match e.kind {
+        .Key { key, .. } => grid_step(mut r, f, key, e.mods.shift),
+        .Down { button: .Left, .. } => grid_pointer(mut r, f, e, true),
+        .Move => if r.buffer.drag != .Idle { grid_pointer(mut r, f, e, false) },
+        .Up | .Cancel | .Blur => r.buffer.drag = .Idle,
+        .Wheel { dx, dy, precise } => {
+            let horizontal = e.mods.shift && dx == 0.0
+            let (x, cx) = code_wheel(f.left, f.max_left, f.cell, r.buffer.wheel_x, if horizontal { dy } else { dx }, precise)
+            let (y, cy) = code_wheel(f.first, f.max_top, GRID_HEIGHT, r.buffer.wheel_y, if horizontal { 0.0 } else { dy }, precise)
+            r.grid.left = x
+            r.buffer.first = y
+            r.buffer.wheel_x = cx
+            r.buffer.wheel_y = cy
+            r.buffer.manual = true
+        },
+        _ => {},
+    }
+    if !(e.kind is .Blur | .Cancel | .Up) && r.buffer.first < r.buffer.rows.len() {
+        r.top = r.buffer.rows[r.buffer.first].start
+    }
+}
+
+priv fn grid_input(b: CodeBuffer, f: CodeFrame, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Key { key, .. } => {
+            if key is .Tab { return .Pass }
+            if e.mods.cmd || e.mods.ctrl || e.mods.opt ||
+                !(key is .Up | .Down | .Left | .Right | .PageUp | .PageDown | .Home | .End) {
+                return code_input(b, f, move e)
+            }
+        },
+        .Wheel | .Down { button: .Left, .. } => {},
+        .Move | .Up | .Cancel | .Blur => if b.drag == .Idle { return .Pass },
+        .Text | .Composing => return .Take,
+        _ => return .Pass,
+    }
+    .Send(.Grid { serial: b.serial, action: .Input { frame: f.clone(), event: move e } })
+}
+
+priv fn grid_action(mut s: State, serial: u64, move action: GridAction, mut cmds: ui.Cmds<Msg>) {
+    if serial != s.serial || !grid_available(s) { return }
+    match move action {
+        .Show { enabled } => {
+            if enabled != grid_active(s) {
+                if enabled {
+                    let left = s.reader.grid.left
+                    match try grid_parse(s.reader.buffer, grid_separator(s.reader.path)) {
+                        .Ok(table) => { s.reader.grid = table.clone(); s.reader.grid.left = left },
+                        .Err(.Quoting) => s.notice = "Invalid quoting. Showing source.",
+                        .Err(.Columns) => s.notice = "Check columns. Showing source.",
+                        .Err(.Limit) => s.notice = "Too large for Grid. Showing source.",
+                    }
+                } else { s.reader.grid = DataGrid { left: s.reader.grid.left } }
+                s.reader.buffer.drag = .Idle
+            }
+            focus_source(s, mut cmds)
+        },
+        .Input { frame, event } => if grid_active(s) {
+            grid_event(mut s.reader, frame, event)
+        },
+    }
+}

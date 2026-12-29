@@ -170,9 +170,12 @@ priv fn project_toolbar(s: State, mut v: ui.View<Msg>, width: f32) {
                 command_button(mut v, "file", "file-code", "Open file", .Browse(.ViewFile), .Plain, .Hug, 31.0, true)
             }
         } else {
-            icon(mut v, "file", "file-code", 16.0, PRIMARY)
-            label(mut v, "format", if r.language.is_empty() { "Plain text" } else { r.language.clone() },
-                13.5, MUTED, ui.FACE_MEDIUM)
+            if grid_available(s) { grid_controls(s, mut v, width) }
+            else {
+                icon(mut v, "file", "file-code", 16.0, PRIMARY)
+                label(mut v, "format", if r.language.is_empty() { "Plain text" } else { r.language.clone() },
+                    13.5, MUTED, ui.FACE_MEDIUM)
+            }
             gap(mut v, "space")
             if can_split(s) {
                 command_button(mut v, "split", "panel-left", "Split", .Split { serial: s.serial, action: .Choose },

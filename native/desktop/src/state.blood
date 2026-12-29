@@ -12,7 +12,7 @@ priv enum Msg {
     SearchMessages { text: str }, Search { action: SearchAction }
     Context { action: ContextAction }
     Code { serial: u64, edit: CodeEdit },
-    WrapSource { serial: u64 },
+    WrapSource { serial: u64 }, Grid { serial: u64, action: GridAction },
     ForkSource { serial: u64 }, PrivateThread { thread: u64 }, HandoffLogin { name: str },
     ParallelDraft { source: Visit },
     ReadSource { id: u64, start: u64, end: u64 }, QuoteCode { serial: u64 }, CopySource { serial: u64 },
@@ -595,7 +595,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PrivateThread { thread } => if s.thread == thread { private_thread(mut s, mut cmds) },
         .ParallelDraft { source } => if source == current_visit(s) { parallel_draft(mut s, mut cmds) },
         .HandoffLogin { name } => handoff_login(mut s, name),
-        .WrapSource { serial } => if s.page == .Reader && reader_allowed(s, serial) {
+        .Grid { serial, action } => grid_action(mut s, serial, move action, mut cmds),
+        .WrapSource { serial } => if s.page == .Reader && reader_allowed(s, serial) && !grid_active(s) {
             s.reader.wrapping = !s.reader.wrapping
             s.reader.buffer.left = 0
             s.reader.buffer.manual = false

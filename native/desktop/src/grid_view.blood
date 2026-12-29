@@ -1,0 +1,176 @@
+namespace studio
+
+priv fn grid_controls(s: State, mut v: ui.View<Msg>, width: f32) {
+    let active = grid_active(s)
+    if width >= 425.0 || active {
+        action(mut v, "source", "Source", .Fixed(65.0), .Grid { serial: s.serial, action: .Show(false) },
+            if active { .Plain } else { .Active }, 31.0)
+    }
+    if width >= 425.0 || !active {
+        action(mut v, "grid", "Grid", .Fixed(53.0), .Grid { serial: s.serial, action: .Show(true) },
+            if active { .Active } else { .Plain }, 31.0)
+    }
+    if active && width >= 660.0 {
+        let g = s.reader.grid
+        let count = if g.records == 1 { "1 record" } else { "${g.records} records" }
+        label(mut v, "dimensions", "  $count  ·  ${g.columns.len()} columns", 12.5, MUTED)
+    }
+}
+
+// Always use positional headings. Row 1 can just as well be a data record.
+priv fn grid_heading(column: u64) -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let last = column % 26
+    if column < 26 { return letters[last..last+1].clone() }
+    let first = column / 26 - 1
+    "${letters[first..first+1]}${letters[last..last+1]}"
+}
+
+priv fn grid_fill(mut v: ui.View<Msg>, x: f32, y: f32, width: f32, height: f32, ink: u32) {
+    if width <= 0.0 || height <= 0.0 { return }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, width, height), fill: rgb(ink) })
+}
+
+// Scroll by display cells and clip only at grapheme boundaries.
+priv fn grid_slice(text: str, skip: u64, room: u64) -> str {
+    if std.text.is_ascii(text) {
+        let start = std.num.min(skip, text.len())
+        let end = std.num.min(text.len(), start + room)
+        return text[start..end].clone()
+    }
+    let at = 0u64
+    let col = 0u64
+    let start = 0u64
+    let pad = 0u64
+    while at < text.len() {
+        let glyph = std.text.cluster_at(text, at)
+        let end = col + std.num.max(1u64, glyph.width)
+        if end > skip + room { break }
+        if col < skip { start = glyph.end; pad = end - std.num.min(end, skip) }
+        col = end
+        at = glyph.end
+    }
+    if start >= at { return "" }
+    let spaces = " ".repeat(pad)
+    "$spaces${text[start..at]}"
+}
+
+// A clipped number must not read as a different complete number.
+priv fn grid_clip(text: str, skip: u64, room: u64) -> str {
+    let width = grid_width(text)
+    if skip >= width || room == 0 { return "" }
+    let left = if skip > 0 { 1u64 } else { 0u64 }
+    let right = if width > skip + room { 1u64 } else { 0u64 }
+    if left + right == 0 { return text.clone() }
+    if room <= left + right { return "…" }
+    let prefix = if left == 1 { "…" } else { "" }
+    let suffix = if right == 1 { "…" } else { "" }
+    let middle = grid_slice(text, skip + left, room - left - right)
+    "$prefix$middle$suffix"
+}
+
+priv fn grid_offset(text: str, cell: GridCell, pos: u64) -> f32 {
+    let part = cell
+    part.end = std.num.min(cell.end, std.num.max(cell.start, pos))
+    grid_width(grid_value(text, part)).to_f32()
+}
+
+priv fn grid_paint_cell(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, col: GridColumn,
+                        cell: GridCell, y: f32, active: bool) {
+    if col.start + col.width <= f.left || col.start >= f.left + f.cols { return }
+    let left = f.gutter + (col.start.to_f32() - f.left.to_f32()) * f.cell
+    let x = std.num.max(f.gutter, left)
+    let right = std.num.min(f.width - CODE_EDGE, left + col.width.to_f32() * f.cell)
+    let chosen = !b.range.empty() && b.range.end() > cell.first && b.range.start() < cell.last
+    if chosen && (b.range.start() > cell.first || b.range.end() < cell.last) {
+        // A Find match or a Source selection can be smaller than a field.
+        if b.range.end() > cell.start && b.range.start() < cell.end {
+            let a = left + (1.0 + grid_offset(b.doc.text(), cell, b.range.start())) * f.cell
+            let z = left + (1.0 + grid_offset(b.doc.text(), cell, b.range.end())) * f.cell
+            let lo = std.num.max(x, a)
+            grid_fill(mut v, lo, y, std.num.min(right, z) - lo, GRID_HEIGHT - 1.0, 0x354f78)
+        }
+    } else if chosen || (active && b.range.empty()) {
+        grid_fill(mut v, x + 1.0, y, right - x - 1.0, GRID_HEIGHT - 1.0, if chosen { 0x354f78u32 } else { ACCENT })
+    }
+    let skip = f.left - std.num.min(f.left, col.start + 1)
+    let offset = std.num.max(col.start + 1, f.left) - f.left
+    if offset >= f.cols { return }
+    let shown = grid_clip(grid_value(b.doc.text(), cell), skip, f.cols - offset)
+    if shown.is_empty() { return }
+    let start = f.gutter + offset.to_f32() * f.cell
+    let font = ui.Font.sized(CODE_SIZE, source_face(shown))
+    let _ = v.paint_text(shown, ui.PaintText { at: ui.Rect.new(start, y, right - start, GRID_HEIGHT),
+        font, color: rgb(if active && !chosen { PRIMARY } else { TEXT }) })
+}
+
+priv fn grid_sheet(r: Reader, mut v: ui.View<Msg>, f: CodeFrame) {
+    let b = r.buffer
+    let table = r.grid
+    let current = grid_current(table, b)
+    let last = grid_column(table, f, table.columns.len() - 1)
+    let right = std.num.min(f.width - CODE_EDGE, f.gutter + (last.start + last.width - f.left).to_f32() * f.cell)
+    let rows = std.num.min(f.rows, table.lines.len() - f.first)
+    let line = ui.Font.sized(12.0, ui.FACE_MONO)
+    grid_fill(mut v, 0.0, 0.0, right, GRID_HEIGHT, PANEL)
+    let _ = v.paint_text("Ln", ui.PaintText { at: ui.Rect.new(f.gutter - 25.0, 5.0, 24.0, 22.0),
+        font: line, color: rgb(MUTED) })
+    for i in f.first..f.first + rows {
+        let row = table.lines[i]
+        let y = (1 + i - f.first).to_f32() * GRID_HEIGHT
+        if row.record % 2 == 1 { grid_fill(mut v, 0.0, y, right, GRID_HEIGHT, 0x17191e) }
+        let number = "${i + 1}"
+        let x = f.gutter - 10.0 - number.len().to_f32() * 7.3
+        let _ = v.paint_text(number, ui.PaintText { at: ui.Rect.new(x, y + 5.0, f.gutter - x, 22.0),
+            font: line, color: rgb(if i == f.active { PRIMARY } else { SUBTLE }) })
+        for j in row.begin..row.end {
+            let cell = table.cells[j]
+            grid_paint_cell(mut v, b, f, grid_column(table, f, cell.column), cell, y, cell.first == table.cells[current].first)
+        }
+        if i + 1 == table.lines.len() || table.lines[i + 1].record != row.record {
+            grid_fill(mut v, 0.0, y + GRID_HEIGHT - 1.0, right, 1.0, LINE)
+        }
+    }
+    let height = (rows + 1).to_f32() * GRID_HEIGHT
+    grid_fill(mut v, f.gutter, 0.0, 1.0, height, EDGE)
+    for j in 0..table.columns.len() {
+        let col = grid_column(table, f, j)
+        let x = f.gutter + (col.start.to_f32() - f.left.to_f32()) * f.cell
+        let end = x + col.width.to_f32() * f.cell
+        if end <= f.gutter || x >= right { continue }
+        if end <= right { grid_fill(mut v, end - 1.0, 0.0, 1.0, height, EDGE) }
+        let start = std.num.max(f.gutter, x) + f.cell
+        let room = std.num.min(right, end) - start
+        if room < 18.0 { continue }
+        let _ = v.paint_text(grid_heading(j), ui.PaintText { at: ui.Rect.new(start, 5.0, room, 22.0),
+            font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD),
+            color: rgb(if j == table.cells[current].column { PRIMARY } else { MUTED }) })
+    }
+    code_scrollbars(mut v, b, f)
+    // Keep the same keyboard target as Source. The native field contains
+    // no projected values. Copy, Find and Go to line all use CodeBuffer.
+    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()),
+        caret_ink: .Some(ui.Color.clear()) })
+    v.text_field("text", "", ui.TextField { read_only: true, rev: b.epoch },
+        ui.FieldSpec { style, h: .Fixed(f.height) }, |move change| .Code { serial: b.serial, edit: .Native(move change) })
+    v.on_input(|move e| grid_input(b, f, move e))
+}
+
+priv fn grid_view(r: Reader, mut v: ui.View<Msg>, host: u64, width: f32, height: f32) needs { ui.WindowHost } {
+    let b = r.buffer
+    let bg = fill(mut v, CANVAS)
+    v.col("code", ui.Box { h: .Fixed(height), style: bg }) { mut v =>
+        let sheet = height - if b.finding || b.locating { 73.0 } else { 31.0 }
+        if sheet < 2.0 * GRID_HEIGHT + CODE_EDGE || width < 225.0 {
+            label(mut v, "compact", "Enlarge the window or switch to Source.", 12.0, MUTED)
+            return
+        }
+        if b.finding { code_find_bar(b, mut v, host, width, "Find in file") }
+        if b.locating { code_location_bar(b, mut v, host, width) }
+        let font = ui.Font.sized(CODE_SIZE, code_face())
+        let cell = std.num.max(1.0, v.measure_text("0000000000", font) / 10.0)
+        let f = grid_frame(r, width, sheet, cell)
+        v.col("sheet", ui.Box { h: .Fixed(sheet) }) { mut v => grid_sheet(r, mut v, f) }
+        code_footer(b, mut v, f)
+    }
+}

@@ -1,0 +1,188 @@
+namespace studio
+
+priv fn grid_sample(path: str, move text: str) -> State {
+    let s = sample_project(true)
+    let q = wire.ProjectRequest { op: "open", project: s.project, path: path.clone() }
+    read_project(mut s, q, wire.ProjectResponse { ok: true, text: move text, writable: true, version: "a".repeat(64) })
+    s
+}
+
+priv fn grid_show(mut s: State, enabled: bool = true) {
+    let serial = s.serial
+    event(mut s, .Grid { serial, action: .Show(enabled) })
+}
+
+priv fn grid_gesture(mut s: State, move kind: ui.InputKind, x: f32 = 0.0, y: f32 = 0.0) {
+    let frame = grid_frame(s.reader, 358.0, 210.0, 8.0)
+    let e = ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(0.0, 0.0, 358.0, 210.0), mods: ui.Mods {}, time_ns: 1 }
+    let serial = s.serial
+    event(mut s, .Grid { serial, action: .Input { frame: move frame, event: move e } })
+}
+
+test "data grid keeps the first TSV record, labels columns and never evaluates data" {
+    let source = "T-003\t7\t\"two\twords\"\t=2+2\r\nT-004\t\t南区\t+Formula"
+    let s = grid_sample("reports.2026/STAFF.tSv", source.clone())
+    assert grid_available(s) && !grid_active(s)
+    grid_show(mut s)
+    assert grid_active(s)
+    let g = s.reader.grid
+    assert g.records == 2 && g.lines.len() == 2 && g.columns.len() == 4
+    assert grid_heading(0) == "A" && grid_heading(25) == "Z" && grid_heading(26) == "AA" && grid_heading(63) == "BL"
+    assert grid_value(source, g.cells[0]) == "T-003" && grid_value(source, g.cells[2]) == "two    words"
+    assert grid_value(source, g.cells[3]) == "=2+2" && grid_value(source, g.cells[5]).is_empty()
+    assert grid_value(source, g.cells[6]) == "南区" && g.columns[2].width == 15
+    assert grid_clip("南区", 1, 3) == "…区" && grid_clip("é!?", 0, 2) == "é…"
+    assert grid_clip("123", 1, 4) == "…3" && grid_clip("123", 0, 2) == "1…"
+    copy_source(mut s, s.serial)
+    assert s.copy_now == source && s.reader.buffer.doc.rev() == 0 && s.pending.op.is_empty()
+    grid_gesture(mut s, .Down { button: .Left, clicks: 1 }, 62.0, 38.0)
+    grid_gesture(mut s, .Up { button: .Left })
+    copy_source(mut s, s.serial)
+    assert s.copy_now == "T-003"
+}
+
+test "data grid copies exact multiline CSV bytes and cites the physical lines in a normalized draft" {
+    let raw = "\"café, \"\"West\"\"\r\nnext\""
+    let source = "id,reason,note\r\n001,$raw,ok\r\n002,simple,\r\n"
+    let s = grid_sample("items.CSV", source.clone())
+    grid_show(mut s)
+    let g = s.reader.grid
+    assert g.records == 3 && g.lines.len() == 4 && g.cells.len() == 10
+    assert g.lines[1].record == g.lines[2].record
+    assert grid_value(source, g.cells[4]) == "café, \"West\""
+    assert grid_value(source, g.cells[5]) == "next" && g.cells[4].first == g.cells[5].first
+    assert grid_cell(g, 1, 1).start() == grid_cell(g, 2, 1).start()
+    assert grid_cell(g, 1, 1).end() == grid_cell(g, 2, 1).end()
+    assert grid_cell(g, 2, 0).start() == s.reader.buffer.rows[1].start
+    assert grid_cell(g, 1, 2).end() == s.reader.buffer.rows[2].end
+    grid_gesture(mut s, .Down { button: .Left, clicks: 1 }, 150.0, 90.0)
+    grid_gesture(mut s, .Up { button: .Left })
+    copy_source(mut s, s.serial)
+    assert s.copy_now == raw
+    let selected = s.reader.buffer.range
+    grid_show(mut s, false)
+    assert !grid_active(s) && s.reader.buffer.range.anchor == selected.anchor && s.reader.buffer.range.caret == selected.caret
+    assert s.reader.buffer.doc.text() == source && s.reader.buffer.doc.rev() == 0
+    grid_show(mut s)
+    quote_code(mut s, s.serial)
+    assert s.page == .Chat && s.draft.contains("items.CSV, lines 2–3") && s.draft.contains(raw.replace("\r\n", "\n")) && !s.draft.contains("\r")
+    assert s.pending.op.is_empty() && s.files.queued.op.is_empty()
+}
+
+test "data grid preserves physical search positions, manual scroll, navigation and editing" {
+    let body = "001,one,three,very wide column for horizontal scrolling\n".repeat(40)
+    let source = "${body}002,\"the target\",four,end\n003,final,five,ok"
+    let s = grid_sample("notes.csv", source.clone())
+    s.reader.buffer.finding = true
+    s.reader.buffer.query.set("target")
+    code_find(mut s.reader.buffer, false, false)
+    let pos = s.reader.buffer.range
+    let first = s.reader.buffer.first
+    assert first > 0
+    grid_show(mut s)
+    assert s.reader.buffer.finding && s.reader.buffer.range.anchor == pos.anchor && s.reader.buffer.range.caret == pos.caret && s.reader.buffer.first == first
+    copy_source(mut s, s.serial)
+    assert s.copy_now == "target"
+    grid_gesture(mut s, .Key { key: .Down, repeat: false })
+    copy_source(mut s, s.serial)
+    assert s.copy_now == "final"
+    grid_gesture(mut s, .Key { key: .Right, repeat: false })
+    copy_source(mut s, s.serial)
+    assert s.copy_now == "five"
+    s.reader.buffer.left = 3
+    grid_gesture(mut s, .Wheel { dx: 120.0, dy: -168.0, precise: true })
+    let top = s.reader.buffer.first
+    assert s.reader.grid.left > 0 && top > 0 && top < 36 && s.reader.buffer.manual
+    grid_show(mut s, false)
+    assert s.reader.buffer.first == top && s.reader.buffer.left == 3
+    assert s.reader.top == s.reader.buffer.rows[top].start && s.reader.buffer.query.value == "target"
+    grid_show(mut s)
+    assert s.reader.grid.left > 0
+    event(mut s, .BeginEdit(s.serial))
+    assert !grid_available(s) && !s.reader.buffer.read_only && s.reader.grid.cells.is_empty()
+    grid_show(mut s)
+    assert !grid_active(s) && !file_dirty(s) && s.reader.buffer.doc.text() == source
+}
+
+test "data grid rejects malformed and excessive input before displaying any projected values" {
+    let field = "x".repeat(2_049)
+    let file = "x".repeat(524_288)
+    for body in ["", "no delimiter", "a,b\nc", "a,b\n1,2,3", "a,b\n\"abc\"bad,2", "a,b\nab\"cd,2",
+        "x,\"unterminated\nfield\r\n", "a,".repeat(65), "a,b\n".repeat(8_194), "x,y,z,a,b,c\n".repeat(5_600),
+        "x,$field", "a,$file"] {
+        let s = grid_sample("malformed.csv", body.clone())
+        grid_show(mut s)
+        assert !grid_active(s) && s.notice.contains("source") && s.reader.grid.cells.is_empty()
+        assert s.reader.buffer.doc.text() == body && s.reader.buffer.doc.rev() == 0 && s.pending.op.is_empty()
+    }
+}
+
+test "data grid stays local to one current owner source with a matching extension and serial" {
+    for path in ["doc.csv.bak", "doc.tsvx", "csv", "report.csv/log", "πππ"] {
+        let s = grid_sample(path, "1,2")
+        grid_show(mut s)
+        assert !grid_available(s) && !grid_active(s)
+    }
+    let s = grid_sample("report.CsV", "1,2\n3,4")
+    event(mut s, .Grid { serial: s.serial + 1, action: .Show(true) })
+    assert !grid_active(s)
+    s.token = "guest"
+    grid_show(mut s)
+    assert !grid_active(s)
+    s.token = ""
+    s.remote = "remote"
+    grid_show(mut s)
+    assert !grid_active(s)
+    s.remote = ""
+    s.reader.diff = true
+    grid_show(mut s)
+    assert !grid_active(s)
+    s.reader.diff = false
+    s.reference = s.reader.clone()
+    s.reference.buffer.serial += 5
+    assert has_reference(s)
+    grid_show(mut s)
+    assert !grid_active(s) && s.reader.grid.cells.is_empty()
+}
+
+test "data grid stretches short columns with consistent selection and source ranges" {
+    let s = grid_sample("plans.csv", "A,B,C\r\n1,2,3\r\n4,5,6\r\n")
+    grid_show(mut s)
+    let f = grid_frame(s.reader, 900.0, 420.0, 8.0)
+    let last = grid_column(s.reader.grid, f, 2)
+    let x = f.gutter + (last.start + 2).to_f32() * f.cell
+    let e = ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x, y: 74.0,
+        rect: ui.Rect.new(0.0, 0.0, 900.0, 420.0), mods: ui.Mods {}, time_ns: 1 }
+    grid_event(mut s.reader, f, e)
+    copy_source(mut s, s.serial)
+    assert s.copy_now == "3"
+    e.kind = .Move
+    e.y = 91.0
+    grid_event(mut s.reader, f, e)
+    copy_source(mut s, s.serial)
+    assert s.copy_now == "3\r\n4,5,6"
+    e.kind = .Cancel
+    grid_event(mut s.reader, f, e)
+    assert s.reader.buffer.drag == .Idle
+    grid_gesture(mut s, .Down { button: .Left, clicks: 1 }, 18.0, 41.0)
+    copy_source(mut s, s.serial)
+    assert s.copy_now == "A,B,C\r\n"
+}
+
+test "data grid reveals literal matches deep inside wide escaped fields" {
+    let prefix = "one,\""
+    let lead = "a".repeat(180)
+    let s = grid_sample("wide.csv", "$prefix$lead\"\"target\",last")
+    grid_show(mut s)
+    assert grid_active(s)
+    s.reader.buffer.query.set("target")
+    code_find(mut s.reader.buffer, false, false)
+    let f = grid_frame(s.reader, 358.0, 210.0, 8.0)
+    let col = s.reader.grid.columns[1]
+    let match_start = col.start + 1 + lead.len() + 1
+    assert f.left < match_start && f.left + f.cols > match_start + 6
+    copy_source(mut s, s.serial)
+    assert s.copy_now == "target"
+    grid_show(mut s, false)
+    assert s.reader.buffer.query.value == "target" && !s.reader.buffer.missing
+}

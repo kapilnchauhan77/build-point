@@ -1,0 +1,118 @@
+namespace studio
+
+// The document remains the only copy of the file. A fragment covers the
+// visible part of one field on one physical line. Picking any fragment of
+// a quoted field selects its full source, including quotes and line endings.
+@derive(Copy)
+priv struct GridCell { column: u64, start: u64, end: u64, first: u64, last: u64 }
+
+@derive(Copy)
+priv struct GridLine { begin: u64, end: u64, record: u64 }
+
+@derive(Copy)
+priv struct GridColumn { start: u64 = 0, width: u64 = 9 }
+
+priv struct DataGrid {
+    columns: Vec<GridColumn> = []
+    lines: Vec<GridLine> = []
+    cells: Vec<GridCell> = []
+    records: u64 = 0
+    width: u64 = 0
+    left: u64 = 0
+    origin: ui.FieldSelection = ui.FieldSelection {}
+}
+
+@derive(Copy)
+priv enum GridIssue { Quoting, Columns, Limit }
+
+priv fn grid_separator(path: str) -> u8 {
+    if path.len() < 4 { return 0 }
+    let dot = path.len() - 4
+    if path.byte(dot) != 46 { return 0 }
+    match std.text.ascii_lower_str(path[dot..path.len()].clone()) {
+        ".csv" => 44u8, ".tsv" => 9u8, _ => 0u8,
+    }
+}
+
+priv fn grid_value(text: str, cell: GridCell) -> str {
+    text[cell.start..cell.end].clone().replace("\"\"", "\"").replace("\t", "    ")
+}
+
+priv fn grid_width(text: str) -> u64 {
+    if std.text.is_ascii(text) { return text.len() }
+    let at = 0u64
+    let width = 0u64
+    while at < text.len() {
+        let glyph = std.text.cluster_at(text, at)
+        width += std.num.max(1u64, glyph.width)
+        at = glyph.end
+    }
+    width
+}
+
+// A closing quote must be followed by a delimiter or a line ending. After
+// a quoted newline, continue in the same column on the next source line.
+priv fn grid_parse(b: CodeBuffer, sep: u8) -> DataGrid fails { GridIssue } {
+    let text = b.doc.text()
+    if sep == 0 || text.len() > 524_288 || b.rows.len() > 8_193 { fail .Limit }
+    let table = DataGrid {}
+    let quoted = false
+    let begin = 0u64
+    let first = 0u64
+    let column = 0u64
+    for row in b.rows {
+        if row.start == text.len() { break }
+        let line = table.cells.len()
+        let record = table.records
+        let at = row.start
+        if at == 0 && row.end >= 3 && text.byte(0) == 0xef && text.byte(1) == 0xbb && text.byte(2) == 0xbf { at = 3 }
+        loop {
+            if column >= 64 || table.cells.len() >= 32_768 { fail .Limit }
+            if !quoted {
+                first = at
+                begin = table.cells.len()
+                if at < row.end && text.byte(at) == 34 { quoted = true; at += 1 }
+            }
+            let start = at
+            while at < row.end {
+                let c = text.byte(at)
+                if !quoted && c == sep { break }
+                if c == 34 {
+                    if !quoted { fail .Quoting }
+                    if at + 1 == row.end || text.byte(at + 1) != 34 { break }
+                    at += 2
+                } else { at += 1 }
+            }
+            let end = at
+            if quoted && at < row.end { quoted = false; at += 1 }
+            if at < row.end && text.byte(at) != sep { fail .Quoting }
+            if at - first > 8_192 || end - start > 2_048 { fail .Limit }
+            let cell = GridCell { column, start, end, first, last: at }
+            let width = grid_width(grid_value(text, cell)) + 3
+            if column == table.columns.len() {
+                if record != 0 { fail .Columns }
+                table.columns.push(GridColumn {})
+            }
+            table.columns[column].width = std.num.max(table.columns[column].width, width)
+            table.cells.push(cell)
+            if quoted { break }
+            for i in begin..table.cells.len() { table.cells[i].last = at }
+            column += 1
+            if at == row.end {
+                if column != table.columns.len() || column < 2 { fail .Columns }
+                table.records += 1
+                column = 0
+                break
+            }
+            at += 1
+        }
+        table.lines.push(GridLine { begin: line, end: table.cells.len(), record })
+    }
+    if quoted { fail .Quoting }
+    if table.records == 0 { fail .Columns }
+    for i in 0..table.columns.len() {
+        table.columns[i].start = table.width
+        table.width += table.columns[i].width
+    }
+    move table
+}
