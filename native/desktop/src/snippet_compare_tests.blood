@@ -92,3 +92,35 @@ test "copied code comparison shows a replacement of the last token and ignores t
     compose_edit(mut s, 1, .Insert("\nExplain."))
     assert (snippet_pair(s) ?? SnippetPair {}).after == "limit = 41"
 }
+
+test "copied code excerpts preserve a changed final digit, complete clusters and omitted edges" {
+    let old = "book(14, 88, 190, 234, 517, 902)"
+    let new = "book(14, 88, 190, 234, 517, 909)"
+    let change = edit_prefix(old, new)
+    assert snippet_excerpt(old, change, 4) == "…, 902)"
+    assert snippet_excerpt(new, change, 4) == "…, 909)"
+    let a = "猫 + Cafe\u{301} price"
+    let b = "猫 + Cafe\u{300} price"
+    let at = edit_prefix(a, b)
+    assert snippet_excerpt(a, at, 1) == "…fe\u{301}…"
+    assert snippet_excerpt(b, at, 1) == "…fe\u{300}…"
+    assert snippet_excerpt("猫abc", 0, 1) == "猫…"
+    assert snippet_excerpt("123", 3, 2) == "…23"
+    assert snippet_excerpt("1234", 3, 2) == "…234"
+    assert snippet_excerpt("123", 0, 8) == "123"
+}
+
+test "copied code excerpts leave prompt contents, source and clipboard intact" {
+    let s = snippet_session()
+    compose_edit(mut s, s.thread, .Insert("book(14, 88)"))
+    s.editor.range = ui.FieldSelection { anchor: 10, caret: 11 }
+    compose_edit(mut s, s.thread, .Insert("9"))
+    let pair = snippet_pair(s) ?? SnippetPair {}
+    let start = edit_prefix(pair.before, pair.after)
+    assert snippet_excerpt(pair.before, start, 2) == "… 88)"
+    assert snippet_excerpt(pair.after, start, 2) == "… 89)"
+    assert s.draft == "book(14, 89)" && s.editor.doc.text() == s.draft
+    assert s.copy_now == "book(14, 88)" && s.pending.op.is_empty()
+    compose_edit(mut s, s.thread, .Undo)
+    assert s.draft == "book(14, 88)" && s.copy_now == s.draft
+}

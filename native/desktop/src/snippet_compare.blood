@@ -92,15 +92,48 @@ priv fn snippet_pair(s: State) -> Option<SnippetPair> {
     .None
 }
 
+// Give both sides the same context around the first edit. Cropping the
+// original from the right alone can hide a changed argument near the end.
+priv fn snippet_excerpt(text: str, at: u64, radius: u64) -> str {
+    let start = at
+    let end = at
+    for _ in 0..radius {
+        if start > 0 { start = std.text.prev_grapheme(text, start) }
+        if end < text.len() { end = std.text.next_grapheme(text, end) }
+    }
+    let lead = if start > 0 { "…" } else { "" }
+    let tail = if end < text.len() { "…" } else { "" }
+    "$lead${text[start..end]}$tail"
+}
+
 priv fn snippet_strip(mut v: ui.View<Msg>, pair: SnippetPair, width: f32, thread: u64) {
     let style = fill(mut v, CODE, 8.0)
     let left = source_face(pair.before)
     let right = source_face(pair.after)
-    let old = v.measure_text(pair.before, ui.Font.sized(13.0, left))
-    let new = v.measure_text(pair.after, ui.Font.sized(13.0, right))
-    let both = pair.before != pair.after && old + new + 153.0 <= width
-    let named = old + new + 206.0 <= width
-    let text = fitted(mut v, pair.before, width - 124.0, 13.0, left)
+    let a = ui.Font.sized(13.0, left)
+    let b = ui.Font.sized(13.0, right)
+    let text = pair.before.clone()
+    let edited = pair.after.clone()
+    let used = v.measure_text(text, a) + v.measure_text(edited, b)
+    if text != edited && used + 153.0 > width {
+        let at = edit_prefix(pair.before, pair.after)
+        // The snippet is at most 240 bytes. Bound shaping work on every
+        // frame and measure each candidate, including ellipses, in its font.
+        for radius in [12u64, 8, 5, 3, 1] {
+            let old = snippet_excerpt(pair.before, at, radius)
+            let new = snippet_excerpt(pair.after, at, radius)
+            let size = v.measure_text(old, a) + v.measure_text(new, b)
+            if size + 153.0 <= width && old != new {
+                text = move old
+                edited = move new
+                used = size
+                break
+            }
+        }
+    }
+    let both = text != edited && used + 153.0 <= width
+    let named = used + 206.0 <= width
+    if !both { text = fitted(mut v, pair.before, width - 124.0, 13.0, left) }
     v.row("comparison", ui.Box { h: .Fixed(33.0), style, pad: ui.Insets.xy(9.0, 0.0),
         gap: 8.0, align: .Center }) { mut v =>
         label(mut v, "from", "Copied", 12.0, MUTED, ui.FACE_MEDIUM)
@@ -108,7 +141,7 @@ priv fn snippet_strip(mut v: ui.View<Msg>, pair: SnippetPair, width: f32, thread
         if both {
             icon(mut v, "arrow", "arrow-right", 14.0, FAINT)
             if named { label(mut v, "to", "Draft", 12.0, MUTED, ui.FACE_MEDIUM) }
-            label(mut v, "edited", pair.after, 13.0, PRIMARY, right)
+            label(mut v, "edited", edited, 13.0, PRIMARY, right)
         }
         gap(mut v, "rest")
         icon_button(mut v, "dismiss", "x", "Hide copied code", .HideComparison(thread), .Quiet, 26.0, 14.0)
