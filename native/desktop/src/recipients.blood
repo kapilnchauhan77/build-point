@@ -184,7 +184,12 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
                 else { "Enter to insert    Esc to keep typing" }
             label(mut v, "hint", hint, 12.0, SUBTLE)
         } else if draft_finding(s) {
-            label(mut v, "hint", if width < 510.0 { "Enter next    Esc to edit" } else { "Enter next    Shift+Enter previous    Esc to edit" }, 12.0, SUBTLE)
+            let hint = if s.editor.find.replacing {
+                if width < 555.0 { "Tab, then Enter to apply" } else { "Tab, then Enter to apply    Esc to exit" }
+            } else if s.editor.find.correction.is_some() { "Esc to edit" }
+            else if width < 510.0 { "Enter next    Esc to edit" }
+            else { "Enter next    Shift+Enter previous    Esc to edit" }
+            label(mut v, "hint", hint, 12.0, SUBTLE)
         } else if s.draft.len() >= wire.PROMPT_LIMIT * 3 / 4 {
             label(mut v, "limit", "${s.draft.len()} / ${wire.PROMPT_LIMIT} bytes", 12.0,
                 if s.draft.len() > wire.PROMPT_LIMIT { DANGER } else { WARNING })

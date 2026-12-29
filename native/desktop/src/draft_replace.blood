@@ -1,0 +1,125 @@
+namespace studio
+
+// The original and replacement bytes live only in the bounded document
+// history. Retain just enough to verify one correction in its own context.
+@derive(Copy)
+priv struct DraftCorrection {
+    revision: u64 = 0
+    at: u64, removed: u64, inserted: u64
+    undone: bool = false
+    highlight: ui.FieldSelection = ui.FieldSelection {}
+}
+
+priv fn replacement_id(thread: u64) -> ui.Id {
+    chat_id().child("draft-find-$thread").child("replacement")
+}
+
+priv fn draft_replace_key(s: State, mut v: ui.View<Msg>) {
+    if !s.expanded_draft || s.nav.search || s.nav.drawer || context_open(s) { return }
+    let key = if std.os.macos() { ui.KeyIn.Char('f') } else { ui.KeyIn.Char('h') }
+    v.key(key, ui.Mods { cmd: true, opt: std.os.macos() }, draft_cmd(s.thread, .Replace))
+}
+
+priv fn change_replacement(mut s: State, change: ui.FieldChange) {
+    let f = s.editor.find
+    if !f.replacing || f.correction.is_some() { return }
+    let n = f.replacement.value.len()
+    let replaced = std.num.min(n, change.selection.end() - change.selection.start())
+    let issue = if change.text.len() > wire.PROMPT_LIMIT - (n - replaced) { "Too long" }
+        else if ui.field_single_line(change.text) != change.text { "Use one line" } else { "" }
+    if !issue.is_empty() {
+        s.editor.find.issue = move issue
+        s.editor.revision += 1
+    } else if s.editor.find.replacement.apply_change(change) is .Changed {
+        s.editor.find.issue = ""
+        s.editor.revision += 1
+    }
+}
+
+priv fn replacement_issue(s: State, hit: ui.FieldSelection) -> str {
+    let f = s.editor.find
+    if !f.issue.is_empty() { return f.issue.clone() }
+    if s.draft.len() - (hit.end() - hit.start()) + f.replacement.value.len() > wire.PROMPT_LIMIT { return "Over 64 KiB" }
+    if s.draft[hit.start()..hit.end()] == f.replacement.value { return "Same text" }
+    ""
+}
+
+// Apply exactly the visible hit. Temporarily remove Find so this goes
+// through the same atomic edit, undo and redo path as an ordinary paste.
+priv fn correct_draft(mut s: State, revision: u64, history: bool, mut cmds: ui.Cmds<Msg>) {
+    if revision != s.editor.revision { return }
+    let change = if s.editor.find.correction is .Some(old) {
+        if !history || old.revision != s.editor.doc.rev() { return }
+        old
+    } else {
+        if history || !s.editor.find.replacing { return }
+        let .Some(hit) = draft_hit(s.editor.find) else { return }
+        if !replacement_issue(s, hit).is_empty() { return }
+        DraftCorrection { at: hit.start(), removed: hit.end() - hit.start(), inserted: s.editor.find.replacement.value.len() }
+    }
+    let find = std.mem.replace(mut s.editor.find, DraftFind {})
+    let before = s.editor.doc.rev()
+    if history {
+        change.undone = !change.undone
+        compose_edit(mut s, s.thread, if change.undone { ComposeEdit.Undo } else { ComposeEdit.Redo })
+    } else {
+        s.editor.range = ui.FieldSelection { anchor: change.at, caret: change.at + change.removed }
+        compose_edit(mut s, s.thread, .Insert(find.replacement.value.clone()))
+    }
+    if s.editor.doc.rev() != before {
+        let size = if change.undone { change.removed } else { change.inserted }
+        let end = compose_range(s).caret
+        let start = if size == 0 { end } else { ui.doc.boundary(s.draft, change.at, .Before) }
+        change.revision = s.editor.doc.rev()
+        change.highlight = ui.FieldSelection { anchor: start, caret: end }
+        draft_find_scan(mut find, s.draft, if change.undone { start } else { end })
+        find.correction = .Some(change)
+        find.replacing = false
+    }
+    s.editor.find = move find
+    cmds.focus(compose_id(s.thread))
+}
+
+priv fn correction_bar(s: State, mut v: ui.View<Msg>, width: f32, change: DraftCorrection) {
+    let id = s.thread
+    let n = s.editor.find.hits.len()
+    let verb = if change.undone { "Undone" } else if change.inserted == 0 { "Deleted" } else { "Replaced" }
+    let count = if n == 1 { "1 match" } else { "$n matches" }
+    let message = if width < 430.0 && n > 999 { "$verb · $n" } else { "$verb · $count" }
+    v.row("draft-find-$id", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
+        label(mut v, "status", message, 13.0, PRIMARY, ui.FACE_MEDIUM)
+        v.describe_live_polite()
+        gap(mut v, "gap")
+        // Keep Undo and Redo under the same pointer when the last hit disappears.
+        if n > 0 {
+            action(mut v, "next", "Next", .Fixed(57.0), draft_cmd(id, .Step(true)), .Plain, 30.0)
+        }
+        action(mut v, "history", if change.undone { "Redo" } else { "Undo" }, .Fixed(57.0),
+            draft_cmd(id, .Correct { revision: s.editor.revision, history: true }), .Plain, 30.0)
+        action(mut v, "done", "Done", .Fixed(59.0), draft_cmd(id, .Close), .Active, 30.0)
+    }
+}
+
+priv fn replacement_bar(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
+    let id = s.thread
+    let f = s.editor.find
+    let .Some(hit) = draft_hit(f) else { return }
+    let issue = replacement_issue(s, hit)
+    let apply = DraftFindAction.Correct { revision: s.editor.revision, history: false }
+    let room = width - 171.0
+    v.row("draft-find-$id", ui.Box { h: .Fixed(34.0), gap: 7.0, align: .Center }) { mut v =>
+        icon_button(mut v, "back", "arrow-left", "Back to Find", draft_cmd(id, .Open), .Quiet, 28.0)
+        draft_search_field(s, mut v, f.replacement, room, true)
+        v.on_key(.Escape, ui.Mods {}, draft_cmd(id, .Close))
+        gap(mut v, "gap")
+        if !issue.is_empty() {
+            label(mut v, "warning", issue, 12.5, WARNING)
+            v.describe_live_polite()
+        } else {
+            let removing = f.replacement.value.is_empty()
+            action(mut v, "apply", if removing { "Delete" } else { "Replace" }, .Fixed(81.0), draft_cmd(id, move apply),
+                if removing { .Plain } else { .Active }, 30.0)
+        }
+        icon_button(mut v, "close", "x", "Close draft find", draft_cmd(id, .Close), .Quiet, 28.0)
+    }
+}

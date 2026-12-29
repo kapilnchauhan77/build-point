@@ -326,6 +326,13 @@ priv fn compose_move(s: State, layout: ComposeLayout, at: u64, extend: bool, tra
 
 priv fn compose_key(s: State, layout: ComposeLayout, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> ui.Reply<Msg> needs { ui.WindowHost } {
     if draft_finding(s) {
+        if s.editor.find.correction is .Some(change) {
+            let edit = ui.edit_key(key, mods)
+            if edit is .Undo | .Redo {
+                if repeat || (edit is .Redo) != change.undone { return .Take }
+                return .Send(draft_cmd(s.thread, .Correct { revision: s.editor.revision, history: true }))
+            }
+        }
         if key is .Enter { return .Send(draft_cmd(s.thread, .Step(!mods.shift))) }
         if key is .Escape { return .Send(draft_cmd(s.thread, .Close)) }
         return .Pass
@@ -463,6 +470,7 @@ priv fn compose_size(s: State, mut v: ui.View<Msg>, total_width: f32, max_lines:
 
 priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeLayout) needs { ui.WindowHost } {
     let width = layout.width
+    draft_replace_key(s, mut v)
     let finding = draft_finding(s)
     let sel = if finding { draft_hit(s.editor.find) ?? ui.FieldSelection {} } else { compose_range(s) }
     let height = layout.height
@@ -480,6 +488,11 @@ priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeL
             if !finding && i == layout.active { continue }
             let content = s.draft[row.start..row.end].clone().replace("\t", "    ")
             let font = ui.Font.sized(COMPOSE_SIZE, draft_face(row.part, content))
+            if finding && sel.empty() && i == layout.active && s.editor.find.correction.is_some() {
+                let at = compose_display_offset(s.draft, row.start, sel.caret)
+                let x = v.measure_text(content[0..at], font)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(COMPOSE_X + x, y, 2.0, COMPOSE_LINE), fill: rgb(PRIMARY) })
+            }
             if sel.start() < row.end && sel.end() > row.start {
                 let a = compose_display_offset(s.draft, row.start, std.num.max(sel.start(), row.start))
                 let b = compose_display_offset(s.draft, row.start, std.num.min(sel.end(), row.end))

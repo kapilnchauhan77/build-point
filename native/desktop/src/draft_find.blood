@@ -5,6 +5,10 @@ namespace studio
 priv struct DraftFind {
     open: bool = false
     query: ui.TextField = ui.TextField {}
+    replacing: bool = false
+    replacement: ui.TextField = ui.TextField {}
+    issue: str = ""
+    correction: Option<DraftCorrection> = .None
     too_long: bool = false
     hits: Vec<u64> = []
     cursor: u64 = 0
@@ -15,6 +19,7 @@ priv struct DraftFind {
 
 priv enum DraftFindAction {
     Open, Query { change: ui.FieldChange }, Step { next: bool }, Select, Close
+    Replace, Replacement { change: ui.FieldChange }, Correct { revision: u64, history: bool }
 }
 
 priv fn draft_finding(s: State) -> bool {
@@ -59,6 +64,7 @@ priv fn draft_find_scan(mut find: DraftFind, text: str, from: u64) {
 }
 
 priv fn draft_hit(find: DraftFind) -> Option<ui.FieldSelection> {
+    if find.correction is .Some(change) { return .Some(change.highlight) }
     if find.cursor >= find.hits.len() { return .None }
     let anchor = find.hits[find.cursor]
     .Some(ui.FieldSelection { anchor, caret: anchor + find.query.value.len() })
@@ -67,9 +73,10 @@ priv fn draft_hit(find: DraftFind) -> Option<ui.FieldSelection> {
 priv fn draft_find_action(mut s: State, thread: u64, move action: DraftFindAction, mut cmds: ui.Cmds<Msg>) {
     if thread != s.thread || !s.expanded_draft || s.page != .Chat || !can_post(s) || s.ended ||
         s.nav.search || !s.editor.marked.is_empty() { return }
-    if !(action is .Open) && !draft_finding(s) { return }
+    let replace = action is .Replace
+    if !replace && !(action is .Open) && !draft_finding(s) { return }
     match move action {
-        .Open => {
+        .Open | .Replace => {
             if !draft_finding(s) {
                 let sel = compose_range(s)
                 if s.editor.doc.text() != s.draft {
@@ -84,9 +91,20 @@ priv fn draft_find_action(mut s: State, thread: u64, move action: DraftFindActio
                 s.editor.find = move find
                 s.editor.dragging = false
             }
+            s.editor.revision += 1
+            s.editor.find.correction = .None
+            s.editor.find.replacing = replace && !s.editor.find.hits.is_empty()
+            if s.editor.find.replacing {
+                s.editor.find.replacement.select_all()
+                cmds.focus(replacement_id(thread))
+                return
+            }
             s.editor.find.query.select_all()
         },
+        .Replacement { change } => { change_replacement(mut s, change); return },
+        .Correct { revision, history } => { correct_draft(mut s, revision, history, mut cmds); return },
         .Query { change } => {
+            if s.editor.find.replacing || s.editor.find.correction.is_some() { return }
             // Do not send an oversized paste through native text layout.
             let n = s.editor.find.query.value.len()
             let replaced = std.num.min(n, change.selection.end() - change.selection.start())
@@ -97,13 +115,26 @@ priv fn draft_find_action(mut s: State, thread: u64, move action: DraftFindActio
             }
             let at = compose_range(s).start()
             if s.editor.find.query.apply_change(change) is .Changed {
+                s.editor.revision += 1
+                s.editor.find.issue = ""
+                s.editor.find.replacement = ui.TextField {}
                 draft_find_scan(mut s.editor.find, s.draft, at)
             }
             return
         },
         .Step { next } => {
             let n = s.editor.find.hits.len()
+            if s.editor.find.correction.is_some() {
+                if n == 0 { return }
+                s.editor.find.correction = .None
+                s.editor.revision += 1
+                s.editor.find.scroll = false
+                s.editor.find.wheel = 0.0
+                if next { cmds.focus(draft_query_id(thread)); return }
+            }
             if n > 0 {
+                s.editor.find.replacing = false
+                s.editor.revision += 1
                 let i = s.editor.find.cursor
                 s.editor.find.cursor = if next { (i + 1) % n } else if i == 0 { n - 1 } else { i - 1 }
                 s.editor.find.scroll = false
@@ -111,6 +142,7 @@ priv fn draft_find_action(mut s: State, thread: u64, move action: DraftFindActio
             }
         },
         .Select => {
+            if s.editor.find.replacing || s.editor.find.correction.is_some() { return }
             let .Some(selection) = draft_hit(s.editor.find) else { return }
             s.editor.find = DraftFind {}
             compose_edit(mut s, thread, .Move { selection, trailing: true, preferred: -1.0, dragging: false })
@@ -134,29 +166,44 @@ priv fn draft_find_reveal(mut layout: ComposeLayout, find: DraftFind) {
         if row.start >= hit.end() { break }
         last = i
     }
+    if hit.empty() { last = first }
     let covered = std.num.min(layout.count, last - first + 1)
     let above = (layout.count - covered) / 2
     let top = if first > above { first - above } else { 0u64 }
     layout.first = std.num.min(limit, top)
 }
 
+priv fn draft_search_field(s: State, mut v: ui.View<Msg>, input: ui.TextField,
+                           room: f32, replace: bool) needs { ui.WindowHost } {
+    let id = s.thread
+    let face = prompt_face(input.value)
+    let style = v.style(ui.Style { bg: .Some(rgb(CANVAS)), border: .Some(rgb(EDGE)), border_w: 1.0,
+        radius: 7.0, pad: ui.Insets.xy(12.0, 8.0), color: .Some(rgb(TEXT)),
+        font: ui.Font.sized(14.0, face), caret_ink: .Some(rgb(PRIMARY)) })
+    let spec = ui.FieldSpec { w: .Fixed(room), h: .Fixed(34.0), style }
+    let q = ui.TextField { value: input.value.clone(), selection: input.selection, rev: input.rev }
+    q.layout(s.host, ui.FieldFont { size: 14.0, face }, room - 24.0)
+    if replace {
+        v.text_field("replacement", "Replace with…", q, spec, |move change| draft_cmd(id, .Replacement(move change)))
+    } else { v.text_field("query", "Find in draft…", q, spec, |move change| draft_cmd(id, .Query(move change))) }
+}
+
 priv fn draft_find_bar(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
     let id = s.thread
-    let n = s.editor.find.hits.len()
-    let empty = s.editor.find.query.value.is_empty() && !s.editor.find.too_long
-    let count = if s.editor.find.too_long { "Too long" } else if n == 0 { "No matches" } else { "${s.editor.find.cursor + 1} of $n" }
-    v.row("draft-find-$id", ui.Box { h: .Fixed(34.0), gap: 7.0, align: .Center }) { mut v =>
-        icon(mut v, "glass", "search", 16.0, PRIMARY)
-        let room = std.num.max(112.0, width - 305.0)
-        let face = prompt_face(s.editor.find.query.value)
-        let style = v.style(ui.Style { bg: .Some(rgb(CANVAS)), border: .Some(rgb(EDGE)), border_w: 1.0,
-            radius: 7.0, pad: ui.Insets.xy(12.0, 8.0), color: .Some(rgb(TEXT)),
-            font: ui.Font.sized(14.0, face), caret_ink: .Some(rgb(PRIMARY)) })
-        let spec = ui.FieldSpec { w: .Fixed(room), h: .Fixed(34.0), style }
-        let q = ui.TextField { value: s.editor.find.query.value.clone(), selection: s.editor.find.query.selection,
-                              rev: s.editor.find.query.rev }
-        q.layout(s.host, ui.FieldFont { size: 14.0, face }, room - 24.0)
-        v.text_field("query", "Find in draft…", q, spec, |move change| draft_cmd(id, .Query(move change)))
+    let f = s.editor.find
+    if f.correction is .Some(change) { correction_bar(s, mut v, width, change); return }
+    if f.replacing { replacement_bar(s, mut v, width); return }
+    let n = f.hits.len()
+    let empty = f.query.value.is_empty() && !f.too_long
+    let small = width < 500.0
+    let count = if f.too_long { "Too long" } else if n == 0 { "No matches" }
+        else if small { "${f.cursor + 1}/$n" } else { "${f.cursor + 1} of $n" }
+    let measured = if empty { 0.0 } else { v.measure_text(count, ui.Font.sized(12.5, ui.FACE_REGULAR)) }
+    let room = width - measured - (if small { 50.0 } else { 90.0 }) -
+        (if n > 1 { if small { 59.0 } else { 70.0 } } else { 0.0 }) - (if n > 0 { 141.0 } else { 0.0 })
+    v.row("draft-find-$id", ui.Box { h: .Fixed(34.0), gap: if small { 4.0 } else { 7.0 }, align: .Center }) { mut v =>
+        if !small { icon(mut v, "glass", "search", 16.0, PRIMARY) }
+        draft_search_field(s, mut v, f.query, std.num.max(48.0, room), false)
         v.on_key(.Enter, ui.Mods {}, draft_cmd(id, .Step(true)))
         v.on_key(.Enter, ui.Mods { shift: true }, draft_cmd(id, .Step(false)))
         v.on_key(.Escape, ui.Mods {}, draft_cmd(id, .Close))
@@ -166,11 +213,13 @@ priv fn draft_find_bar(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Win
         }
         gap(mut v, "gap")
         if n > 1 {
-            icon_button(mut v, "previous", "chevron-up", "Previous match", draft_cmd(id, .Step(false)), .Quiet, 28.0)
-            icon_button(mut v, "next", "chevron-down", "Next match", draft_cmd(id, .Step(true)), .Quiet, 28.0)
+            let dim = if small { 25.0 } else { 28.0 }
+            icon_button(mut v, "previous", "chevron-up", "Previous match", draft_cmd(id, .Step(false)), .Quiet, dim)
+            icon_button(mut v, "next", "chevron-down", "Next match", draft_cmd(id, .Step(true)), .Quiet, dim)
         }
         if n > 0 {
-            action(mut v, "select", "Select", .Fixed(64.0), draft_cmd(id, .Select), .Plain, 30.0)
+            action(mut v, "select", "Select", .Fixed(55.0), draft_cmd(id, .Select), .Plain, 30.0)
+            action(mut v, "replace", "Replace…", .Fixed(74.0), draft_cmd(id, .Replace), .Plain, 30.0)
         }
         icon_button(mut v, "close", "x", "Close draft find", draft_cmd(id, .Close), .Quiet, 28.0)
     }

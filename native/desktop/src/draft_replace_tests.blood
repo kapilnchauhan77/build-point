@@ -1,0 +1,170 @@
+namespace studio
+
+priv fn replacement_text(mut s: State, move text: str) {
+    let selection = ui.FieldSelection { caret: s.editor.find.replacement.value.len() }
+    event(mut s, draft_cmd(s.thread, .Replacement(ui.FieldChange { operation: .Paste, text: move text, selection })))
+}
+
+priv fn draft_correction(s: State, history: bool = false) -> Msg {
+    draft_cmd(s.thread, .Correct { revision: s.editor.revision, history })
+}
+
+test "a single literal correction preserves spaces, special characters and a matching replacement" {
+    let s = State { thread: 3, project: 2, expanded_draft: true }
+    let term = "  [a.*] / é "
+    let reply = "  [a.*] / é   \\1 👩🏽‍🎨  "
+    let body = "é: $term\n$term — 你好"
+    compose_edit(mut s, 3, .Insert(body.clone()))
+    let count = s.editor.doc.undo_len()
+    event(mut s, draft_cmd(3, .Open))
+    query_prompt(mut s, term.clone())
+    event(mut s, draft_cmd(3, .Replace))
+    assert s.editor.find.replacing && s.editor.find.hits.len() == 2
+    replacement_text(mut s, reply.clone())
+    let apply = draft_correction(s)
+    event(mut s, apply.clone())
+    let updated = "é: $reply\n$term — 你好"
+    assert s.draft == updated && s.editor.doc.undo_len() == count + 1 && draft_finding(s)
+    assert s.editor.find.hits.len() == 2 && s.editor.find.cursor == 1
+    let .Some(hit) = draft_hit(s.editor.find) else { assert false; return }
+    assert s.draft[hit.start()..hit.end()] == reply
+    event(mut s, move apply)
+    event(mut s, .Send)
+    assert s.draft == updated && s.pending.op.is_empty()
+    let undo = draft_correction(s, true)
+    event(mut s, undo.clone())
+    assert s.draft == body && s.editor.doc.undo_len() == count
+    event(mut s, move undo)
+    assert s.draft == body
+    event(mut s, draft_correction(s, true))
+    assert s.draft == updated
+    event(mut s, draft_cmd(3, .Step(true)))
+    let .Some(next) = draft_hit(s.editor.find) else { assert false; return }
+    assert s.draft[next.start()..next.end()] == term && next.start() > hit.end()
+    event(mut s, draft_cmd(3, .Close))
+    compose_edit(mut s, 3, .Undo)
+    assert s.draft == body
+}
+
+test "an empty correction deletes exactly one match, including at a line edge, with one-step undo" {
+    let s = State { thread: 3, expanded_draft: true }
+    compose_edit(mut s, 3, .Insert("alpha\nx\nbeta\nx"))
+    s.editor.range = ui.FieldSelection { anchor: 7, caret: 6 }
+    event(mut s, draft_cmd(3, .Replace))
+    assert s.editor.find.query.value == "x" && s.editor.find.replacing
+    event(mut s, draft_correction(s))
+    assert s.draft == "alpha\n\nbeta\nx" && s.editor.find.hits.len() == 1
+    let .Some(hit) = draft_hit(s.editor.find) else { assert false; return }
+    assert hit.empty() && hit.caret == 6
+    let v = ui.View.empty<Msg>(390.0, 570.0)
+    let layout = compose_size(s, mut v, 310.0, 2)
+    assert layout.first <= 1 && layout.first + layout.count > 1
+    event(mut s, draft_correction(s, true))
+    assert s.draft == "alpha\nx\nbeta\nx"
+    event(mut s, draft_correction(s, true))
+    assert s.draft == "alpha\n\nbeta\nx" && s.pending.op.is_empty()
+}
+
+test "draft corrections disallow stale buttons, excessive sizes and silently flattened replacement input" {
+    let s = State { thread: 3, expanded_draft: true }
+    let prefix = "x".repeat(wire.PROMPT_LIMIT - 1)
+    let body = "${prefix}?"
+    compose_edit(mut s, 3, .Insert(body.clone()))
+    let rev = s.editor.doc.rev()
+    event(mut s, draft_cmd(3, .Open))
+    query_prompt(mut s, "?")
+    event(mut s, draft_cmd(3, .Replace))
+    let stale = draft_correction(s)
+    replacement_text(mut s, "é")
+    event(mut s, draft_correction(s))
+    assert s.draft == body
+    for input in ["a\tb", "a\nb", "x".repeat(wire.PROMPT_LIMIT+1)] {
+        replacement_text(mut s, input.clone())
+        assert !s.editor.find.issue.is_empty()
+        event(mut s, draft_correction(s))
+        assert s.draft == body
+    }
+    replacement_text(mut s, " ")
+    event(mut s, move stale)
+    event(mut s, draft_cmd(4, .Correct { revision: s.editor.revision, history: false }))
+    assert s.draft == body && s.editor.doc.rev() == rev
+    event(mut s, draft_correction(s))
+    assert s.draft == "$prefix " && s.draft.len() == wire.PROMPT_LIMIT
+    event(mut s, draft_correction(s, true))
+    assert s.draft == body && s.pending.op.is_empty()
+}
+
+test "Find, Replace and one-step verification fit and own the keyboard in narrow and wide drafts" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 941.0, 1140.0] {
+            let s = State { project: 2, thread: 3, instance: "fixture", reload: false, expanded_draft: true }
+            compose_edit(mut s, 3, .Insert("note:\nabc abc end"))
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            let field = compose_id(3)
+            let bar = chat_id().child("draft-find-3")
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            w.input_with(mut s, .Focus { id: field }, draft_scene_draw, draft_scene_dispatch)
+            w.input_with(mut s, .Key { key: .Char('f'), mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            w.input_with(mut s, .Commit { text: "abc" }, draft_scene_draw, draft_scene_dispatch)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            let edge = 0.0f32
+            for key in ["query", "count", "previous", "next", "select", "replace", "close"] {
+                let .Some(rect) = w.rect_of(bar.child(key)) else { assert false; return }
+                assert rect.w > 0.0 && rect.x >= edge && rect.right() <= width
+                edge = rect.right()
+            }
+            let key = if std.os.macos() { ui.KeyIn.Char('f') } else { ui.KeyIn.Char('h') }
+            w.input_with(mut s, .Key { key, mods: ui.Mods { cmd: true, opt: std.os.macos() } }, draft_scene_draw, draft_scene_dispatch)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            assert s.editor.find.replacing && w.focused() == replacement_id(3)
+            w.input_with(mut s, .Preedit { text: "ni", cursor_end: 2 }, draft_scene_draw, draft_scene_dispatch)
+            w.input_with(mut s, .Key { key: .Enter }, draft_scene_draw, draft_scene_dispatch)
+            assert s.draft == "note:\nabc abc end" && s.pending.op.is_empty()
+            w.input_with(mut s, .Preedit { text: "" }, draft_scene_draw, draft_scene_dispatch)
+            w.input_with(mut s, .Commit { text: "你好", composed: true }, draft_scene_draw, draft_scene_dispatch)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            w.input_with(mut s, .Key { key: .Enter, mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+            assert s.draft == "note:\nabc abc end" && s.pending.op.is_empty()
+            w.input_with(mut s, .Key { key: .Tab }, draft_scene_draw, draft_scene_dispatch)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            assert w.focused() == bar.child("apply")
+            w.input_with(mut s, .Key { key: .Enter }, draft_scene_draw, draft_scene_dispatch)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            assert s.draft == "note:\n你好 abc end" && w.focused() == field
+            assert s.editor.find.correction.is_some() && s.editor.find.hits.len() == 1
+            w.input_with(mut s, .Key { key: .Char('z'), mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            assert s.draft == "note:\nabc abc end"
+            w.input_with(mut s, .Key { key: .Char('z'), mods: ui.Mods { cmd: true, shift: true } }, draft_scene_draw, draft_scene_dispatch)
+            assert s.draft == "note:\n你好 abc end" && s.pending.op.is_empty()
+            w.input_with(mut s, .Key { key: .Escape }, draft_scene_draw, draft_scene_dispatch)
+            assert s.expanded_draft && !draft_finding(s) && s.pending.op.is_empty()
+        }
+    }
+}
+
+test "Undo and Redo keep their place when the last draft match disappears" {
+    provide { ui.WindowHost } {
+        let s = State { thread: 3, project: 2, expanded_draft: true }
+        compose_edit(mut s, 3, .Insert("private"))
+        s.editor.range = ui.FieldSelection { caret: 7 }
+        event(mut s, draft_cmd(3, .Replace))
+        event(mut s, draft_correction(s))
+        let w = ui.Scene.open<Msg>(2048, 390.0, 700.0)
+        let shell = ui.Window.headless(.Dark)
+        let bar = chat_id().child("draft-find-3")
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+        let .Some(undo) = w.rect_of(bar.child("history")) else { assert false; return }
+        assert s.draft.is_empty() && w.rect_of(bar.child("next")).is_none()
+        event(mut s, draft_correction(s, true))
+        w.invalidate()
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+        let .Some(redo) = w.rect_of(bar.child("history")) else { assert false; return }
+        assert s.draft == "private" && w.rect_of(bar.child("next")).is_some()
+        assert undo.x == redo.x && undo.y == redo.y && redo.right() <= 390.0
+    }
+}
