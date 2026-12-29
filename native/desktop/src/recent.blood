@@ -1,0 +1,58 @@
+namespace studio
+
+// Cursor state is window-local. Only the most recent owner thread keeps its
+// bounded undo log. Reuse neither IME preedit nor pointer/find state on return.
+priv struct RecentThread {
+    visit: Visit = Visit {}
+    doc: ui.doc.Document = ui.doc.Document.new("", ui.doc.HistoryLimit {})
+}
+
+priv struct DraftPosition {
+    range: ui.FieldSelection
+    first: u64
+    expanded: bool
+    trailing: bool
+    scroll: bool
+}
+
+priv fn current_visit(s: State) -> Visit { Visit { project: s.project, thread: s.thread } }
+
+priv fn draft_position(s: State) -> DraftPosition {
+    DraftPosition { range: compose_range(s), first: s.editor.first, scroll: s.editor.scroll,
+        expanded: s.expanded_draft, trailing: s.editor.trailing }
+}
+
+priv fn park_thread(mut s: State, next: u64) -> RecentThread {
+    let older = std.mem.replace(mut s.last_thread, RecentThread {})
+    if next == 0 || guest(s) || !s.remote.is_empty() || s.ended || s.deferred_archive { return RecentThread {} }
+    if s.thread != 0 && s.project != 0 {
+        s.last_thread.visit = current_visit(s)
+        if s.editor.doc.text() == s.draft {
+            s.last_thread.doc = std.mem.replace(mut s.editor.doc, ui.doc.Document.new("", ui.doc.HistoryLimit {}))
+        }
+    }
+    move older
+}
+
+priv fn resumed_editor(d: Draft, move last: RecentThread) -> Composer {
+    let reuse = last.visit.thread == d.id && last.visit.project == d.project && last.doc.text() == d.body
+    let doc = if reuse { move last.doc } else { ui.doc.Document.new(d.body.clone(), ui.doc.HistoryLimit {}) }
+    Composer { doc: move doc, range: d.cursor.range, first: d.cursor.first, scroll: d.cursor.scroll,
+        trailing: d.cursor.trailing }
+}
+
+priv fn return_available(s: State) -> bool {
+    s.page == .Chat && !guest(s) && s.remote.is_empty() && !s.ended && !s.deferred_archive &&
+        s.project != 0 && s.thread != 0 && s.last_thread.visit.thread != s.thread &&
+        s.editor.marked.is_empty() && active_visit(s.catalog, s.last_thread.visit)
+}
+
+priv fn return_thread(s: State) -> Msg {
+    .ReturnThread { from: current_visit(s), to: s.last_thread.visit }
+}
+
+priv fn thread_back_button(s: State, mut v: ui.View<Msg>) {
+    let target = s.last_thread.visit
+    let name = "Back to ${project_name(s, target.project)} / ${thread_name(s, target.thread)} · ${shortcut("[")}"
+    icon_button(mut v, "return", "arrow-left", name, return_thread(s), .Quiet, 31.0, 17.0)
+}

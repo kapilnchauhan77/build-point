@@ -126,6 +126,8 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) {
             if reading { body -= 37.0 }
         }
     }
+    let returning = body >= 144.0 && return_available(s)
+    if returning { body -= if small { 35.0 } else { 39.0 } }
     v.row("header", ui.Box { h: .Fixed(57.0), gap: if small { 4.0 } else { 8.0 }, align: .Center,
         pad: ui.Insets.xy(if small { 10.0 } else { 19.0 }, 0.0) }) { mut v =>
         if hidden {
@@ -134,7 +136,7 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) {
         }
         if s.page != .Chat {
             icon_button(mut v, "prev", "arrow-left", "Back to workspace", .Back, .Quiet, 31.0, 17.0)
-        }
+        } else if returning { thread_back_button(s, mut v) }
         // Inline status keeps the next click and the selected code in place.
         let copied = s.copied && s.copy_until != 0 && s.page != .Mobile
         let full = body >= 212.0

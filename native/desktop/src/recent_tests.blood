@@ -1,0 +1,69 @@
+namespace studio
+
+test "back to a named draft restores the selection, position, expansion, agents and undo history" {
+    let s = State { project: 3, thread: 8, targets: ["codex"], catalog: visit_catalog(), live: true }
+    assert !return_available(s)
+    compose_edit(mut s, 8, .Insert("first\n失敗 retry 👋\nlast"))
+    s.expanded_draft = true
+    s.editor.first = 2
+    s.editor.scroll = true
+    s.editor.range = ui.FieldSelection { anchor: 18, caret: 13 }
+    s.editor.dragging = true
+    s.editor.find = DraftFind { open: true }
+    event(mut s, .Open { project: 4, id: 9 })
+    assert return_available(s) && s.draft.is_empty() && s.targets.is_empty() && !s.expanded_draft
+    compose_edit(mut s, 9, .Insert("other"))
+    let back = return_thread(s)
+    event(mut s, back.clone())
+    assert s.thread == 8 && s.project == 3 && s.draft == "first\n失敗 retry 👋\nlast"
+    assert s.expanded_draft && s.editor.first == 2 && s.editor.scroll && !s.editor.dragging
+    assert !s.editor.find.open && compose_range(s).anchor == 18 && compose_range(s).caret == 13
+    assert s.targets == ["codex"] && s.pending.op.is_empty()
+    event(mut s, move back)
+    assert s.thread == 8
+    compose_edit(mut s, 8, .Insert("done"))
+    assert s.draft == "first\n失敗 done 👋\nlast"
+    compose_edit(mut s, 8, .Undo)
+    assert s.draft == "first\n失敗 retry 👋\nlast"
+    compose_edit(mut s, 8, .Undo)
+    assert s.draft.is_empty()
+    let next = return_thread(s)
+    event(mut s, move next)
+    assert s.thread == 9 && s.draft == "other" && !s.expanded_draft
+}
+
+test "back ignores closed or stale destinations, preedit, panels and guests" {
+    let s = State { project: 4, thread: 9, catalog: visit_catalog(), live: true }
+    event(mut s, .Open { project: 3, id: 8 })
+    let back = return_thread(s)
+    s.editor.marked = "候"
+    event(mut s, back.clone())
+    assert s.thread == 8 && !return_available(s)
+    s.editor.marked = ""
+    s.catalog.threads[1].project = 3
+    event(mut s, back.clone())
+    assert s.thread == 8 && !return_available(s)
+    s.catalog = visit_catalog()
+    s.page = .Reader
+    event(mut s, back.clone())
+    assert s.thread == 8 && !return_available(s)
+    s.page = .Chat
+    s.token = "guest"
+    event(mut s, move back)
+    assert s.thread == 8 && !return_available(s)
+    leave(mut s)
+    assert s.last_thread.visit == Visit {}
+}
+
+test "an older draft still restores a backward selection without carrying another thread's undo" {
+    let s = State { project: 3, thread: 8, catalog: visit_catalog(), live: true }
+    compose_edit(mut s, 8, .Insert("check it"))
+    s.editor.range = ui.FieldSelection { anchor: 5, caret: 0 }
+    event(mut s, .Open { project: 4, id: 9 })
+    event(mut s, .Open { project: 4, id: 10 })
+    compose_edit(mut s, 10, .Insert("foreign"))
+    event(mut s, .Open { project: 3, id: 8 })
+    assert compose_range(s).anchor == 5 && compose_range(s).caret == 0 && s.editor.doc.undo_len() == 0
+    compose_edit(mut s, 8, .Insert("read"))
+    assert s.draft == "read it"
+}

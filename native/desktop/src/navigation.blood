@@ -214,6 +214,7 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
         }
     } else if s.page != .Chat { v.key(.Escape, ui.Mods {}, .Back) }
     if s.page == .Chat && s.thread != 0 {
+        if return_available(s) { v.key(.Char('['), mods, return_thread(s)) }
         if recall_active(s) && !s.expanded_draft && !s.lookup.open {
             v.key(.Escape, ui.Mods {}, .Search(.Results))
         }

@@ -22,6 +22,7 @@ priv enum Msg {
     ExpandDraft, ToggleEnter, InsertFence, FindDraft { thread: u64, action: DraftFindAction },
     Sidebar, Drawer, Palette, ClosePalette, Query { text: str }, Cursor { down: bool }, Choose { index: u64 },
     Expand { id: u64 }, NewThread { project: u64 }, Cycle { next: bool },
+    ReturnThread { from: Visit, to: Visit },
     Show { page: Page },
     Open { id: u64, project: u64 },
     TaskPrompt { origin: TaskOrigin },
@@ -74,6 +75,7 @@ priv struct State {
     enter_newline: bool = false
     save_enter: bool = false
     drafts: Vec<Draft> = []
+    last_thread: RecentThread = RecentThread {}
     page: Page = .Chat
     project: u64 = 0
     thread: u64 = 0
@@ -312,7 +314,9 @@ priv fn show(mut s: State, page: Page) {
 
 priv struct Draft {
     id: u64
+    project: u64
     body: str
+    cursor: DraftPosition
     held: Vec<HeldDraft> = []
     claude: str
     codex: str
@@ -325,7 +329,8 @@ priv struct Draft {
 priv fn save_draft(mut s: State) {
     if guest(s) || s.thread == 0 { return }
     track_draft(mut s, 1, true)
-    let item = Draft { id: s.thread, body: s.draft.clone(), held: s.held.clone(), claude: s.claude.clone(), codex: s.codex.clone(),
+    let item = Draft { id: s.thread, project: s.project, cursor: draft_position(s), body: s.draft.clone(),
+        held: s.held.clone(), claude: s.claude.clone(), codex: s.codex.clone(),
         targets: s.targets.clone(), client: s.client.clone(), loading_logins: s.loading_logins,
         early_input: s.early_input }
     for i in 0..s.drafts.len() {
@@ -334,10 +339,10 @@ priv fn save_draft(mut s: State) {
     s.drafts.push(move item)
 }
 
-priv fn restore_draft(mut s: State) {
+priv fn restore_draft(mut s: State, move last: RecentThread) {
     if guest(s) || s.thread == 0 { return }
     for item in s.drafts {
-        if item.id == s.thread {
+        if item.id == s.thread && item.project == s.project {
             s.draft = item.body.clone()
             s.held = item.held.clone()
             s.claude = item.claude.clone()
@@ -346,6 +351,8 @@ priv fn restore_draft(mut s: State) {
             s.early_input = item.early_input
             s.targets = item.targets.clone()
             s.client = item.client.clone()
+            s.expanded_draft = item.cursor.expanded
+            s.editor = resumed_editor(item, move last)
             return
         }
     }
@@ -364,6 +371,7 @@ priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
         if s.project != project { s.probe = true; s.provider_check = false }
         recover_delivery(mut s)
         save_draft(mut s)
+        let last = park_thread(mut s, thread_id)
         s.held = []
         s.editor = Composer {}
         s.thread = thread_id
@@ -387,7 +395,7 @@ priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
         s.burst_until = 0
         s.active_until = 0
         s.aux = Auxiliary {}
-        restore_draft(mut s)
+        restore_draft(mut s, move last)
         if !s.claude.is_empty() || !s.codex.is_empty() { s.refresh_logins = true }
         clear_invite(mut s)
     }
@@ -677,6 +685,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             focus_entry(s, mut cmds)
         },
         .Cycle { next } => if !guest(s) && !locked(s) { cycle_thread(mut s, next) },
+        .ReturnThread { from, to } => if !locked(s) && return_available(s) &&
+            from == current_visit(s) && to == s.last_thread.visit {
+            switch_to(mut s, to.project, to.thread)
+        },
         .ReturnLocal => {},
         .FocusComposer => if s.page == .Chat && can_post(s) {
             s.editor.find = DraftFind {}
