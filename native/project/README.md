@@ -12,12 +12,26 @@ added to the core, guest, agent or remote dispatch tables.
 | Operation | Required inputs | Result |
 | --- | --- | --- |
 | status | project | Current branch, changes and net line totals against HEAD |
+| review | project | Read-only excerpts grouped by changed file in the selected mode |
 | tree | project | Sorted visible project-relative file paths |
 | search | project, query | Matching working files with context and exact byte ranges |
 | read | project, path | Selected text with 1-based source lines |
 | diff | project, path | Unified hunks and numbered lines for one change |
 | open | project, path | Complete bounded text and an optional version for editing |
 | save | project, path, version, text | Conditional replacement of an existing file and a fresh version |
+
+Use `review` for a grouped, read-only overview. The optional `query`
+filters paths. Choose `combined`, `staged` or `unstaged` in `mode`.
+Here `start` and `next` count changed files from one. The default is 12
+files per page with at most 64. Follow `next` even on a short page.
+Each request reads a fresh snapshot. Refresh from the beginning if the
+working tree changes while paging.
+
+Every group starts with a `file` row whose text is the exact path from the
+corresponding file record. An excerpt contains at most 120 diff rows.
+A note explains shortened or omitted changes. Totals for added and removed
+lines cover the files on this page. Use `diff` on one path for the full
+comparison. Grouped results never carry save or undo authorization.
 
 The project ID is resolved against the existing private owner registry in
 read-only mode. An arbitrary root, executable or token is never accepted.

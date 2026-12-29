@@ -98,13 +98,15 @@ priv fn review(root: std.os.DirFd, project: point.RegisteredRoot, q: wire.Projec
     let snap = Snapshot {}
     index_entries(index, mut snap)?
     head_entries(root, mut store, head, mut snap)?
-    if q.op == "status" || needs_walk(root, store, mut snap, q.path)? {
+    if q.op == "status" || q.op == "review" || needs_walk(root, store, mut snap, q.path)? {
         work_entries(root, store, mut snap)?
         pair_moves(mut snap, true)
         pair_moves(mut snap, false)
     }
     let out = if q.op == "status" {
         changes(root, mut store, head, snap, page_for(q))?
+    } else if q.op == "review" {
+        review_page(root, mut store, head, snap, q)?
     } else {
         patch(root, mut store, head, snap, q)?
     }
@@ -114,7 +116,7 @@ priv fn review(root: std.os.DirFd, project: point.RegisteredRoot, q: wire.Projec
 
 priv fn git_view(root: std.os.DirFd, project: point.RegisteredRoot, q: wire.ProjectRequest)
     -> wire.ProjectResponse needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { Issue } {
-    if q.mode != "combined" && (q.op != "diff" || (q.mode != "staged" && q.mode != "unstaged")) { fail .Invalid }
+    if q.mode != "combined" && (q.op == "status" || (q.mode != "staged" && q.mode != "unstaged")) { fail .Invalid }
     review(root, project, q) catch {
         issue => {
             if q.op == "diff" || issue == .Changed { fail issue }

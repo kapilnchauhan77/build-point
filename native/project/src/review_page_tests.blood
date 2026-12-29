@@ -1,0 +1,68 @@
+namespace viewer
+
+priv fn review_edit(old: str, new: str) -> Comparison {
+    let edits = diff.diff_lines(old, new)
+    let stats = diff.stats(edits.view_of())
+    Comparison { old: old.clone(), new: new.clone(), edits: move edits, stats }
+}
+
+test "Review groups filter on either rename path and the chosen comparison side" {
+    let file = wire.ProjectFile { path: "src/new.txt", previous: "Other/OLD.txt", staged: true }
+    let page = page_for(wire.ProjectRequest { query: "other/Old" })
+    assert in_review(file, page, "combined") && in_review(file, page, "staged")
+    assert !in_review(file, page, "unstaged")
+    file.staged = false
+    file.unstaged = true
+    assert in_review(file, page, "unstaged") && !in_review(file, page, "staged")
+    page.query = "src/new"
+    assert in_review(file, page, "combined")
+    page.query = "missing"
+    assert !in_review(file, page, "combined")
+    page.query = ""
+    file.unstaged = false
+    assert !in_review(file, page, "combined")
+}
+
+test "Review groups show concise numbered context without edit authority" {
+    let file = wire.ProjectFile { path: "file", status: "modified", unstaged: true }
+    let edit = review_edit("a\nb\nc\nd\ne\nf\ng\n", "a\nb\nc\nD\ne\nf\ng\n")
+    let out = excerpt(mut file, .Ok(move edit))?
+    assert out.lines.len() == 7 && out.lines[0].text == "@@ -2,5 +2,5 @@"
+    assert out.lines[1].kind == "context" && out.lines[1].old == 2 && out.lines[1].new == 2
+    assert out.lines[3].kind == "remove" && out.lines[3].old == 4 && out.lines[3].new == 0
+    assert out.lines[4].kind == "add" && out.lines[4].old == 0 && out.lines[4].new == 4
+    assert out.lines[6].text == "f" && file.added == 1 && file.removed == 1
+    assert out.hunks.is_empty() && out.comparison.is_empty() && out.restore.is_none() && !out.writable
+    assert out.version.is_empty() && out.text.is_empty() && !out.partial
+}
+
+test "Review groups annotate clipped or abbreviated diffs and retain complete counts" {
+    let file = wire.ProjectFile { path: "added", unstaged: true }
+    let prefix = "x".repeat(2047)
+    let long = "${prefix}世界\n"
+    let clipped = excerpt(mut file, .Ok(review_edit("", long)))?
+    assert clipped.partial && clipped.lines[1].text.ends_with("…") && clipped.lines[2].kind == "note"
+    let rows = "line\n".repeat(2048)
+    let limited = excerpt(mut file, .Ok(review_edit("", rows)))?
+    assert limited.partial && limited.lines.len() == REVIEW_EXCERPT + 1
+    assert limited.lines[REVIEW_EXCERPT].kind == "note" && file.added == 2048
+    assert limited.comparison.is_empty() && limited.hunks.is_empty() && limited.restore.is_none()
+    let separate = review_edit("a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n", "A\nb\nc\nd\ne\nf\ng\nh\ni\nJ\n")
+    let short = wire.ProjectResponse {}
+    unified(mut short, Page { start: 1, limit: 6, query: "" }, separate, 0, true)
+    assert short.lines.len() == 5 && short.next == 6 && short.lines[4].kind != "hunk"
+}
+
+test "Review groups keep omitted sides private and report changed files as stale" {
+    for cause in [Issue.Denied, Issue.Large, Issue.Limit, Issue.Binary] {
+        let file = wire.ProjectFile { path: "name" }
+        let out = excerpt(mut file, .Err(cause))?
+        assert out.lines.len() == 1 && out.lines[0].kind == "note"
+        assert file.binary == (cause == .Binary) && file.skipped == !file.binary
+        assert out.partial == file.skipped && file.added == 0 && file.removed == 0
+    }
+    let renamed = wire.ProjectFile { path: "new", previous: "old" }
+    let out = excerpt(mut renamed, .Ok(review_edit("same", "same")))?
+    assert out.lines.len() == 1 && out.lines[0].text.contains("Renamed")
+    assert (try excerpt(mut renamed, .Err(.Changed))) is .Err(.Changed)
+}

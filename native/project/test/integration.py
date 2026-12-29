@@ -150,6 +150,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plain = view("status")
     assert plain["ok"] and not plain["git"] and not plain["partial"], plain
     denied("diff", path="readme.txt")
+    assert view("review") == plain
 
     def fresh(name, **kwargs):
         global project, root
@@ -224,6 +225,53 @@ with tempfile.TemporaryDirectory() as tmp:
     denied("diff", path="src/demo.txt", mode="arbitrary")
     print("Git statuses, exact moves, binary, pagination, line numbers and three patch modes passed.")
 
+    def review(**fields):
+        page = view("review", **fields)
+        assert page["ok"] and page["git"] and len(page["lines"]) <= 512, page["error"]
+        assert not page.get("comparison") and not page.get("hunks") and not page.get("restore")
+        assert not page["writable"] and not page["text"] and not page["version"]
+        assert page["added"] == sum(f["added"] for f in page["files"])
+        assert page["removed"] == sum(f["removed"] for f in page["files"])
+        groups = {}
+        for line in page["lines"]:
+            if line["kind"] == "file":
+                assert line["old"] == line["new"] == 0 and line["text"] not in groups
+                group = groups[line["text"]] = []
+            else:
+                assert line["kind"] in ("hunk", "context", "add", "remove", "note")
+                group.append(line)
+        assert list(groups) == paths(page) and all(groups.values())
+        return page, groups
+
+    summary, groups = review()
+    assert summary["files"] == status["files"] and not summary["partial"] and summary["total"] == 9
+    assert groups["src/demo.txt"] == patch()["lines"]
+    for item in ["deleted", "gone", "untracked", "renamed"]:
+        assert groups[item] == patch(item)["lines"]
+    for item in ["moved", "reverted", "binary"]:
+        assert groups[item] == [dict(kind="note", text=patch(item)["note"], old=0, new=0)]
+    assert paths(review(query="OLD naME")[0]) == ["renamed"]
+    for mode in ("combined", "staged", "unstaged"):
+        expected = [f["path"] for f in status["files"] if mode == "combined" or f[mode]]
+        found = []
+        while len(found) < len(expected):
+            page, grouped = review(mode=mode, start=len(found) + 1, limit=2)
+            assert page["total"] == len(expected) and 0 < len(grouped) <= 2 and not page["partial"]
+            for path, lines in grouped.items():
+                single = patch(path, mode)
+                if single["lines"]:
+                    assert lines == single["lines"]
+            found.extend(grouped)
+            assert page["next"] == (len(found) + 1 if len(found) < len(expected) else 0)
+        assert found == expected
+    tail, grouped = review(start=2**64-1)
+    assert not grouped and not tail["next"] and tail["total"] == 9
+    for fields in (dict(path="src/demo.txt"), dict(mode="other"), dict(version="x"), dict(text="edit"),
+                   dict(snapshot="a" * 64), dict(hunk=1, comparison="b" * 64), dict(path_filter="demo"),
+                   dict(case_sensitive=True), dict(query="a" * 257), dict(query="bad\nquery")):
+        denied("review", **fields)
+    print("Grouped change review, filtered rename paths, three comparison modes, strict scope and file cursors passed.")
+
     for i, (algorithm, version, packed, linked) in enumerate([
         ("sha1", 2, False, False), ("sha1", 3, True, False),
         ("sha1", 4, True, True), ("sha256", 4, True, False),
@@ -243,6 +291,7 @@ with tempfile.TemporaryDirectory() as tmp:
             repo.write_loose()
         detail = view("status")
         assert detail["git"] and paths(detail) == ["src/demo.txt"], (i, detail)
+        assert review()[1]["src/demo.txt"] == patch()["lines"]
         assert safe_lines(patch(mode="staged")) == ["@@ -1,1 +1,1 @@", "alpha", "beta"]
         assert safe_lines(patch(mode="unstaged")) == ["@@ -1,1 +1,1 @@", "beta", "gamma"]
         (repo.local / "HEAD").write_text(repo.tip.hex() + "\n")
@@ -321,6 +370,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert detail["git"] and detail["partial"], detail
     rows = {f["path"]: f for f in detail["files"]}
     assert all(rows[p]["skipped"] for p in ["ordinary.ini", "other.ini", "long.bin"])
+    page, groups = review()
+    assert page["files"] == detail["files"] and page["partial"] and page["note"]
+    for name in ["ordinary.ini", "other.ini", "long.bin"]:
+        assert [line["kind"] for line in groups[name]] == ["note"]
+    assert groups['space "quote".txt'][1]["text"] == "quotes" and groups["--help"][1]["text"] == "literal"
     assert safe_lines(patch()) == ["@@ -1,1 +1,1 @@", "before", "after"]
     assert safe_lines(patch("--help"))[1] == "literal"
     assert safe_lines(view("read", path='space "quote".txt')) == ["quotes"]
@@ -333,6 +387,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def unavailable():
         reply = view("status")
         assert reply["ok"] and not reply["git"] and reply["note"] and reply["partial"], reply
+        assert view("review") == reply
         denied("diff", path="src/demo.txt")
         assert safe_lines(view("read", path="src/demo.txt")) == ["after"]
 
@@ -852,3 +907,28 @@ with tempfile.TemporaryDirectory() as tmp:
     rejected(opening("data.txt"))
     assert not find("source.token")["matches"]
     print("Source declarations, edit versions and whole-file credential exclusions passed.")
+
+    repo = fresh("bounded-review")
+    for i in range(7):
+        put(f"{i}-large.txt", ('"' * 2000 + "\n") * 240)
+    for i in range(72):
+        put(f"small-{i:02}.txt", f"{i}\n")
+    for i in range(5):
+        put(f"rows-{i}.txt", "row\n" * 200)
+    expected = paths(view("status"))
+    assert len(expected) == 84 and len(review()[0]["files"]) == 2
+    assert len(review(query="small")[0]["files"]) == 12
+    assert review(query="rows")[0]["next"] == 5
+    assert review(query="small", limit=500)[0]["next"] == 65
+    names = []
+    while len(names) < len(expected):
+        page, groups = review(start=len(names) + 1, limit=500)
+        assert page["total"] == len(expected) and 0 < len(groups) <= 64
+        assert len(json.dumps(page).encode()) < 4_194_304
+        for name, group in groups.items():
+            if name.endswith("-large.txt"):
+                assert page["partial"] and page["note"] and group[-1]["kind"] == "note"
+        names.extend(groups)
+        assert page["next"] == (len(names) + 1 if len(names) < len(expected) else 0)
+    assert names == expected
+    print("Grouped review stops between complete file groups under escaped output, row and file limits.")

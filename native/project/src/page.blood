@@ -14,9 +14,13 @@ priv fn page_for(q: wire.ProjectRequest) -> Page {
     }
 }
 
+priv fn file_matches(file: wire.ProjectFile, page: Page) -> bool {
+    page.query.is_empty() || std.text.lower(file.path).contains(page.query) ||
+        std.text.lower(file.previous).contains(page.query)
+}
+
 priv fn file_row(mut out: wire.ProjectResponse, page: Page, move file: wire.ProjectFile) {
-    if !page.query.is_empty() && !std.text.lower(file.path).contains(page.query) &&
-       !std.text.lower(file.previous).contains(page.query) { return }
+    if !file_matches(file, page) { return }
     out.total += 1
     out.added += file.added
     out.removed += file.removed

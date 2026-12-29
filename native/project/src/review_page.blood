@@ -1,0 +1,91 @@
+namespace viewer
+
+// The response cap is 4 MiB including JSON. Allow six output bytes per
+// content byte, including both paths, with space for row and file metadata.
+priv const REVIEW_BYTES: u64 = 524_288
+priv const REVIEW_ROWS: u64 = 512
+priv const REVIEW_EXCERPT: u64 = 120
+
+priv fn in_review(file: wire.ProjectFile, page: Page, mode: str) -> bool {
+    if mode == "staged" && !file.staged { return false }
+    if mode == "unstaged" && !file.unstaged { return false }
+    (file.staged || file.unstaged) && file_matches(file, page)
+}
+
+// Keep each preview independent. A blocked revision, an oversized blob or
+// a binary file must never expose a fragment of the other side.
+priv fn excerpt(mut file: wire.ProjectFile, result: Result<Comparison, Issue>)
+    -> wire.ProjectResponse fails { Issue } {
+    let out = wire.ProjectResponse {}
+    match result {
+        .Ok(edit) => {
+            file.added = edit.stats.added
+            file.removed = edit.stats.deleted
+            unified(mut out, Page { start: 1, limit: REVIEW_EXCERPT, query: "" }, edit, 0, true)
+            if out.next != 0 {
+                out.partial = true
+                out.note = "Preview shortened. Open this file's diff for more."
+            } else if out.total == 0 {
+                out.note = if !file.previous.is_empty() { "Renamed file. No text changes in this comparison." }
+                    else { "No text changes in this comparison." }
+            }
+        },
+        .Err(.Changed) => fail .Changed,
+        .Err(.Binary) => {
+            file.binary = true
+            out.note = "Binary file. No text comparison is available."
+        },
+        .Err(issue) => {
+            file.skipped = true
+            out.partial = true
+            out.note = failure(issue).error
+        },
+    }
+    if !out.note.is_empty() { out.lines.push(wire.ProjectLine { kind: "note", text: out.note.clone() }) }
+    move out
+}
+
+priv fn review_page(root: std.os.DirFd, mut store: Store, head: Head, snap: Snapshot, q: wire.ProjectRequest)
+    -> wire.ProjectResponse needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { Issue } {
+    let out = wire.ProjectResponse { ok: true, git: true, branch: head.branch.clone(), partial: snap.partial }
+    let page = page_for(q)
+    let limit = if q.limit == 0 { 12u64 } else { std.num.min(q.limit, 64) }
+    let remaining = REVIEW_BYTES
+    let keys = snap.items.keys()
+    keys.sort()
+    for path in keys {
+        let .Some(row) = snap.items.get_cloned_str(path) else { fail .Changed }
+        if row.blocked { continue }
+        let file = change(path, row, snap.previous.get_cloned_str(path) ?? "")
+        if !in_review(file, page, q.mode) { continue }
+        out.total += 1
+        // Continue counting without diffing files outside this page.
+        if out.total < page.start || out.next != 0 { continue }
+        if out.files.len() >= limit { out.next = out.total; continue }
+        let expired = std.sys.Clock.now() - store.started > 2_500_000_000
+        if expired && !out.files.is_empty() {
+            out.partial = true
+            out.next = out.total
+            continue
+        }
+        let result: Result<Comparison, Issue> = if expired { .Err(.Limit) }
+            else { try compare(root, mut store, path, row, q.mode) }
+        let part = excerpt(mut file, result)?
+        let size = 2 * path.len() + file.previous.len()
+        for line in part.lines { size += line.text.len() }
+        // One bounded excerpt always fits. Never split a group across pages.
+        if size > remaining || out.lines.len() + 1 + part.lines.len() > REVIEW_ROWS {
+            out.next = out.total
+            continue
+        }
+        remaining -= size
+        out.lines.push(wire.ProjectLine { kind: "file", text: path.clone() })
+        for line in part.lines { out.lines.push(line.clone()) }
+        out.added += file.added
+        out.removed += file.removed
+        out.files.push(move file)
+        if part.partial { out.partial = true }
+    }
+    if out.partial { out.note = "Some previews are shortened or unavailable within local review limits." }
+    move out
+}

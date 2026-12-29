@@ -53,7 +53,7 @@ priv fn run(q: wire.ProjectRequest) -> wire.ProjectResponse needs { Access } fai
         "open" => open_file(root, project, q)?,
         "search" => search(root, project, q)?,
         "tree" => listing(root, project.device, q)?,
-        "status" => git_view(root, project, q)?,
+        "status" | "review" => git_view(root, project, q)?,
         "diff" => {
             let response = git_view(root, project, q)?
             if !project.writable {

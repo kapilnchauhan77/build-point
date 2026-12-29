@@ -3,16 +3,20 @@ namespace wire
 // One local owner request per build-point-project process. Project IDs are
 // resolved through the private registry. Never send a filesystem root or token.
 // start is 1-based in the returned sequence. Zero selects the first page.
+// In review, start, limit, total and next count changed files matching the
+// mode and path query. The default is 12 files, capped at 64 per page.
+// Each group begins with a file line. Added and removed counts cover the
+// returned groups only. Review never supplies comparison or edit authority.
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 pub struct ProjectRequest {
-    pub op: str = ""             // status, tree, read, diff, open, save or search
+    pub op: str = ""             // status, review, tree, read, diff, open, save or search
     pub project: u64 = 0
     pub path: str = ""           // exact project-relative path for read, diff, open or save
-    pub query: str = ""          // literal for search, or path query for status/tree
+    pub query: str = ""          // literal for search, or path query for status/review/tree
     pub start: u64 = 0
     pub limit: u64 = 0
-    pub mode: str = "combined"  // combined, staged or unstaged for diff
+    pub mode: str = "combined"  // combined, staged or unstaged for diff/review
     pub version: str = ""       // required by save, from a complete open
     pub text: Option<str> = .None // save requires .Some, even for an empty file
     pub case_sensitive: bool = false // text search only
@@ -63,7 +67,7 @@ pub struct ProjectFile {
 // Hunk headers include the unified @@ ranges. Text excludes the line ending.
 @derive(std.Json)
 pub struct ProjectLine {
-    pub kind: str = ""           // text, hunk, context, add, remove or note
+    pub kind: str = ""           // file, text, hunk, context, add, remove or note
     pub old: u64 = 0
     pub new: u64 = 0
     pub text: str = ""
@@ -76,7 +80,7 @@ pub struct ProjectResponse {
     @std.Json(omit_empty) pub restore: Option<ProjectRestore> = .None
     pub ok: bool = false
     pub error: str = ""
-    pub git: bool = false        // status/diff have a supported Git snapshot
+    pub git: bool = false        // status/review/diff have a supported Git snapshot
     pub branch: str = ""
     pub partial: bool = false    // processing or safety limits, independent of paging
     pub note: str = ""
