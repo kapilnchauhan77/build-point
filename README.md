@@ -42,6 +42,8 @@ Type **@** at a word boundary in a local project to find a file. Select a match 
 
 Select text in a reply or open a code block in the reader. **Add to draft** carries the selection back to your prompt with its source. For a local project, open **Files & changes** to read a file, inspect a staged or unstaged diff, or search across files. Open a search result to select the match in the source. Use Escape to go back.
 
+If you already have a line number, press Ctrl+J and type `src/main.py:96` in **Files**. Press Enter to open the matching file. Add a column with `:96:5` or select a range with `:96-105`. If several files match, pick the one you mean. In an open file, choose **Go to line** in the footer or press Ctrl+G.
+
 **Writing with a file open?** Choose **Thread** in a project file to return to your draft. Click the filename near the thread title to go back to the selection. A narrow window shows a file icon. Ctrl+Shift+L switches both ways. The window keeps one position for this thread. Build Point reads the file again each time. If the content changed, it opens at the start for review. Save or discard unsaved edits before switching.
 
 Paste a phrase into **Find** to search across line breaks and tabs in a thread, expanded draft or file. The search field shows line breaks as `\n` and tabs as `\t`. Pasting the two literal characters `\n` instead searches for those characters. Search across all threads takes a single line.
