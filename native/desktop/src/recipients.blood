@@ -214,6 +214,13 @@ priv fn composer(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHos
     }
     let style = v.style(ui.Style { bg: .Some(rgb(PANEL)), border: .Some(rgb(0x41444d)), border_w: 1.0, radius: 15.0 })
     let layout = draft_sizing(s, mut v, width)
+    // If text is out of view, give Expand the label before secondary
+    // actions. Below 412px the recipient chips have their own row.
+    let label_expand = !s.expanded_draft && layout.lines.len() > layout.count &&
+        (width >= 640.0 || (width >= 350.0 && width < 412.0))
+    let action_width = if label_expand { width - 64.0 } else { width }
+    // Keep the recipient names on one line when the rows first merge.
+    let action_gap = if width >= 412.0 && width < 440.0 { 1.5 } else { 4.0 }
     if !s.held.is_empty() {
         command_button(mut v, "recover", "rotate-ccw", "Review saved draft · ${s.held.len()}",
             .RecoverDraft(s.thread), .Active, .Hug, 30.0)
@@ -227,7 +234,7 @@ priv fn composer(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHos
                     agent_choices(s, mut v)
                 }
             }
-            v.row("actions", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+            v.row("actions", ui.Box { gap: action_gap, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
                 if !guest(s) {
                     let open = context_open(s) && s.context.kind == .Tools
                     icon_button(mut v, "add", if open { "x" } else { "plus" }, "Add context", .Context(.Toggle),
@@ -239,11 +246,13 @@ priv fn composer(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHos
                 else if !guest(s) { label(mut v, "options", "Add context", 12.5, MUTED) }
                 gap(mut v, "gap")
                 if !s.draft.trim().is_empty() {
-                    parallel_button(s, mut v, width)
-                    if width >= 680.0 { command_button(mut v, "preview", "eye", "Preview", .Show(.Preview), .Quiet, .Hug, 31.0) }
+                    parallel_button(s, mut v, action_width)
+                    if action_width >= 680.0 { command_button(mut v, "preview", "eye", "Preview", .Show(.Preview), .Quiet, .Hug, 31.0) }
                     else { icon_button(mut v, "preview", "eye", "Preview draft", .Show(.Preview), .Quiet, 31.0) }
                 }
-                if !s.expanded_draft {
+                if label_expand {
+                    command_button(mut v, "expand", "maximize-2", "Expand", .ExpandDraft, .Plain, .Hug, 31.0)
+                } else if !s.expanded_draft {
                     icon_button(mut v, "expand", "maximize-2", "Expand draft", .ExpandDraft, .Quiet, 31.0, 15.0)
                 }
                 send_button(s, mut v)

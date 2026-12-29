@@ -1,8 +1,8 @@
 namespace studio
 
 // A run uses the same pause and length limits as the source editor.
-// Document stores all changed bytes, including grapheme seams. Only the
-// number of splices in each user-visible undo step is recorded here.
+// Document stores the changed bytes and exact grapheme boundaries. Keep
+// only the splice count and initial selection direction for each step.
 priv const DRAFT_STEPS: u64 = 64
 priv const DRAFT_RUN: u64 = 64
 priv const DRAFT_PAUSE_NS: u64 = 750_000_000
@@ -11,8 +11,14 @@ priv fn draft_document(move text: str) -> ui.doc.Document {
     ui.doc.Document.new(move text, ui.doc.HistoryLimit { edits: DRAFT_STEPS * DRAFT_RUN })
 }
 
+@derive(Copy)
+priv struct DraftStep {
+    count: u8 = 1
+    backward: bool
+}
+
 priv struct DraftHistory {
-    steps: Vec<u64> = []
+    steps: Vec<DraftStep> = []
     cursor: u64 = 0
 }
 
@@ -22,18 +28,18 @@ priv struct DraftTyping {
     end: u64 = 0
 }
 
-priv fn record_draft_step(mut log: DraftHistory, join: bool, available: u64) {
+priv fn record_draft_step(mut log: DraftHistory, join: bool, available: u64, backward: bool) {
     log.steps.truncate(log.cursor)
-    if join && log.cursor > 0 && log.steps[log.cursor - 1] < DRAFT_RUN {
-        log.steps[log.cursor - 1] += 1
-    } else { log.steps.push(1) }
+    if join && log.cursor > 0 && log.steps[log.cursor - 1].count.to_u64() < DRAFT_RUN {
+        log.steps[log.cursor - 1].count += 1
+    } else { log.steps.push(DraftStep { backward }) }
     // The document can evict individual splices at its 1 MiB byte limit.
     // Expose only the newest complete steps, never part of an older run.
     let i = log.steps.len()
     let left = available
-    while i > 0 && log.steps.len() - i < DRAFT_STEPS && log.steps[i - 1] <= left {
+    while i > 0 && log.steps.len() - i < DRAFT_STEPS && log.steps[i - 1].count.to_u64() <= left {
         i -= 1
-        left -= log.steps[i]
+        left -= log.steps[i].count.to_u64()
     }
     if i > 0 { log.steps.drop_front(i) }
     log.cursor = log.steps.len()
@@ -42,7 +48,8 @@ priv fn record_draft_step(mut log: DraftHistory, join: bool, available: u64) {
 priv fn replay_draft(mut s: State, redo: bool) {
     let n = s.editor.history.cursor
     if (redo && n == s.editor.history.steps.len()) || (!redo && n == 0) { return }
-    let count = s.editor.history.steps[if redo { n } else { n - 1 }]
+    let step = s.editor.history.steps[if redo { n } else { n - 1 }]
+    let count = step.count.to_u64()
     let available = if redo { s.editor.doc.redo_len() } else { s.editor.doc.undo_len() }
     if count > available { return }
     // Publish the final caret, draft and client invalidation once. A long
@@ -51,7 +58,15 @@ priv fn replay_draft(mut s: State, redo: bool) {
         let rev = s.editor.doc.rev()
         let op = if redo { ui.doc.Edit.Redo } else { ui.doc.Edit.Undo }
         let .Some(delta) = s.editor.doc.apply(rev, op) else { return }
-        if i + 1 == count { compose_sync(mut s, delta) }
+        if i + 1 != count { continue }
+        compose_sync(mut s, delta)
+        // The last undo delta reverses the first keystroke or paste. Its
+        // restored byte span covers the actual selection, even when the
+        // replacement joined a neighboring grapheme. Keep a caret on redo.
+        if !redo && delta.deleted_len > 0 && delta.inserted_len > 0 {
+            if step.backward { s.editor.range.caret = delta.at }
+            else { s.editor.range.anchor = delta.at }
+        }
     }
     s.editor.history.cursor = if redo { n + 1 } else { n - 1 }
 }

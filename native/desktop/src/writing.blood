@@ -58,6 +58,10 @@ priv fn writing_header(s: State, mut v: ui.View<Msg>, width: f32) {
 }
 
 priv fn draft_sizing(s: State, mut v: ui.View<Msg>, width: f32) -> ComposeLayout {
+    // Dense drafts get a little more room per page, including in focus
+    // mode. Count hard breaks or bytes so resizing never flips the type.
+    let long = s.draft.len() >= 4096 || std.bytes.count_byte(s.draft, 10u8) >= 24
+    let metrics = if long { ComposeMetrics { size: 14.0, line: 20.0, inset: 6.0 } } else { ComposeMetrics {} }
     let height = v.height()
     let notice_space = if !s.notice.is_empty() { 47.0 } else { 0.0 }
     let held_space = if s.held.is_empty() { 0.0 } else { 41.0 }
@@ -71,14 +75,14 @@ priv fn draft_sizing(s: State, mut v: ui.View<Msg>, width: f32) -> ComposeLayout
         let activity = if total_active(s.snapshot) > 0 { 31.0 } else { 0.0 }
         let free = std.num.max(0.0, room - lookup - activity)
         let transcript = std.num.min(height * 0.30, free * 0.58)
-        let rows = (std.num.max(COMPOSE_LINE, free - transcript - 2.0 * COMPOSE_Y) / COMPOSE_LINE).to_u64()
-        let cap = if s.context.kind == .Paths && context_open(s) { 4u64 } else { 20u64 }
-        return compose_size(s, mut v, width - 10.0, std.num.min(rows, cap))
+        let rows = (std.num.max(metrics.line, free - transcript - 2.0 * metrics.inset) / metrics.line).to_u64()
+        let cap = if s.context.kind == .Paths && context_open(s) { 4u64 } else if long { 24u64 } else { 20u64 }
+        return compose_size(s, mut v, width - 10.0, std.num.min(rows, cap), metrics)
     }
     let preview = if replacement_preview(s, height) { 33.0 } else { 0.0 }
     let available = std.num.max(90.0, room - 45.0 - preview)
-    let rows = ((available - 2.0 * COMPOSE_Y) / COMPOSE_LINE).to_u64()
-    let layout = compose_size(s, mut v, width - 10.0, rows)
+    let rows = ((available - 2.0 * metrics.inset) / metrics.line).to_u64()
+    let layout = compose_size(s, mut v, width - 10.0, rows, metrics)
     layout.height = available
     layout
 }

@@ -1,0 +1,46 @@
+namespace studio
+
+test "pasting a clipboard without text never erases or dispatches the prompt selection" {
+    provide { ui.WindowHost } {
+        let s = State { project: 4, thread: 6 }
+        let cmds = ui.Cmds.new<Msg>()
+        let text = "Hold this draft.\nWait."
+        compose_edit(mut s, 6, .Insert(text.clone()))
+        let back = ui.FieldSelection { anchor: 15, caret: 5 }
+        s.editor.range = back
+        let rev = s.editor.doc.rev()
+        dispatch(mut s, .Compose { thread: 5, edit: .Paste }, mut cmds)
+        assert s.notice.is_empty()
+        dispatch(mut s, .Compose { thread: 6, edit: .Paste }, mut cmds)
+        assert s.notice == PASTE_HINT && s.draft == text && s.editor.range.anchor == 15 && s.editor.range.caret == 5
+        event(mut s, compose_fallback(6, ui.FieldChange { operation: .Paste, selection: back, text: "" }))
+        assert s.draft == text && s.notice == PASTE_HINT
+        assert s.editor.doc.rev() == rev && s.editor.range.anchor == 15 && s.editor.range.caret == 5
+        event(mut s, compose_fallback(6, ui.FieldChange { operation: .Paste, selection: back, text: "this note" }))
+        assert s.draft == "Hold this note.\nWait." && s.notice.is_empty() && s.pending.op.is_empty()
+        compose_edit(mut s, 6, .Undo)
+        assert s.draft == text && s.editor.range.anchor == 15 && s.editor.range.caret == 5
+    }
+}
+
+test "source clipboard failures preserve the selected bytes for an explicit plain text retry" {
+    provide { ui.WindowHost } {
+        let original = "P30 60\nP3 30\n"
+        let b = code_open(original.clone(), "windows.txt", 42)
+        let cmds = ui.Cmds.new<Msg>()
+        let frame = ui.key("view")
+        let mark = ui.FieldSelection { anchor: 12, caret: 10 }
+        b.range = mark
+        code_dispatch(mut b, 0, .Paste, mut cmds, frame)
+        assert b.notice == PASTE_HINT && b.range.anchor == 12 && b.range.caret == 10
+        code_dispatch(mut b, 0, .Native(ui.FieldChange { operation: .Paste, selection: mark, text: "" }), mut cmds, frame)
+        assert b.doc.text() == original && b.undo.is_empty() && b.notice == PASTE_HINT
+        code_dispatch(mut b, 0, .Native(ui.FieldChange { operation: .Paste, selection: mark, text: "90" }), mut cmds, frame)
+        assert b.doc.text() == "P30 60\nP3 90\n" && b.notice.is_empty()
+        code_replay(mut b, false)
+        assert b.doc.text() == original && b.range.anchor == 12 && b.range.caret == 10
+        b.read_only = true
+        code_dispatch(mut b, 0, .Paste, mut cmds, frame)
+        assert b.notice == "Read-only file." && b.doc.text() == original
+    }
+}

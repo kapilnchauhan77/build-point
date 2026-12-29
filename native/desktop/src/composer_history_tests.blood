@@ -52,9 +52,9 @@ test "a backward selection replaced by typing is a single correction over a larg
     type_draft(mut s, "[REDACTED]", 20)
     assert s.draft == "$prefix[REDACTED]$tail"
     compose_edit(mut s, 8, .Undo)
-    assert s.draft == old && compose_range(s).caret == prefix.len() + 7
+    assert s.draft == old && compose_range(s).anchor == prefix.len() + 7 && compose_range(s).caret == prefix.len()
     compose_edit(mut s, 8, .Redo)
-    assert s.draft == "$prefix[REDACTED]$tail" && compose_range(s).caret == prefix.len() + 10
+    assert s.draft == "$prefix[REDACTED]$tail" && compose_range(s).empty() && compose_range(s).caret == prefix.len() + 10
     compose_edit(mut s, 8, .Undo)
     compose_edit(mut s, 8, .Undo)
     assert s.draft.is_empty()
@@ -145,4 +145,47 @@ test "typing keeps complete undo steps across count and byte eviction" {
     assert s.draft == "abc"
     compose_edit(mut s, 3, .Redo)
     assert s.draft == "abcXY"
+}
+
+test "undo after a paste restores either selection direction across graphemes and lines" {
+    let body = "Aé👩🏽‍🎨\nΔ!"
+    let end = body.len() - 1
+    // The pasted accent combines with the A before the selection.
+    let paste = "\u{301}new"
+    for backward in [false, true] {
+        let s = State { project: 2, thread: 3 }
+        compose_edit(mut s, 3, .Insert(body.clone()))
+        let sel = if backward { ui.FieldSelection { anchor: end, caret: 1 } }
+            else { ui.FieldSelection { anchor: 1, caret: end } }
+        s.editor.range = sel
+        event(mut s, compose_fallback(3, ui.FieldChange { operation: .Paste, selection: sel, text: paste.clone() }))
+        assert s.draft == "A$paste!"
+        compose_edit(mut s, 3, .Move { selection: ui.FieldSelection {}, trailing: false, preferred: -1.0, dragging: false })
+        compose_edit(mut s, 3, .Undo)
+        assert s.draft == body && compose_range(s).anchor == sel.anchor && compose_range(s).caret == sel.caret
+        compose_edit(mut s, 3, .Redo)
+        assert s.draft == "A$paste!" && compose_range(s).empty() && compose_range(s).caret == paste.len() + 1
+        compose_edit(mut s, 3, .Undo)
+        type_draft(mut s, "retry", 20)
+        compose_edit(mut s, 3, .Redo)
+        assert s.draft == "Aretry!" && s.pending.op.is_empty()
+        compose_edit(mut s, 3, .Undo)
+        assert s.draft == body && compose_range(s).anchor == sel.anchor && compose_range(s).caret == sel.caret
+    }
+}
+
+test "undo reselects the actual cluster replaced but keeps a plain caret for deletions" {
+    let s = State { thread: 3 }
+    compose_edit(mut s, 3, .Insert("Aé!"))
+    // A partial selection is expanded to the entire decomposed character.
+    s.editor.range = ui.FieldSelection { anchor: 2, caret: 1 }
+    type_draft(mut s, "new", 10)
+    assert s.draft == "Anew!"
+    compose_edit(mut s, 3, .Undo)
+    assert s.draft == "Aé!" && compose_range(s).anchor == 4 && compose_range(s).caret == 1
+    let span = compose_range(s)
+    compose_edit(mut s, 3, .Delete { span })
+    assert s.draft == "A!"
+    compose_edit(mut s, 3, .Undo)
+    assert s.draft == "Aé!" && compose_range(s).empty() && compose_range(s).caret == 4
 }

@@ -296,9 +296,14 @@ priv fn code_footer(b: CodeBuffer, mut v: ui.View<Msg>, f: CodeFrame) {
         }
         click(mut v, "Go to line or range", .Code { serial: b.serial, edit: .Locate }, b.locating)
         if !b.notice.is_empty() || b.read_only {
-            let status = if b.notice.is_empty() { "Read only" } else { b.notice.clone() }
+            let status = if b.notice.is_empty() { "Read only" }
+                else if b.notice == PASTE_HINT && f.width < 570.0 { "Copy plain text." }
+                else if b.notice == PASTE_HINT && f.width < 770.0 { "No text pasted. Copy as plain text." }
+                else { b.notice.clone() }
             label(mut v, "warning", status, 12.0, if b.notice.is_empty() { MUTED } else { WARNING })
-        } else if !b.range.empty() && f.width >= 420.0 {
+            if b.notice == PASTE_HINT { v.describe(0u8, b.notice); v.describe_live_polite() }
+        }
+        if b.notice.is_empty() && !b.range.empty() && f.width >= (if b.read_only { 515.0 } else { 420.0 }) {
             let bytes = b.range.end() - b.range.start()
             label(mut v, "selection", "$bytes bytes selected", 12.0, BLUE)
         }

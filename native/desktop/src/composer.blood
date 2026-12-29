@@ -4,10 +4,16 @@ namespace studio
 // visual row. All offsets outside that field name the full UTF-8 document.
 // A soft wrap is presentation only. Quotes, pasted code and selections keep
 // their line breaks when the viewport changes size.
-priv const COMPOSE_LINE: f32 = 22.0
 priv const COMPOSE_X: f32 = 12.0
-priv const COMPOSE_Y: f32 = 10.0
-priv const COMPOSE_SIZE: f32 = 15.0
+
+// Share typography and insets between wrapping, pointer and keyboard
+// navigation, preedit, the native caret row and every painted row.
+@derive(Copy)
+priv struct ComposeMetrics {
+    size: f32 = 15.0
+    line: f32 = 22.0
+    inset: f32 = 10.0
+}
 
 priv struct Composer {
     doc: ui.doc.Document = draft_document("")
@@ -32,7 +38,7 @@ priv enum ComposeEdit {
     Mark { text: str, caret: u64 }
     Move { selection: ui.FieldSelection, trailing: bool, preferred: f32, dragging: bool, first: u64 = 0 }
     Scroll { top: u64, wheel: f32 = 0.0 }
-    Release, Blur, Copy, Cut, Paste, Undo, Redo
+    Release, Blur, Copy, Cut, Paste, NoText, Undo, Redo
     Delete { span: ui.FieldSelection }
 }
 
@@ -82,6 +88,7 @@ priv struct ComposeLine {
 }
 
 priv struct ComposeLayout {
+    metrics: ComposeMetrics
     lines: Vec<ComposeLine> = []
     first: u64 = 0
     count: u64 = 0
@@ -131,7 +138,7 @@ priv fn compose_replace(mut s: State, span: ui.FieldSelection, value: str, when:
     let rev = s.editor.doc.rev()
     let .Some(delta) = s.editor.doc.apply(rev, .Replace { selection, text: move text }) else { return }
     let available = s.editor.doc.undo_len()
-    record_draft_step(mut s.editor.history, join, available)
+    record_draft_step(mut s.editor.history, join, available, span.anchor > span.caret)
     compose_sync(mut s, delta)
     // A typed selection replacement starts its own run. If an insertion
     // joined a following cluster, the caret may have advanced past it.
@@ -196,7 +203,8 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
         if edit is .Paste {
             close_context(mut s)
             let clip = ui.engine.host_clipboard_read(s.host)
-            if clip is .Some(text) { compose_edit(mut s, thread, .Insert(text.clone())) }
+            if clip is .Some(text) && !text.is_empty() { compose_edit(mut s, thread, .Insert(text.clone())) }
+            else { compose_edit(mut s, thread, .NoText) }
             return
         }
         if edit is .Copy | .Cut {
@@ -220,6 +228,8 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
     }
 }
 
+priv const PASTE_HINT: str = "No text pasted. Copy as plain text and try again."
+
 priv fn compose_edit(mut s: State, thread: u64, move edit: ComposeEdit) {
     if s.thread != thread || !can_post(s) || s.page != .Chat { return }
     let typed = edit is .Type && s.editor.marked.is_empty()
@@ -232,6 +242,10 @@ priv fn compose_edit(mut s: State, thread: u64, move edit: ComposeEdit) {
         }
         return
     }
+    // No offer, a non-text offer, or an empty native paste all leave
+    // the selection, private draft and undo history intact.
+    if edit is .NoText { s.notice = PASTE_HINT; return }
+    if s.notice == PASTE_HINT && edit is .Type | .Insert | .Delete | .Undo | .Redo { s.notice = "" }
     if !(edit is .Blur) { s.passage = Passage {} }
     let sel = compose_range(s)
     if s.editor.doc.text() != s.draft {
@@ -268,17 +282,17 @@ priv fn compose_edit(mut s: State, thread: u64, move edit: ComposeEdit) {
         .Type { text, when } => compose_replace(mut s, sel, text, if typed { when } else { 0u64 }),
         .Delete { span } => compose_replace(mut s, span, ""),
         .Insert { text } => compose_replace(mut s, sel, text),
-        .Paste | .Copy | .Cut => {},
+        .Paste | .Copy | .Cut | .NoText => {},
         .Blur => {},
         .Release | .Scroll => {},
     }
 }
 
 priv fn compose_layout(mut v: ui.View<Msg>, text: str, caret: u64, editor: Composer,
-                       width: f32, max_lines: u64) -> ComposeLayout {
-    let prose = ui.Font.sized(COMPOSE_SIZE, text_face())
-    let mono = ui.Font.sized(COMPOSE_SIZE, code_face())
-    let layout = ComposeLayout { width }
+                       width: f32, max_lines: u64, metrics: ComposeMetrics = ComposeMetrics {}) -> ComposeLayout {
+    let prose = ui.Font.sized(metrics.size, text_face())
+    let mono = ui.Font.sized(metrics.size, code_face())
+    let layout = ComposeLayout { width, metrics }
     // Host advances are stable within one layout pass. Reuse single-byte
     // grapheme widths in long drafts without caching across fonts or windows.
     let widths = if text.len() >= 128 { Vec.filled<f32>(256, -1.0) } else { [] }
@@ -304,7 +318,7 @@ priv fn compose_layout(mut v: ui.View<Msg>, text: str, caret: u64, editor: Compo
             let font = if part == .Prose { prose } else { mono }
             let advance = if text.byte(i) == '\t' { v.measure_text("    ", font) }
                 else if east_asian(text[i..end]) { v.measure_text(text[i..end],
-                    ui.Font.sized(COMPOSE_SIZE, if part == .Prose { POINT_CJK } else { POINT_CJK_MONO })) }
+                    ui.Font.sized(metrics.size, if part == .Prose { POINT_CJK } else { POINT_CJK_MONO })) }
                 else { v.measure_text(text[i..end], font) }
             if index < widths.len() { widths[index] = advance }
             advance
@@ -327,7 +341,7 @@ priv fn compose_layout(mut v: ui.View<Msg>, text: str, caret: u64, editor: Compo
         layout.active = n
     }
     layout.count = std.num.min(std.num.max(1u64, max_lines), layout.lines.len())
-    layout.height = layout.count.to_f32() * COMPOSE_LINE + COMPOSE_Y * 2.0
+    layout.height = layout.count.to_f32() * metrics.line + metrics.inset * 2.0
     layout.first = std.num.min(editor.first, layout.lines.len() - layout.count)
     if !editor.scroll {
         if layout.active < layout.first { layout.first = layout.active }
@@ -356,9 +370,9 @@ priv fn compose_doc_offset(text: str, row: ComposeLine, display: u64) -> u64 {
     i
 }
 
-priv fn compose_line(host: u64, text: str, row: ComposeLine, width: f32) -> ui.TextField needs { ui.WindowHost } {
+priv fn compose_line(host: u64, text: str, row: ComposeLine, layout: ComposeLayout) -> ui.TextField needs { ui.WindowHost } {
     let f = ui.TextField { value: text[row.start..row.end].clone().replace("\t", "    ") }
-    f.layout(host, ui.FieldFont { size: COMPOSE_SIZE, face: draft_face(row.part, f.value) }, width)
+    f.layout(host, ui.FieldFont { size: layout.metrics.size, face: draft_face(row.part, f.value) }, layout.width)
     f
 }
 
@@ -421,11 +435,11 @@ priv fn compose_key(s: State, layout: ComposeLayout, key: ui.KeyIn, mods: ui.Mod
             else if layout.active >= distance { layout.active - distance } else { 0u64 }
         if target == layout.active { return compose_move(s, layout, if down { s.draft.len() } else { 0u64 }, mods.shift) }
         let x = if s.editor.preferred >= 0.0 { s.editor.preferred } else {
-            let f = compose_line(s.host, s.draft, row, layout.width)
+            let f = compose_line(s.host, s.draft, row, layout)
             f.byte_x(compose_display_offset(s.draft, row.start, sel.caret)) ?? 0.0
         }
         let to = layout.lines[target]
-        let f = compose_line(s.host, s.draft, to, layout.width)
+        let f = compose_line(s.host, s.draft, to, layout)
         let at = compose_doc_offset(s.draft, to, f.hit(x))
         return compose_move(s, layout, at, mods.shift, at == to.end, x)
     }
@@ -458,13 +472,13 @@ priv fn compose_key(s: State, layout: ComposeLayout, key: ui.KeyIn, mods: ui.Mod
 
 priv fn compose_pointer(s: State, layout: ComposeLayout, e: ui.InputEvent, clicks: u32) -> ui.Reply<Msg> needs { ui.WindowHost } {
     let last = layout.first + layout.count - 1
-    let y = e.y - COMPOSE_Y
+    let y = e.y - layout.metrics.inset
     let idx = if clicks == 0 && e.y < 0.0 && layout.first > 0 { layout.first - 1 }
         else if clicks == 0 && e.y > layout.height && last + 1 < layout.lines.len() { last + 1 }
         else if y <= 0.0 { layout.first }
-        else { std.num.min(layout.first + (y / COMPOSE_LINE).to_u64(), last) }
+        else { std.num.min(layout.first + (y / layout.metrics.line).to_u64(), last) }
     let row = layout.lines[idx]
-    let f = compose_line(s.host, s.draft, row, layout.width)
+    let f = compose_line(s.host, s.draft, row, layout)
     let at = compose_doc_offset(s.draft, row, f.hit(e.x - COMPOSE_X))
     if clicks > 1 {
         let (anchor, caret) = if clicks == 2 { ui.edit_run(s.draft, 0, s.draft.len(), at) } else { (row.start, row.end) }
@@ -487,11 +501,11 @@ priv fn compose_input(s: State, layout: ComposeLayout, move e: ui.InputEvent) ->
             if layout.lines.len() <= layout.count || dy == 0.0 { return .Pass }
             let wheel = if draft_finding(s) { s.editor.find.wheel } else { s.editor.wheel }
             let pixels = if precise { dy + wheel } else { dy }
-            let rows = (std.f32.abs(pixels) / COMPOSE_LINE).to_u64()
+            let rows = (std.f32.abs(pixels) / layout.metrics.line).to_u64()
             let amount = if precise { rows } else { std.num.max(1u64, rows) }
             let top = if pixels > 0.0 { std.num.min(layout.first + amount, layout.lines.len() - layout.count) }
                 else if amount < layout.first { layout.first - amount } else { 0u64 }
-            let remain = std.f32.abs(pixels) - rows.to_f32() * COMPOSE_LINE
+            let remain = std.f32.abs(pixels) - rows.to_f32() * layout.metrics.line
             let wheel = if !precise { 0.0 } else if pixels > 0.0 { remain } else { -remain }
             compose_reply(s, .Scroll { top, wheel })
         },
@@ -502,7 +516,8 @@ priv fn compose_input(s: State, layout: ComposeLayout, move e: ui.InputEvent) ->
 priv fn compose_fallback(thread: u64, move change: ui.FieldChange) -> Msg {
     let edit: ComposeEdit = match change.operation {
         .Type => .Type { text: move change.text, when: change.time_ns },
-        .Paste | .Commit => .Insert(move change.text),
+        .Paste => if change.text.is_empty() { .NoText } else { .Insert(move change.text) },
+        .Commit => .Insert(move change.text),
         .Undo => .Undo,
         .Redo => .Redo,
         _ => .Release,
@@ -510,15 +525,16 @@ priv fn compose_fallback(thread: u64, move change: ui.FieldChange) -> Msg {
     .Compose { thread, edit: move edit }
 }
 
-priv fn compose_size(s: State, mut v: ui.View<Msg>, total_width: f32, max_lines: u64) -> ComposeLayout {
+priv fn compose_size(s: State, mut v: ui.View<Msg>, total_width: f32, max_lines: u64, metrics: ComposeMetrics = ComposeMetrics {}) -> ComposeLayout {
     let width = std.num.max(24.0, total_width - COMPOSE_X * 2.0)
-    let layout = compose_layout(mut v, s.draft, compose_range(s).caret, s.editor, width, max_lines)
+    let layout = compose_layout(mut v, s.draft, compose_range(s).caret, s.editor, width, max_lines, metrics)
     if draft_finding(s) { draft_find_reveal(mut layout, s.editor.find) }
     layout
 }
 
 priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeLayout) needs { ui.WindowHost } {
     let width = layout.width
+    let metrics = layout.metrics
     draft_replace_key(s, mut v)
     let finding = draft_finding(s)
     let sel = if finding { draft_hit(s.editor.find) ?? ui.FieldSelection {} } else { compose_range(s) }
@@ -527,34 +543,34 @@ priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeL
     v.col("document", ui.Box { style: bg, h: .Fixed(height) }) { mut v =>
         for i in layout.first..layout.first + layout.count {
             let row = layout.lines[i]
-            let y = COMPOSE_Y + (i - layout.first).to_f32() * COMPOSE_LINE
+            let y = metrics.inset + (i - layout.first).to_f32() * metrics.line
             if row.part != .Prose {
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(5.0, y, width + 12.0, COMPOSE_LINE),
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(5.0, y, width + 12.0, metrics.line),
                     fill: match row.part {
                         .Addition => rgb(0x172f27), .Removal => rgb(0x371e24), .PatchTitle => rgb(0x19283d),
                         _ => rgb(CANVAS),
                     } })
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(5.0, y, 2.0, COMPOSE_LINE),
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(5.0, y, 2.0, metrics.line),
                     fill: if row.part == .Marker { rgb(BLUE) } else { rgb(0x526684) } })
             }
             if !finding && i == layout.active { continue }
             let content = s.draft[row.start..row.end].clone().replace("\t", "    ")
-            let font = ui.Font.sized(COMPOSE_SIZE, draft_face(row.part, content))
+            let font = ui.Font.sized(metrics.size, draft_face(row.part, content))
             if finding && sel.empty() && i == layout.active && s.editor.find.correction.is_some() {
                 let at = compose_display_offset(s.draft, row.start, sel.caret)
                 let x = v.measure_text(content[0..at], font)
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(COMPOSE_X + x, y, 2.0, COMPOSE_LINE), fill: rgb(PRIMARY) })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(COMPOSE_X + x, y, 2.0, metrics.line), fill: rgb(PRIMARY) })
             }
             if sel.start() < row.end && sel.end() > row.start {
                 let a = compose_display_offset(s.draft, row.start, std.num.max(sel.start(), row.start))
                 let b = compose_display_offset(s.draft, row.start, std.num.min(sel.end(), row.end))
                 let x = v.measure_text(content[0..a], font)
                 let length = v.measure_text(content[a..b], font)
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(COMPOSE_X + x, y, length, COMPOSE_LINE),
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(COMPOSE_X + x, y, length, metrics.line),
                     fill: if finding { rgb(0x795221) } else { ui.Color.srgb(88, 132, 255, 0.32) } })
             }
             let _ = v.paint_text(content, ui.PaintText {
-                at: ui.Rect.new(COMPOSE_X, y, width, COMPOSE_LINE), font, color: draft_ink(row.part),
+                at: ui.Rect.new(COMPOSE_X, y, width, metrics.line), font, color: draft_ink(row.part),
             })
         }
         if layout.lines.len() > layout.count {
@@ -567,16 +583,16 @@ priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeL
         let row = layout.lines[layout.active]
         let face = if east_asian(s.editor.marked) { draft_face(row.part, s.editor.marked) }
             else { draft_face(row.part, s.draft[row.start..row.end]) }
-        let font = ui.Font.sized(COMPOSE_SIZE, face)
+        let font = ui.Font.sized(metrics.size, face)
         let visible = !finding && layout.active >= layout.first && layout.active < layout.first + layout.count
-        let top = if visible { COMPOSE_Y + (layout.active - layout.first).to_f32() * COMPOSE_LINE } else { COMPOSE_Y }
-        let pad = ui.Insets { left: COMPOSE_X, top, right: COMPOSE_X, bottom: height - top - COMPOSE_LINE }
+        let top = if visible { metrics.inset + (layout.active - layout.first).to_f32() * metrics.line } else { metrics.inset }
+        let pad = ui.Insets { left: COMPOSE_X, top, right: COMPOSE_X, bottom: height - top - metrics.line }
         let style = v.style(ui.Style {
             bg: .Some(ui.Color.clear()), color: .Some(if s.draft.is_empty() && s.editor.marked.is_empty() { rgb(MUTED) } else { draft_ink(row.part) }),
             radius: 7.0, font, pad, text_align: .Some(.Left),
             caret_ink: .Some(if visible { rgb(PRIMARY) } else { ui.Color.clear() }),
         })
-        let f = if visible { compose_line(s.host, s.draft, row, width) } else { ui.TextField { read_only: finding } }
+        let f = if visible { compose_line(s.host, s.draft, row, layout) } else { ui.TextField { read_only: finding } }
         if visible {
             let a = std.num.max(row.start, std.num.min(row.end, sel.anchor))
             f.select(compose_display_offset(s.draft, row.start, a),
@@ -587,11 +603,11 @@ priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeL
                 f.value = f.marked_line.clone()
                 f.selection = f.clause
                 f.unmark()
-                f.layout(s.host, ui.FieldFont { size: COMPOSE_SIZE, face }, width)
+                f.layout(s.host, ui.FieldFont { size: metrics.size, face }, width)
                 let x = std.num.max(0.0, f.byte_x(marked.start()) ?? 0.0)
                 let x1 = std.num.min(width, f.byte_x(marked.end()) ?? 0.0)
                 if x1 > x {
-                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(COMPOSE_X + x, top + COMPOSE_LINE - 2.0, x1 - x, 1.0),
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(COMPOSE_X + x, top + metrics.line - 2.0, x1 - x, 1.0),
                         fill: rgb(PRIMARY) })
                 }
             }

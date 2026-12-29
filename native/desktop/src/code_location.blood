@@ -72,6 +72,7 @@ priv fn code_jump(mut b: CodeBuffer) -> bool {
         else { destination }
     let i = code_index(b.rows, destination.start())
     b.first = i - std.num.min(if range { 2u64 } else { 6u64 }, i)
+    b.center_jump = !range && b.patch.is_empty()
     b.left = 0
     b.missing = false
     b.locating = false
@@ -83,7 +84,9 @@ priv fn code_select_line(mut b: CodeBuffer) {
     let first = code_index(b.rows, b.range.start())
     let last = code_index(b.rows, b.range.end())
     let end = if last + 1 < b.rows.len() { b.rows[last + 1].start } else { b.rows[last].end }
+    let center = b.center_jump
     code_focus(mut b)
+    b.center_jump = center
     b.range = ui.FieldSelection { anchor: b.rows[first].start, caret: end }
 }
 

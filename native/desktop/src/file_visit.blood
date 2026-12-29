@@ -13,6 +13,7 @@ priv struct FileVisit {
     content: str = ""
     range: ui.FieldSelection = ui.FieldSelection {}
     first: u64 = 0
+    center_jump: bool = false
     left: u64 = 0
     top: u64 = 0
     manual: bool = false
@@ -45,7 +46,8 @@ priv fn source_visit(s: State, r: Reader) -> FileVisit {
         else { code_index(b.rows, b.range.start()) + 1 }
     FileVisit { visit: current_visit(s), owner: s.me.clone(), folder: current_folder(s),
         serial: b.serial, path: r.path.clone(), line, content: visit_content(b), range: b.range,
-        first: b.first, left: b.left, top: r.top, manual: b.manual, trailing: b.trailing, wrapping: r.wrapping,
+        first: b.first, left: b.left, top: r.top, manual: b.manual, center_jump: b.center_jump,
+        trailing: b.trailing, wrapping: r.wrapping,
         editing: !b.read_only, grid: grid_active(s), grid_left: r.grid.left }
 }
 
@@ -89,6 +91,7 @@ priv fn restore_file_position(mut s: State) {
     }
     s.reader.buffer.range = mark.range
     s.reader.buffer.first = mark.first
+    s.reader.buffer.center_jump = mark.center_jump
     s.reader.buffer.left = mark.left
     s.reader.buffer.manual = mark.manual
     s.reader.buffer.trailing = mark.trailing

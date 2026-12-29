@@ -4,17 +4,19 @@ test "long prompts grow into available chat space and leave the recent conversat
     let s = State { project: 2, thread: 3 }
     let v = ui.View.empty<Msg>(941.0, 700.0)
     compose_edit(mut s, 3, .Insert("begin"))
-    assert draft_sizing(s, mut v, 676.0).count == 1
+    let short = draft_sizing(s, mut v, 676.0)
+    assert short.count == 1 && short.height == 42.0 && short.metrics.size == 15.0
     let rows = "Lot 012 | Mūna | plate 19 | keep original NFC labels\n".repeat(96)
     let tail = "End public queue.\nStaff only · VIOLET-99"
     compose_edit(mut s, 3, .Insert("\n$rows$tail"))
     let draft = s.draft.clone()
     let normal = draft_sizing(s, mut v, 676.0)
-    assert normal.count == 13 && normal.first + 13 == normal.lines.len()
-    assert normal.height <= 315.0
+    assert normal.count == 15 && normal.first + normal.count == normal.lines.len()
+    assert normal.height <= 315.0 && normal.metrics.size >= 14.0
     s.expanded_draft = true
     let expanded = draft_sizing(s, mut v, 676.0)
-    assert expanded.count >= 20 && expanded.first + expanded.count == expanded.lines.len()
+    assert expanded.count >= 23 && expanded.first + expanded.count == expanded.lines.len()
+    assert expanded.metrics.size == normal.metrics.size && expanded.lines.len() == normal.lines.len()
     s.expanded_draft = false
     s.editor.range = ui.FieldSelection { anchor: draft.len(), caret: draft.len() - 9 }
     compose_edit(mut s, 3, .Insert("[redacted]"))
@@ -29,4 +31,50 @@ test "long prompts grow into available chat space and leave the recent conversat
     let small = draft_sizing(s, mut v, 358.0)
     assert small.count < normal.count && small.first + small.count == small.lines.len()
     assert s.draft == corrected
+}
+
+test "long draft wheel and pointer follow the rendered rows on a narrow tile" {
+    provide { ui.WindowHost } {
+        let s = State { project: 2, thread: 3 }
+        let v = ui.View.empty<Msg>(390.0, 700.0)
+        let record = "Mūna\tstation\né 你好 🎒\n"
+        let text = record.repeat(18)
+        compose_edit(mut s, 3, .Insert(text.clone()))
+        let layout = draft_sizing(s, mut v, 358.0)
+        assert layout.count == 13 && layout.first + layout.count == layout.lines.len()
+        let rect = ui.Rect.new(0.0, 0.0, 348.0, layout.height)
+        let wheel = ui.InputEvent { kind: .Wheel { dx: 0.0, dy: -20.0, precise: true },
+            x: 15.0, y: 88.0, rect, mods: ui.Mods {}, time_ns: 1 }
+        let .Send(scroll) = compose_input(s, layout, move wheel) else { assert false; return }
+        event(mut s, scroll.clone())
+        let up = draft_sizing(s, mut v, 358.0)
+        assert up.first + 1 == layout.first && s.editor.wheel == 0.0
+        let click = ui.InputEvent { kind: .Down { button: .Left, clicks: 3 },
+            x: 34.0, y: 211.0, rect, mods: ui.Mods {}, time_ns: 2 }
+        let .Send(select) = compose_input(s, up, move click) else { assert false; return }
+        event(mut s, select.clone())
+        let row = up.lines[up.first + 10]
+        assert s.editor.range.anchor == row.start && s.editor.range.caret == row.end
+        assert s.draft == text && s.pending.op.is_empty()
+    }
+}
+
+test "dense prose relayout preserves graphemes and selection across widths" {
+    let s = State { project: 2, thread: 3 }
+    let text = "á\t👩🏾‍💻 你好 / station ".repeat(180)
+    compose_edit(mut s, 3, .Insert(text.clone()))
+    s.editor.range = ui.FieldSelection { anchor: text.len(), caret: 0 }
+    let v = ui.View.empty<Msg>(941.0, 700.0)
+    for width in [358.0f32, 676.0f32, 940.0f32] {
+        let layout = draft_sizing(s, mut v, width)
+        assert layout.metrics.size == 14.0 && layout.active == 0 && layout.first == 0
+        let last = 0u64
+        for row in layout.lines {
+            assert row.start == last && row.end > last
+            assert ui.doc.boundary(text, row.end, .Before) == row.end
+            last = row.end
+        }
+        assert last == text.len() && s.draft == text
+        assert s.editor.range.anchor == last && s.editor.range.caret == 0
+    }
 }

@@ -36,6 +36,10 @@ priv fn source_dispatch(mut r: Reader, host: u64, move edit: CodeEdit,
             // A wrapped frame's top index can exceed the number of actual
             // lines by thousands. Translate it before an edit can re-index.
             let f = frame.clone()
+            if r.buffer.center_jump {
+                let visual = review_rows(r.buffer, cols)
+                r.top = visual.lines[std.num.min(f.first, visual.lines.len() - 1)].start
+            }
             f.first = code_index(r.buffer.rows, r.top)
             f.left = 0
             let copy = event.clone()

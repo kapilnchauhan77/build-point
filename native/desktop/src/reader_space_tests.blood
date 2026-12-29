@@ -1,0 +1,49 @@
+namespace studio
+
+test "ordinary files keep one toolbar while selecting, editing and saving without crowding the grid" {
+    let s = sample_file(true)
+    assert single_toolbar(s, 680.0) && single_toolbar(s, 640.0) && !single_toolbar(s, 639.0)
+    assert reader_height(s, 700.0, true) == 590.0 && reader_height(s, 700.0, false) == 550.0
+    event(mut s, .BeginEdit(s.serial))
+    let mark = ui.FieldSelection { anchor: 0, caret: 4 }
+    s.reader.buffer.range = mark
+    assert single_toolbar(s, 640.0)
+    code_replace(mut s.reader.buffer, mark, "day")
+    assert file_dirty(s) && single_toolbar(s, 640.0)
+    s.notice = "Save pending"
+    assert reader_height(s, 700.0, true) == 548.0
+    s.reader.path = "shifts.tsv"
+    assert !single_toolbar(s, 1100.0)
+    s.reader.path = "src/large.ts"
+    s.reader.diff = true
+    assert !single_toolbar(s, 1100.0)
+}
+
+test "point jumps balance context using available rows and surrender scrolling on the next input" {
+    provide { ui.WindowHost } {
+        let b = code_open("total = entry.hours\n".repeat(136), "billing.py", 42)
+        for height in [88.0f32, 260.0, 559.0, 941.0] {
+            code_locate(mut b)
+            b.location.set("68")
+            assert code_jump(mut b) && b.center_jump
+            let frame = code_frame(b, 680.0, height, 8.0)
+            assert frame.active == 67 && frame.first + (frame.rows - 1) / 2 == 67
+            if height == 559.0 { assert frame.rows >= 28 && frame.first <= 55 && frame.first + frame.rows >= 79 }
+            code_select_line(mut b)
+            let pick = code_frame(b, 680.0, height, 8.0)
+            assert pick.first == frame.first && b.doc.text()[b.range.start()..b.range.end()] == "total = entry.hours\n"
+            code_key(mut b, pick, .Left, ui.Mods {}, 0)
+            assert !b.center_jump
+        }
+        for value in ["1", "136"] {
+            code_locate(mut b)
+            b.location.set(value)
+            assert code_jump(mut b)
+            let f = code_frame(b, 640.0, 559.0, 8.0)
+            assert f.first == (if value == "1" { 0u64 } else { f.max_top })
+        }
+        code_locate(mut b)
+        b.location.set("68-114")
+        assert code_jump(mut b) && !b.center_jump && code_frame(b, 680.0, 559.0, 8.0).first == 65
+    }
+}

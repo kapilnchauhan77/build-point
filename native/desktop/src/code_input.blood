@@ -1,6 +1,6 @@
 namespace studio
 
-priv const CODE_LINE: f32 = 21.0
+priv const CODE_LINE: f32 = 19.0
 priv const CODE_SIZE: f32 = 14.0
 priv const CODE_TOP: f32 = 8.0
 priv const CODE_EDGE: f32 = 12.0
@@ -48,6 +48,10 @@ priv fn code_frame(b: CodeBuffer, width: f32, height: f32, cell: f32) -> CodeFra
     let first = std.num.min(b.first, max_top)
     let left = std.num.min(b.left, max_left)
     if !b.manual {
+        if b.center_jump {
+            let target = code_index(b.rows, b.range.start())
+            first = std.num.min(target - std.num.min(target, (rows - 1) / 2), max_top)
+        }
         if active < first { first = active }
         if active >= first + rows { first = active + 1 - rows }
         if column < left { left = column }
@@ -189,6 +193,7 @@ priv fn code_key(mut b: CodeBuffer, f: CodeFrame, key: ui.KeyIn, mods: ui.Mods, 
 
 priv fn code_event(mut b: CodeBuffer, f: CodeFrame, move e: ui.InputEvent, host: u64) needs { ui.WindowHost } {
     let sel = b.range
+    b.center_jump = false
     b.first = f.first
     b.left = f.left
     match e.kind {
@@ -345,8 +350,8 @@ priv fn code_dispatch(mut b: CodeBuffer, host: u64, move edit: CodeEdit,
         },
         .Paste => {
             if !code_write_allowed(mut b) { return }
-            let .Some(text) = ui.engine.host_clipboard_read(host) else { b.notice = "Clipboard unavailable."; return }
-            if text.is_empty() { return }
+            let .Some(text) = ui.engine.host_clipboard_read(host) else { b.notice = PASTE_HINT; return }
+            if text.is_empty() { b.notice = PASTE_HINT; return }
             code_replace(mut b, sel, move text)
         },
         .Input { frame, event } => code_event(mut b, frame, move event, host),
@@ -361,7 +366,12 @@ priv fn code_dispatch(mut b: CodeBuffer, host: u64, move edit: CodeEdit,
             if b.query.apply_change(input) is .Changed { code_find(mut b, false, false) }
         },
         .Native { change } => match change.operation {
-            .Type | .Commit | .Paste => code_replace(mut b, sel, move change.text),
+            .Type | .Commit => code_replace(mut b, sel, move change.text),
+            .Paste => {
+                if !code_write_allowed(mut b) { return }
+                if change.text.is_empty() { b.notice = PASTE_HINT; return }
+                code_replace(mut b, sel, move change.text)
+            },
             .Undo => code_replay(mut b, false),
             .Redo => code_replay(mut b, true),
             _ => {},

@@ -149,39 +149,58 @@ priv fn append_excerpts(mut s: State, text: str) {
     compose_edit(mut s, s.thread, .Insert(move insert))
 }
 
+priv const READER_PAD: f32 = 6.0
+priv const READER_GAP: f32 = 6.0
+
+// Reserve the same sheet while selecting, changing mode and saving.
+// Comparisons, split panes and data grids have dedicated tools.
+priv fn single_toolbar(s: State, width: f32) -> bool {
+    width >= 640.0 && file_scope(s) && !s.reader.diff && grid_separator(s.reader.path) == 0 && !has_reference(s)
+}
+
+priv fn reader_height(s: State, height: f32, one: bool) -> f32 {
+    let tools = if !one && s.reader.project != 0 { 2.0 } else { 1.0 }
+    let notice = if s.notice.is_empty() { 0.0 } else { 36.0 + READER_GAP }
+    height - 58.0 - 2.0 * READER_PAD - tools * (34.0 + READER_GAP) - notice
+}
+
 priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
     if !reader_allowed(s, s.serial) {
         help(mut v, "gone", "Return to the thread to reopen this message.")
         return
     }
     let b = s.reader.buffer
-    let height = v.height() - 143.0 - if s.notice.is_empty() { 0.0 } else { 47.0 }
+    let one = single_toolbar(s, width)
+    let height = reader_height(s, v.height(), one)
     let selected = !b.range.empty()
     let grid = grid_active(s)
-    if s.reader.project != 0 {
-        project_toolbar(s, mut v, width)
-        height -= 45.0
-    }
+    if !one && s.reader.project != 0 { project_toolbar(s, mut v, width) }
     let uses = use_selection(s)
-    let compact = uses.is_some() && width < 500.0
-    v.row("actions", ui.Box { h: .Fixed(34.0), align: .Center, gap: if compact { 5.0 } else { 8.0 } }) { mut v =>
-        if !compact { icon(mut v, "source", "code-xml", 16.0, PRIMARY) }
+    let compact = uses.is_some() && width < (if one { 720.0 } else { 500.0 })
+    v.row("actions", ui.Box { h: .Fixed(34.0), align: .Center, gap: if compact || one { 5.0 } else { 8.0 } }) { mut v =>
+        if !compact { icon(mut v, "source", if one { "file-code" } else { "code-xml" }, 16.0, PRIMARY) }
         if selected {
             let first = code_index(b.rows, b.range.start()) + 1
             let last = code_index(b.rows, b.range.end() - 1) + 1
             let count = code_location(s.reader, first, last)
             let limit = if width < 520.0 { width - 244.0 } else if width < 810.0 { width - 431.0 } else { width - 623.0 }
-            let mark = fitted(mut v, count, std.num.max(64.0, limit), 13.0, ui.FACE_MEDIUM)
+            let mark = fitted(mut v, count, if one { std.num.min(185.0, width - 570.0) } else { std.num.max(64.0, limit) }, 13.0, ui.FACE_MEDIUM)
             label(mut v, "selection", mark, 13.0, PRIMARY, ui.FACE_MEDIUM)
         } else {
             let count = if b.rows.len() == 1 { "1 line" } else { "${b.rows.len()} lines" }
-            label(mut v, "size", count, 13.0, MUTED, ui.FACE_MEDIUM)
+            if one {
+                let lang = if s.reader.language.is_empty() || s.reader.language == "txt" { "Plain text" } else { s.reader.language.clone() }
+                let language = fitted(mut v, lang, 110.0, 13.0, ui.FACE_MEDIUM)
+                label(mut v, "format", "$language ·", 13.0, MUTED, ui.FACE_MEDIUM)
+            }
+            label(mut v, "size", count, 13.0, if one { SUBTLE } else { MUTED }, ui.FACE_MEDIUM)
             if grid && width > 610.0 { label(mut v, "hint", "Select a cell to copy its source", 13.0, SUBTLE) }
-            else if can_post(s) && width > 740.0 { label(mut v, "hint", "Select text to add it to your draft", 13.0, SUBTLE) }
+            else if can_post(s) && width > (if one { 1030.0 } else { 740.0 }) { label(mut v, "hint", "Select text to add it to your draft", 13.0, SUBTLE) }
         }
         gap(mut v, "gap")
         let fork = selected && !guest(s) && s.project != 0 && !s.deferred_archive
-        let icons = (fork && width < 810.0) || width < 500.0
+        let icons = if one { width < 980.0 || (selected && width < 1130.0) }
+            else { (fork && width < 810.0) || width < 500.0 }
         if icons {
             icon_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
                 if b.finding { .Active } else { .Quiet })
@@ -197,18 +216,24 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
                 icon_button(mut v, "wrap", "wrap-text", "Wrap long lines", .WrapSource(s.serial),
                     if s.reader.wrapping { .Active } else { .Quiet })
             }
-            if code_missed(b) { return }
+            if code_missed(b) {
+                if one { inline_file_controls(s, mut v) }
+                return
+            }
             icon_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" }, .CopySource(s.serial), .Plain)
         } else {
             if !grid {
                 command_button(mut v, "wrap", "wrap-text", "Wrap", .WrapSource(s.serial),
                     if s.reader.wrapping { .Active } else { .Quiet }, .Hug, 32.0)
             }
-            if code_missed(b) { return }
+            if code_missed(b) {
+                if one { inline_file_controls(s, mut v) }
+                return
+            }
             command_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" },
                 .CopySource(s.serial), .Plain, .Hug, 32.0, true)
         }
-        if fork && (width < 550.0 || (uses.is_some() && width < 620.0)) { icon_button(mut v, "fork", "square-pen", "New thread", .ForkSource(s.serial), .Plain) }
+        if fork && (width < 550.0 || (uses.is_some() && width < 620.0) || (one && width < 800.0)) { icon_button(mut v, "fork", "square-pen", "New thread", .ForkSource(s.serial), .Plain) }
         else if fork { command_button(mut v, "fork", "square-pen", "New thread", .ForkSource(s.serial), .Plain, .Hug, 32.0, true) }
         if can_post(s) && selected {
             let caption = if can_quote_pair(s) { "Add current" } else { "Add to draft" }
@@ -216,6 +241,7 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
                 icon_button(mut v, "quote", "quote", caption, .QuoteCode(s.serial), .Primary)
             } else { command_button(mut v, "quote", "quote", caption, .QuoteCode(s.serial), .Primary, .Hug, 32.0) }
         }
+        if one { inline_file_controls(s, mut v) }
     }
     if has_reference(s) { paired_sources(s, mut v, width, height) }
     else {
