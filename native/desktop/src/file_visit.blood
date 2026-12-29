@@ -55,6 +55,12 @@ priv fn park_file(mut s: State) {
 }
 
 priv fn can_return_file(s: State) -> bool {
+    if s.page == .Checks {
+        // Switching away from a completed result parks it for this thread.
+        // Never abandon command text, an approval or a running process.
+        return (s.check.phase == .Finished || (s.check.phase == .Input && s.check.command.is_empty() &&
+            s.check.runs.is_empty())) && check_current(s, s.serial) && file_visit_valid(s)
+    }
     s.page == .Chat && file_visit_valid(s) && !s.lookup.open && !draft_finding(s) && !context_open(s)
 }
 

@@ -1,10 +1,18 @@
 # Explicit local owner checks
 
-In a writable local project, choose **Checks** in Files or Tasks, or open
+In a writable local project, choose **Checks** above a file, in Files
+or in Tasks. You can also open
 **Project checks** from the command palette. Enter one command, select
 the time limit and choose **Review command**. Check the displayed folder
 and each argument. Click **Run check** or focus it and press Space.
 Enter can request a preview, but cannot start a command.
+
+When you come from a project file in a thread, its name and line number
+appear next to **Project checks** on completed results. Select that link
+or press Ctrl+Shift+L to reopen the file. A narrow window may show just
+the file icon. Build Point reads the latest version from disk and restores
+your selection if the file still matches. Use **Back to check** to resume
+the result and its own selection.
 
 Press Escape to cancel. Leaving the page also requests cancellation.
 The result supports search, selection and copying. In a thread, **Add to
@@ -20,10 +28,21 @@ Ctrl+R on a finished check to review the command and directory again. You
 still need to choose **Run check**. Up to two summaries show the last
 lines of neighboring runs above the current result. Choose **See previous**,
 **See latest** or a run number to search or quote a different result.
-The window keeps six results for the current command, up to 128 KiB per
-result. An unsuccessful attempt can take up one slot until the next review.
-Clearing the check, changing the command or timeout, switching threads,
-losing project access or closing the window removes them.
+Changing the command or timeout begins a fresh comparison.
+
+Choose **Recent checks** or press Ctrl+Shift+H to see up to six completed
+checks for this thread, including earlier commands. Each entry includes
+the command, status, elapsed time and up to 128 KiB of output. Very long
+logs with many short lines open in sections. The numbered controls reach
+each check. Find searches the visible section. For a completed result,
+select lines within a single output to quote those lines in a draft.
+Copying a broader selection can include command arguments. Review it
+before sharing. Escape closes Find, then returns you to your selection.
+
+This history lives in memory. Clear it with the trash icon on the result
+or command screen. Switching threads, losing access or closing the window
+also clears the outputs. Live progress, approvals and cancelled attempts
+stay out of **Recent checks**.
 
 For two consecutive complete checks with different outcomes, a caption
 shows the change from failed to passed or back. It names up to three

@@ -56,6 +56,7 @@ priv fn heading_area(s: State, mut v: ui.View<Msg>, available: f32) {
 priv fn checks_width(s: State) -> f32 {
     if (s.page == .Files || s.page == .Tasks || file_scope(s)) && can_resume_check(s) { return 151.0 }
     if (s.page == .Files || s.page == .Tasks) && check_owner(s) { return 105.0 }
+    if s.page == .Reader && file_scope(s) && check_writable(s) && !s.deferred_archive { return 105.0 }
     0.0
 }
 
@@ -66,6 +67,7 @@ priv fn header_actions(s: State, mut v: ui.View<Msg>) {
             let saved = can_resume_check(s)
             command_button(mut v, "checks", "list-checks", if saved { "Back to check" } else { "Checks" },
                 .Show(.Checks), if saved { .Plain } else { .Quiet }, .Hug, 32.0, saved)
+            if file_scope(s) { v.describe(0u8, "Project checks · ${shortcut("Shift+J")}") }
         }
         if file_scope(s) && can_post(s) && !s.deferred_archive {
             if small { icon_button(mut v, "prompt", "message-square", "Return to thread", .Show(.Chat), .Plain) }
@@ -138,7 +140,7 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) needs {
     let returning = body >= 144.0 && return_available(s)
     if returning { body -= if small { 35.0 } else { 39.0 } }
     let recent = if !can_return_file(s) || body < 122.0 { 0.0 }
-        else if body >= 286.0 { 145.0 } else { 39.0 }
+        else if body >= 286.0 || (s.page == .Checks && small && body >= 264.0) { 145.0 } else { 39.0 }
     body -= recent
     v.row("header", ui.Box { h: .Fixed(57.0), gap: if small { 4.0 } else { 8.0 }, align: .Center,
         pad: ui.Insets.xy(if small { 10.0 } else { 19.0 }, 0.0) }) { mut v =>

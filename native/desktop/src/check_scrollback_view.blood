@@ -1,0 +1,161 @@
+namespace studio
+
+priv fn history_button(s: State, mut v: ui.View<Msg>, width: f32) {
+    let c = s.check
+    let n = c.history.entries.len()
+    let last = c.history.entries[n - 1]
+    v.row("history", ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0 }) { mut v =>
+        command_button(mut v, "open", "history", "Recent checks · $n", check_cmd(s, .History),
+            .Plain, .Hug, 32.0, true)
+        if width >= 650.0 { label(mut v, "key", shortcut("Shift+H"), 12.0, SUBTLE, ui.FACE_MEDIUM) }
+        gap(mut v, "space")
+        let reserve = if width >= 650.0 { 276.0 } else { 184.0 }
+        let room = width - reserve - (if c.phase == .Input { 40.0 } else { 0.0 })
+        if c.phase == .Input && offer_command(s) {
+            action(mut v, "last", "Review last", .Fixed(98.0), check_cmd(s, .ReviewLast), .Quiet, 30.0)
+        } else if room > 60.0 {
+            let face = source_face(last.command)
+            let summary = fitted(mut v, last.command, room, 13.0, face)
+            label(mut v, "command", summary, 13.0, MUTED, face)
+            v.describe(0u8, "Last completed check  ·  ${last.command}")
+        }
+        if c.phase == .Input {
+            icon_button(mut v, "clear", "trash-2", "Forget recent checks and saved command", check_cmd(s, .Clear))
+        }
+    }
+}
+
+priv fn history_caption(c: LocalCheck) -> str {
+    let passed = 0u64
+    let failed = 0u64
+    for item in c.history.entries {
+        if item.status == "passed" { passed += 1 }
+        if item.status == "failed" { failed += 1 }
+    }
+    let n = c.history.entries.len()
+    let other = n - passed - failed
+    if other > 0 { "$passed passed  ·  $failed failed  ·  $other stopped" }
+    else { "$passed passed  ·  $failed failed" }
+}
+
+priv fn history_steps(s: State, mut v: ui.View<Msg>, width: f32) {
+    let list = s.check.history.entries
+    let b = s.review.buffer
+    let pos = if b.manual { s.review.top } else { b.range.start() }
+    let active = 0u64
+    for i in 0..list.len() {
+        if list[i].first != 0 && list[i].heading <= pos { active = i }
+    }
+    let wide = width > 102.0 + list.len().to_f32() * 107.0
+    let size = if wide { 101.0 } else { std.num.min(54.0, (width - 103.0) / list.len().to_f32() - 5.0) }
+    v.row("steps", ui.Box { h: .Fixed(32.0), align: .Center, gap: 5.0 }) { mut v =>
+        for i in 0..list.len() {
+            let item = list[i]
+            let name = check_outcome(item.status)
+            let full = "Check ${item.id}  ·  $name"
+            let chosen = i == active
+            let style = button_style(mut v, if !chosen { .Plain } else if item.status == "failed" { .Danger } else { .Active }, chosen)
+            v.row("step-$i", ui.Box { w: .Fixed(size), h: .Fixed(30.0), style, gap: 5.0, align: .Center,
+                justify: .Center }) { mut v =>
+                let tone = run_tone(item.status)
+                let number = "${item.id}"
+                if wide {
+                    let text = fitted(mut v, "$number  $name", size - 10.0, 12.0, ui.FACE_SEMIBOLD)
+                    label(mut v, "label", text, 12.0, tone, ui.FACE_SEMIBOLD)
+                } else {
+                    let text = fitted(mut v, number, size - 3.0, 13.0, ui.FACE_SEMIBOLD)
+                    label(mut v, "number", text, 13.0, tone, ui.FACE_SEMIBOLD)
+                }
+            }
+            click(mut v, full, check_cmd(s, .Jump(i)), chosen)
+        }
+        gap(mut v, "space")
+        command_button(mut v, "latest", "arrow-down-to-line", "Latest", check_cmd(s, .Jump(list.len())),
+            .Plain, .Fixed(91.0), 32.0, true)
+    }
+}
+
+priv fn check_history_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32) needs { ui.WindowHost } {
+    if !has_checks(s) || !check_text(s, s.serial) { return }
+    let b = s.review.buffer
+    let selected = !b.range.empty() && !code_missed(b)
+    let quote = selected && s.check.phase == .Finished && check_thread(s) && history_selection(s).is_some()
+    let compact = width < 625.0
+    v.row("log", ui.Box { h: .Fixed(34.0), gap: 7.0, align: .Center }) { mut v =>
+        let back = if s.check.phase == .Input { "Back to command" } else { "Back to result" }
+        if compact { icon_button(mut v, "back", "arrow-left", back, check_cmd(s, .History), .Plain) }
+        else { command_button(mut v, "back", "arrow-left", back, check_cmd(s, .History)) }
+        title(mut v, "title", "Recent checks", if compact { 15.0 } else { 17.0 })
+        gap(mut v, "space")
+        if width >= 815.0 || (!selected && width >= 680.0) {
+            label(mut v, "summary", history_caption(s.check), 12.5, MUTED)
+        }
+        icon_button(mut v, "find", "search", "Find across checks", .Code { serial: s.serial, edit: .Find },
+            if b.finding { .Active } else { .Quiet })
+        if selected { icon_button(mut v, "copy", "copy", "Copy selection", check_cmd(s, .Copy), .Plain) }
+        if quote {
+            if compact { icon_button(mut v, "quote", "quote", "Add to draft", check_cmd(s, .Quote), .Primary) }
+            else { command_button(mut v, "quote", "quote", "Add to draft", check_cmd(s, .Quote), .Primary) }
+        }
+    }
+    history_steps(s, mut v, width)
+    flow_sheet(b, mut v, s.host, width, height - 115.0, s.review.wrap, s.review.top, "Find across checks")
+    let dense = b.bands.len() < s.check.history.entries.len()
+    let hint = if selected { "Check for secrets before sharing output." }
+        else if dense { "Select a check to read the full log." }
+        else if width < 680.0 { history_caption(s.check) }
+        else { "Select output to copy. Esc returns to your check." }
+    help(mut v, "hint", hint)
+}
+
+// A different command starts its own rerun comparison. Use spare space
+// above the new result for complete short outputs from the same thread.
+// Never imply these were runs of the new command, or hide its editor.
+priv fn prior_checks(s: State, mut v: ui.View<Msg>, width: f32, room: f32) -> f32 {
+    let c = s.check
+    let n = c.history.entries.len()
+    if n < 2 || c.runs.len() != 1 || c.runs[0].number == 0 { return 0.0 }
+    let reserve = if s.review.buffer.finding || s.review.buffer.locating { 285.0 } else { 245.0 }
+    let start = n - 1
+    let used = 0.0f32
+    while start > 0 && n - start <= 2 {
+        let entry = c.history.entries[start - 1]
+        let out = entry.output
+        if entry.truncated || out.is_empty() || out.len() > 2048 || out.contains("\t") { break }
+        let count = std.bytes.count_byte(out, 10u8) + (if out.ends_with("\n") { 0u64 } else { 1u64 })
+        let h = 49.0 + count.to_f32() * 20.0
+        if count > 8 || used + h + reserve > room { break }
+        let fits = for line in out.replace("\r\n", "\n").split("\n") {
+            if v.measure_text(line, ui.Font.sized(13.0, source_face(line))) > width - 28.0 { break false }
+        } else { true }
+        if !fits { break }
+        start -= 1
+        used += h
+    }
+    for i in start..n-1 {
+        let item = c.history.entries[i]
+        let status = "Check ${item.id}  ·  ${check_outcome(item.status)}"
+        let lines = item.output.replace("\r\n", "\n").split("\n")
+        let count = lines.len() - (if lines[lines.len()-1].is_empty() { 1u64 } else { 0u64 })
+        let h = 39.0 + count.to_f32() * 20.0
+        let style = fill(mut v, PANEL, 8.0)
+        v.col("prior-$i", ui.Box { style, h: .Fixed(h), pad: ui.Insets.xy(11.0, 5.0) }) { mut v =>
+            v.row("status", ui.Box { h: .Fixed(29.0), align: .Center, gap: 8.0 }) { mut v =>
+                let size = v.measure_text(status, ui.Font.sized(13.0, ui.FACE_MEDIUM))
+                let face = source_face(item.command)
+                let cmd = fitted(mut v, item.command, width - size - 62.0, 13.0, face)
+                label(mut v, "label", status, 13.0, run_tone(item.status), ui.FACE_MEDIUM)
+                label(mut v, "command", cmd, 13.0, MUTED, face)
+                gap(mut v, "space")
+                icon(mut v, "open", "chevron-right", 14.0)
+            }
+            for j in 0..count {
+                v.row("line-$j", ui.Box { h: .Fixed(20.0), align: .Center }) { mut v =>
+                    label(mut v, "excerpt", lines[j], 13.0, TEXT, source_face(lines[j]))
+                }
+            }
+        }
+        click(mut v, "Open $status in recent checks", check_cmd(s, .Jump(i)))
+    }
+    used
+}

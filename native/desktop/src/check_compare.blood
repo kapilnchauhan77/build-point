@@ -15,10 +15,10 @@ priv struct RunOutput {
     transition: CheckTransition = CheckTransition {}
 }
 
-priv fn check_tail(text: str) -> Vec<str> {
+priv fn check_tail(text: str, limit: u64 = 4) -> Vec<str> {
     let lines: Vec<str> = []
     let end = text.len()
-    while end > 0 && lines.len() < 4 {
+    while end > 0 && lines.len() < limit {
         if text.byte(end - 1) == 10 { end -= 1; continue }
         let at = end
         while at > 0 && text.byte(at - 1) != 10 { at -= 1 }
@@ -51,12 +51,13 @@ priv fn remember_run(mut s: State) {
     }
     if check_text(s, s.serial) {
         run.output = s.review.buffer.doc.to_str()
-        run.tail = check_tail(run.output)
+        run.tail = check_tail(run.output, 8)
     }
     if n != 0 { run.transition = check_transition(s.check.runs[n-1], run) }
     if n == CHECK_RUN_LIMIT { let _ = s.check.runs.remove(0) catch { std.NotFound => return } }
     s.check.shown = s.check.runs.len()
     s.check.runs.push(move run)
+    retain_check(mut s)
 }
 
 // Re-key on every switch so an old copy, quote, click, or code event
@@ -148,17 +149,29 @@ priv fn run_summary(s: State, mut v: ui.View<Msg>, index: u64, width: f32, cap: 
 // results visible. A compact selector reaches every retained run directly.
 priv fn check_comparisons(s: State, mut v: ui.View<Msg>, width: f32, room: f32) -> f32 {
     let n = s.check.runs.len()
-    if n < 2 { return 0.0 }
+    if n < 2 { return prior_checks(s, mut v, width, room) }
     let used = 0.0f32
     if n > 3 { run_selector(s, mut v, width); used += 40.0 }
     let count = std.num.min(n, 3u64)
     let at = s.check.shown
     let start = if at == 0 { 0u64 } else { std.num.min(at - 1, n - count) }
-    let reserve = if s.review.buffer.finding || s.review.buffer.locating { 265.0 } else { 221.0 }
-    let extra = (room - used - reserve) / (count - 1).to_f32() - 51.0
-    let rows = std.num.min(4u64, (std.num.max(0.0, extra) / 20.0).to_u64())
+    // Keep the current document readable. Give a longer previous result
+    // the spare rows when its neighbor is short or quiet.
+    let b = s.review.buffer
+    let short = b.rows.len() <= 4 && b.longest <= review_columns(width, 9.0)
+    let reserve = if b.finding || b.locating { 265.0 } else if short { 196.0 } else { 221.0 }
+    let free = room - used - reserve - 51.0 * (count - 1).to_f32()
+    let budget = (std.num.max(0.0, free) / 20.0).to_u64()
+    let share = budget / (count - 1)
+    let spare = budget
     for index in start..start+count {
-        if index != at { used += run_summary(s, mut v, index, width, rows) }
+        if index != at { spare -= std.num.min(share, s.check.runs[index].tail.len()) }
+    }
+    for index in start..start+count {
+        if index == at { continue }
+        let rows = std.num.min(share + spare, s.check.runs[index].tail.len())
+        if rows > share { spare -= rows - share }
+        used += run_summary(s, mut v, index, width, rows)
     }
     used
 }

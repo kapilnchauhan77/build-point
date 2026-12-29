@@ -1,0 +1,219 @@
+namespace studio
+
+priv fn recent_fixture() -> State {
+    let s = check_sample()
+    let _ = check_sample_plan(mut s)
+    check_finish(mut s, wire.CheckResponse { state: "failed", elapsed_ms: 82,
+        output: "PASS price\nFAIL items / expected 8, got 6\n" })
+    event(mut s, check_cmd(s, .Repeat))
+    let _ = check_sample_plan(mut s)
+    check_finish(mut s, wire.CheckResponse { state: "passed", output: "PASS price\nPASS items\n" })
+    event(mut s, check_cmd(s, .Edit))
+    event(mut s, check_cmd(s, .Text("python3 report.py")))
+    assert s.check.runs.is_empty() && s.check.history.entries.len() == 2
+    let _ = check_sample_plan(mut s)
+    check_finish(mut s, wire.CheckResponse { state: "failed", output: "Café\t🌎\nFAIL report" })
+    s
+}
+
+test "recent checks show completed commands in order and compare only adjacent reruns" {
+    let s = recent_fixture()
+    let stale = check_cmd(s, .Repeat)
+    event(mut s, check_cmd(s, .History))
+    assert history_open(s) && check_text(s, s.serial) && !check_can_run(s)
+    let log = s.review.buffer.doc.to_str()
+    assert log.contains("Check 1  ·  Failed") && log.contains("Check 2  ·  Passed") && log.contains("Check 3  ·  Failed")
+    assert log.contains("Now passing   items") && !log.contains("Passed → failed")
+    assert log.contains("python3 report.py\nCafé\t🌎") && !log.contains("cwd ") && !log.contains("a".repeat(32))
+    assert s.review.buffer.bands.len() == 3 && s.review.buffer.range.caret == log.len()
+    for i in 0..3 {
+        let e = s.check.history.entries[i]
+        assert e.heading < e.first && e.output == log[e.first..e.end]
+        assert s.review.buffer.bands[i].start == e.heading && s.review.buffer.bands[i].end == e.first
+    }
+    event(mut s, move stale)
+    for action in [CheckAction.Repeat, .Run, .ReviewLast, .Clear, .Inspect(0), .Edit, .Fork, .Copy] {
+        event(mut s, check_cmd(s, action.clone()))
+    }
+    assert history_open(s) && s.review.buffer.doc.text() == log && s.check.phase == .Finished
+    assert s.copy_now.is_empty() && s.pending.op.is_empty() && s.draft.is_empty()
+}
+
+test "recent checks preserve both the result and the scrollback selection across file navigation" {
+    let s = recent_fixture()
+    s.review.buffer.range = ui.FieldSelection { anchor: 0, caret: 5 }
+    code_start_find(mut s.review.buffer)
+    let stale = check_cmd(s, .Copy)
+    event(mut s, check_cmd(s, .History))
+    event(mut s, check_cmd(s, .Jump(0)))
+    assert s.review.top == 0 && s.review.buffer.range.empty()
+    let start = s.check.history.entries[0].first
+    s.review.buffer.range = ui.FieldSelection { anchor: start, caret: start + 10 }
+    event(mut s, check_cmd(s, .Changes))
+    assert s.page == .Files && can_resume_check(s) && s.review.buffer.doc.len() == 0
+    event(mut s, .Show(.Checks))
+    event(mut s, move stale)
+    assert s.copy_now.is_empty() && history_open(s)
+    event(mut s, check_cmd(s, .Copy))
+    assert s.copy_now == "PASS price"
+    event(mut s, check_cmd(s, .Jump(3)))
+    assert s.review.buffer.range.caret == s.review.buffer.doc.len() && s.review.buffer.range.empty()
+    let old = check_cmd(s, .Quote)
+    event(mut s, check_cmd(s, .History))
+    event(mut s, move old)
+    assert !history_open(s) && s.review.buffer.finding && s.review.buffer.query.value == "Café"
+    event(mut s, check_cmd(s, .Copy))
+    assert s.copy_now == "Café" && s.check.command == "python3 report.py"
+    assert s.pending.op.is_empty() && s.draft.is_empty()
+}
+
+test "recent checks quote only one output with exact original line numbers and no command" {
+    let s = recent_fixture()
+    event(mut s, check_cmd(s, .History))
+    let end = s.check.history.entries[0].end
+    s.review.buffer.range = ui.FieldSelection { anchor: 0, caret: end }
+    event(mut s, check_cmd(s, .Quote))
+    assert s.draft.is_empty() && history_selection(s).is_none()
+    s.review.buffer.range = ui.FieldSelection { anchor: end - 1, caret: s.check.history.entries[1].end }
+    event(mut s, check_cmd(s, .Quote))
+    assert s.draft.is_empty() && s.page == .Checks
+    let start = s.check.history.entries[0].first + 11
+    s.review.buffer.range = ui.FieldSelection { anchor: end - 1, caret: start }
+    event(mut s, check_cmd(s, .Quote))
+    assert s.page == .Chat && s.draft.starts_with("Local check 1, line 2\n")
+    assert s.draft.contains("FAIL items / expected 8, got 6") && !s.draft.contains("python3")
+    assert !s.draft.contains("price") && s.pending.op.is_empty()
+}
+
+test "recent checks never archive a live review, rejected attempt or unsubmitted command" {
+    let s = recent_fixture()
+    event(mut s, check_cmd(s, .Edit))
+    event(mut s, check_cmd(s, .Text("not submitted")))
+    event(mut s, check_cmd(s, .History))
+    assert !s.review.buffer.doc.text().contains("not submitted")
+    event(mut s, check_cmd(s, .Preview))
+    assert history_open(s) && s.check.phase == .Input
+    event(mut s, check_cmd(s, .History))
+    assert s.check.command == "not submitted"
+    let plan = check_sample_plan(mut s)
+    event(mut s, check_cmd(s, .History))
+    assert !history_open(s) && s.check.phase == .Ready
+    event(mut s, .Back)
+    event(mut s, .Show(.Checks))
+    assert s.check.phase == .Input && s.check.command.is_empty() && s.check.history.entries.len() == 3
+    event(mut s, .Check { serial: plan.serial, action: .Run })
+    event(mut s, check_cmd(s, .History))
+    assert !check_can_run(s) && !s.review.buffer.doc.text().contains("not submitted")
+    event(mut s, .Show(.Files))
+    event(mut s, .Show(.Checks))
+    assert history_open(s) && s.check.command.is_empty()
+    event(mut s, check_cmd(s, .History))
+    check_finish(mut s, wire.CheckResponse { state: "expired", error: "Review expired" })
+    assert s.check.history.entries.len() == 3
+    event(mut s, check_cmd(s, .Clear))
+    assert s.check.history.entries.is_empty() && !has_checks(s) && !command_scope(s)
+}
+
+test "recent checks retain six results only within the active authorized thread" {
+    for i in 0..5 {
+        let s = history_fixture(8)
+        assert s.check.history.entries.len() == 6 && s.check.history.entries[0].id == 3
+        event(mut s, check_cmd(s, .History))
+        assert !s.review.buffer.doc.text().contains("Trial 2\n") && s.review.buffer.doc.text().contains("Trial 8\n")
+        let stale = check_cmd(s, .Copy)
+        s.review.buffer.range = ui.FieldSelection { caret: 5 }
+        if i == 0 {
+            event(mut s, .Open { id: 11, project: 1 })
+            event(mut s, .Show(.Checks))
+            assert !has_checks(s) && s.check.history.entries.is_empty() && s.review.buffer.doc.len() == 0
+        }
+        if i == 1 { s.me = "other" }
+        if i == 2 { s.token = "guest" }
+        if i == 3 { s.remote = "peer" }
+        if i == 4 {
+            let catalog = s.catalog.clone()
+            catalog.threads = [wire.Thread { id: 3, project: 1 }]
+            catalog.projects[0].write = false
+            apply_catalog(mut s, move catalog)
+            assert s.check.history.entries.is_empty()
+        }
+        event(mut s, move stale)
+        assert !has_checks(s) && s.copy_now.is_empty() && s.pending.op.is_empty()
+    }
+}
+
+test "recent checks page dense outputs without dropping bytes or mistaking a printed heading for metadata" {
+    let s = check_sample()
+    let body = "Check 2  ·  Passed\n"
+    body.push("\n".repeat(34_000))
+    check_finish(mut s, wire.CheckResponse { state: "failed", output: body.clone() })
+    event(mut s, check_cmd(s, .Repeat))
+    check_finish(mut s, wire.CheckResponse { state: "passed", output: body.clone() })
+    event(mut s, check_cmd(s, .History))
+    assert history_open(s) && s.review.buffer.bands.len() == 1 && s.check.history.entries[0].first == 0
+    let old = s.serial
+    event(mut s, check_cmd(s, .Jump(0)))
+    assert s.serial > old && s.check.history.entries[1].first == 0 && s.review.buffer.bands.len() == 1
+    let first = s.check.history.entries[0].first
+    assert s.review.buffer.doc.text()[first..s.check.history.entries[0].end] == body
+    event(mut s, check_cmd(s, .Jump(2)))
+    assert s.check.history.entries[1].first != 0 && s.review.buffer.range.caret == s.review.buffer.doc.len()
+}
+
+test "recent checks keyboard activation and numbered jumps fit a 390 pixel tile and larger screens" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 900.0, 1140.0] {
+            let s = history_fixture(6)
+            let w = ui.Scene.open<Msg>(3072, width, 605.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let button = review_parent(s).child("history").child("open")
+            let .Some(open) = w.rect_of(button) else { assert false; return }
+            assert open.x >= 0.0 && open.right() <= width
+            w.input_with(mut s, .Focus { id: button }, check_window_test_draw, composer_test_on)
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+            assert history_open(s) && s.check.phase == .Finished
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let root = review_parent(s)
+            let row = root.child("steps")
+            let edge = 0.0f32
+            for i in 0..6 {
+                let .Some(item) = w.rect_of(row.child("step-$i")) else { assert false; return }
+                assert item.x >= edge && item.w > 25.0 && item.right() <= width
+                edge = item.right()
+            }
+            let .Some(last) = w.rect_of(row.child("latest")) else { assert false; return }
+            let .Some(doc) = w.rect_of(code_id(root)) else { assert false; return }
+            assert last.x >= edge && last.right() <= width && last.bottom() < doc.y
+            assert doc.h > 200.0 && doc.bottom() <= 605.0
+            w.input_with(mut s, .Focus { id: row.child("step-0") }, check_window_test_draw, composer_test_on)
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+            assert s.review.buffer.range.caret == 0 && !check_can_run(s)
+        }
+    }
+}
+
+test "recent checks show a complete short prior command above the current document and never rerun it" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 1140.0] {
+            let s = recent_fixture()
+            let w = ui.Scene.open<Msg>(3072, width, 605.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let root = review_parent(s)
+            let previous = root.child("prior-1")
+            let .Some(pair) = w.rect_of(previous.child("line-1").child("excerpt")) else { assert false; return }
+            let .Some(doc) = w.rect_of(code_id(root)) else { assert false; return }
+            assert pair.x > 0.0 && pair.right() <= width && pair.bottom() < doc.y && doc.h >= 110.0
+            w.input_with(mut s, .Focus { id: previous }, check_window_test_draw, composer_test_on)
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+            assert history_open(s) && s.review.buffer.range.caret == s.check.history.entries[1].heading
+            assert s.check.phase == .Finished && s.check.command == "python3 report.py"
+            event(mut s, check_cmd(s, .History))
+            assert s.review.buffer.doc.text() == "Café\t🌎\nFAIL report" && s.pending.op.is_empty()
+        }
+    }
+}

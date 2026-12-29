@@ -187,6 +187,14 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame) 
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 12.0, y, f.width - f.gutter, CODE_LINE),
                 fill: rgb(PANEL) })
         }
+        // Source offsets survive both horizontal clipping and soft wraps.
+        for band in b.bands {
+            if row.start < band.start || row.start >= band.end { continue }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 12.0, y, f.width - f.gutter, CODE_LINE),
+                fill: rgb(band.fill) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 12.0, y, 3.0, CODE_LINE), fill: rgb(band.color) })
+            break
+        }
         let source_row = if row.number > 0 { row.number - 1 } else { i }
         if source_row < b.patch.len() {
             patch_margin(mut v, f, b.patch[source_row], y, line_font, row.offset != 0)

@@ -35,7 +35,11 @@ priv struct CodeStep {
     group: u64
 }
 
+@derive(Copy)
+priv struct CodeBand { start: u64, end: u64, color: u32, fill: u32 }
+
 priv struct CodeBuffer {
+    bands: Vec<CodeBand> = []
     patch: Vec<Margin> = []
     serial: u64 = 0
     supported: bool = false

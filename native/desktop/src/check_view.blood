@@ -2,8 +2,11 @@ namespace studio
 
 priv fn check_shortcuts(s: State, mut v: ui.View<Msg>) {
     let b = s.review.buffer
+    if has_checks(s) { v.key(.Char('h'), ui.Mods { cmd: true, shift: true }, check_cmd(s, .History)) }
     if check_text(s, s.serial) && (b.finding || b.locating) {
         v.key(.Escape, ui.Mods {}, .Code { serial: s.serial, edit: .Escape })
+    } else if history_open(s) {
+        v.key(.Escape, ui.Mods {}, check_cmd(s, .History))
     } else if s.check.phase == .Ready || s.check.phase == .Preparing {
         v.key(.Escape, ui.Mods {}, check_cmd(s, .Edit))
     } else if s.check.phase == .Running || s.check.phase == .Starting {
@@ -11,12 +14,12 @@ priv fn check_shortcuts(s: State, mut v: ui.View<Msg>) {
     } else { v.key(.Escape, ui.Mods {}, .Back) }
     if s.check.phase == .Finished && check_current(s, s.serial) {
         v.key(.Char('j'), ui.Mods { cmd: true, shift: true }, check_cmd(s, .Changes))
-        v.key(.Char('r'), primary_mod(), check_cmd(s, .Repeat))
-    } else if offer_command(s) {
+        if !history_open(s) { v.key(.Char('r'), primary_mod(), check_cmd(s, .Repeat)) }
+    } else if !history_open(s) && offer_command(s) {
         v.key(.Char('r'), primary_mod(), check_cmd(s, .ReviewLast))
     }
     if !check_text(s, s.serial) { return }
-    if s.check.phase == .Finished && check_forkable(s) && !b.range.empty() {
+    if !history_open(s) && s.check.phase == .Finished && check_forkable(s) && !b.range.empty() {
         v.key(.Char('n'), ui.Mods { cmd: true, shift: true }, check_cmd(s, .Fork))
     }
     v.key(.Char('f'), primary_mod(), .Code { serial: s.serial, edit: .Find })
@@ -46,7 +49,8 @@ priv fn check_entry(s: State, mut v: ui.View<Msg>, width: f32) {
         v.field("command", "Program and arguments", s.check.command, spec,
             |move value| .Check { serial: s.serial, action: .Text(move value) })
         v.on_key(.Enter, ui.Mods {}, check_cmd(s, .Preview))
-        if offer_command(s) { recent_command_controls(s, mut v, width - 36.0) }
+        if has_checks(s) { history_button(s, mut v, width - 36.0) }
+        else if offer_command(s) { recent_command_controls(s, mut v, width - 36.0) }
         help(mut v, "syntax", "Quote arguments that contain spaces. Shell expansion is off.")
         v.row("actions", row(12.0)) { mut v =>
             action(mut v, "review", "Review command", .Fixed(159.0), check_cmd(s, .Preview), .Primary, 38.0)
@@ -180,9 +184,10 @@ priv fn check_result(s: State, mut v: ui.View<Msg>, width: f32, height: f32) nee
                     .Plain, .Hug, 34.0, true)
             }
         }
-        icon_button(mut v, "clear", "trash-2", "Clear check and command", check_cmd(s, .Clear))
+        icon_button(mut v, "clear", "trash-2", "Clear checks and command", check_cmd(s, .Clear))
     }
     let room = height - 46.0
+    if has_checks(s) { history_button(s, mut v, width); room -= 42.0 }
     let notes: Vec<str> = if c.note.is_empty() { [] } else { wrap(c.note, 69, 3) }
     room -= notes.len().to_f32() * 28.0
     room -= check_comparisons(s, mut v, width, room)
@@ -245,6 +250,7 @@ priv fn check_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowH
     }
     let height = v.height() - 98.0 - if s.notice.is_empty() { 0.0 } else { 47.0 }
     v.col("review-${s.serial}", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        if history_open(s) { check_history_view(s, mut v, width, height); return }
         match s.check.phase {
             .Input => check_entry(s, mut v, width),
             .Ready => check_ready_view(s, mut v, width, height),

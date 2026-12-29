@@ -1,0 +1,89 @@
+namespace studio
+
+test "Checks and source switch in one action with a fresh read and separate selections" {
+    let s = visit_sample()
+    let before = s.reader.buffer.doc.to_str()
+    let source = s.serial
+    event(mut s, .BeginEdit(source))
+    assert !s.reader.buffer.read_only && !file_dirty(s) && checks_width(s) > 0.0
+    event(mut s, .Show(.Checks))
+    assert s.page == .Checks && can_return_file(s) && s.check.phase == .Input
+    event(mut s, check_cmd(s, .Text("make test")))
+    assert !can_return_file(s)
+    event(mut s, .ResumeFile(source))
+    assert s.page == .Checks && s.check.command == "make test"
+    check_finish(mut s, wire.CheckResponse { ok: true, state: "failed", error: "Exit 1", output: "FAIL sorting\n" })
+    let result = s.serial
+    s.review.buffer.range = ui.FieldSelection { anchor: 5, caret: 12 }
+    assert can_return_file(s)
+    event(mut s, .ResumeFile(source))
+    assert s.page == .Files && s.files.recall && s.files.queued.text.is_none()
+    visit_reply(mut s, before, true)
+    assert s.page == .Reader && can_resume_check(s) && s.reader.buffer.range.caret == 12
+    assert !s.reader.buffer.read_only && s.reader.buffer.range.anchor == 17 && s.reader.buffer.first == 1
+    event(mut s, .Show(.Checks))
+    assert s.page == .Checks && can_return_file(s) && s.check.phase == .Finished && s.serial != result
+    assert s.review.buffer.doc.text() == "FAIL sorting\n" && s.review.buffer.range.anchor == 5
+    event(mut s, .ResumeFile(source))
+    assert s.page == .Checks && s.pending.op.is_empty() && s.aux.queued.is_empty()
+    event(mut s, .ResumeFile(s.recent_file.serial))
+    visit_reply(mut s, "new contents\n", true)
+    assert s.page == .Reader && s.reader.buffer.read_only && s.reader.buffer.range.empty()
+    assert s.notice.contains("changed") && can_resume_check(s)
+    assert s.draft == "Use the shared style guide." && s.pending.op.is_empty()
+}
+
+test "A saved source shortcut cannot dismiss a review, run, or cross an ownership boundary" {
+    for phase in [CheckPhase.Preparing, CheckPhase.Ready, CheckPhase.Starting, CheckPhase.Running, CheckPhase.Stopping] {
+        let s = visit_sample()
+        event(mut s, .Show(.Checks))
+        let old = s.recent_file.serial
+        s.check.phase = phase
+        assert !can_return_file(s)
+        event(mut s, .ResumeFile(old))
+        assert s.page == .Checks && s.check.phase == phase && !s.files.recall
+    }
+    for n in 0..7 {
+        let s = visit_sample()
+        event(mut s, .Show(.Checks))
+        let old = s.recent_file.serial
+        assert can_return_file(s)
+        if n == 0 { s.me = "other" }
+        if n == 1 { s.catalog.projects[0].path = "/new" }
+        if n == 2 { s.catalog.projects[0].write = false }
+        if n == 3 { s.thread = 12 }
+        if n == 4 { s.deferred_archive = true }
+        if n == 5 { s.remote = "other" }
+        if n == 6 { s.token = "guest" }
+        assert !can_return_file(s)
+        event(mut s, .ResumeFile(old))
+        assert !s.files.recall && s.pending.op.is_empty()
+    }
+}
+
+test "Tiled source and checks headers expose both navigation paths without hiding the thread" {
+    provide { ui.WindowHost } {
+        for width in [340.0f32, 390.0, 471.0, 632.0, 941.0, 1280.0] {
+            let s = visit_sample()
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let header = ui.key("desktop").child("window").child("main").child("header")
+            let target = header.child("checks")
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let .Some(checks) = w.rect_of(target) else { assert false; return }
+            let .Some(thread) = w.rect_of(header.child("prompt")) else { assert false; return }
+            assert checks.x > 0.0 && checks.right() <= thread.x && thread.right() <= width
+            w.input_with(mut s, .Focus { id: target }, check_window_test_draw, composer_test_on)
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+            assert s.page == .Checks && can_return_file(s)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let source = header.child("resume-file")
+            let .Some(file) = w.rect_of(source) else { assert false; return }
+            assert file.x > 0.0 && file.right() <= width
+            w.input_with(mut s, .Focus { id: source }, check_window_test_draw, composer_test_on)
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+            assert s.page == .Files && s.files.recall && s.pending.op.is_empty()
+        }
+    }
+}

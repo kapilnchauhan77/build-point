@@ -1,0 +1,165 @@
+namespace studio
+
+// A window-local transcript, tied to LocalCheck's project, thread, owner and
+// folder. Only terminal results enter it. No live preview or helper state.
+priv struct RecentCheck {
+    id: u64
+    command: str
+    status: str
+    elapsed_ms: u64
+    truncated: bool
+    output: str
+    transition: str
+    heading: u64 = 0
+    first: u64 = 0
+    end: u64 = 0
+}
+
+priv struct CheckHistory {
+    entries: Vec<RecentCheck> = []
+    original: Option<TextReview> = .None
+}
+
+priv fn history_open(s: State) -> bool { s.check.history.original.is_some() }
+
+priv fn has_checks(s: State) -> bool {
+    !s.check.history.entries.is_empty() && (s.check.phase == .Finished || s.check.phase == .Input) &&
+        check_current(s, s.serial)
+}
+
+priv fn retain_check(mut s: State) {
+    let c = s.check
+    if !check_current(s, s.serial) || c.phase != .Finished || c.runs.is_empty() ||
+        c.command.trim().is_empty() || c.command.len() > 2048 || c.command.contains("\n") ||
+        !code_check(c.command) || hidden_format(c.command) { return }
+    let run = c.runs[c.runs.len() - 1]
+    if run.number == 0 || run.output.len() > 131_072 { return }
+    let n = c.history.entries.len()
+    let id = if n == 0 { 1u64 } else { c.history.entries[n - 1].id + 1 }
+    let entry = RecentCheck { id, command: c.command.clone(), status: run.status.clone(), elapsed_ms: run.elapsed_ms,
+        truncated: run.truncated, output: run.output.clone(), transition: run.transition.label.clone() }
+    if n == CHECK_RUN_LIMIT {
+        let _ = s.check.history.entries.remove(0) catch { std.NotFound => return }
+    }
+    s.check.history.entries.push(move entry)
+}
+
+// Six complete 128 KiB results fit the editor's byte budget. A pathological
+// number of short lines may exceed its row budget. In that case page only at
+// whole-check boundaries. The numbered strip still reaches every byte.
+priv fn history_document(mut entries: Vec<RecentCheck>, serial: u64, pivot: u64) -> CodeBuffer {
+    let counts: Vec<u64> = []
+    for i in 0..entries.len() {
+        entries[i].first = 0
+        counts.push(std.bytes.count_byte(entries[i].output, 10u8) + 6)
+    }
+    let begin = pivot
+    let stop = pivot + 1
+    let total = counts[pivot]
+    while begin > 0 && counts[begin - 1] + total < CODE_MAX_LINES {
+        begin -= 1
+        total += counts[begin]
+    }
+    while stop < entries.len() && counts[stop] + total < CODE_MAX_LINES {
+        total += counts[stop]
+        stop += 1
+    }
+    let text = std.text.Builder.new()
+    let bands: Vec<CodeBand> = []
+    for i in begin..stop {
+        if i != begin { text.push_str("\n") }
+        let start = text.len()
+        let entry = entries[i]
+        let state = check_outcome(entry.status)
+        let elapsed = check_time(entry.elapsed_ms)
+        let limit = if entry.truncated { "  ·  truncated" } else { "" }
+        text.push_str("Check ${entry.id}  ·  $state  ·  $elapsed$limit\n")
+        text.push_str("\u{24} ${entry.command}\n")
+        if i > 0 && !entry.transition.is_empty() { text.push_str("${entry.transition}\n") }
+        let first = text.len()
+        let color = run_tone(entry.status)
+        let fill = if color == PRIMARY { 0x172f27u32 } else if color == DANGER { 0x371e24u32 } else { 0x372b22u32 }
+        bands.push(CodeBand { start, end: first, color, fill })
+        text.push_str(entry.output)
+        let end = text.len()
+        if entry.output.is_empty() { text.push_str("No text output\n") }
+        else if !entry.output.ends_with("\n") { text.push_str("\n") }
+        entries[i].heading = start
+        entries[i].first = first
+        entries[i].end = end
+    }
+    let b = code_open(text.finish(), "", serial, 131_100)
+    b.read_only = true
+    b.tab_navigation = true
+    b.bands = move bands
+    let end = b.doc.len()
+    code_move(mut b, end, false)
+    b
+}
+
+priv fn toggle_history(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !has_checks(s) || locked(s) { return }
+    if std.mem.take(mut s.check.history.original) is .Some(old) {
+        s.serial += 1
+        s.review = move old
+        s.review.buffer.serial = s.serial
+        if s.check.phase == .Input { cmds.focus(check_input_id(s)) }
+        else if check_text(s, s.serial) { review_focus(s, mut cmds) }
+        return
+    }
+    let last = s.check.history.entries.len() - 1
+    let b = history_document(mut s.check.history.entries, s.serial + 1, last)
+    if !b.supported { s.notice = "These checks could not be displayed together."; return }
+    s.serial += 1
+    s.notice = ""
+    s.review.buffer.drag = .Idle
+    let old = std.mem.replace(mut s.review, TextReview { buffer: move b })
+    s.check.history.original = .Some(move old)
+    review_focus(s, mut cmds)
+}
+
+priv fn jump_history(mut s: State, index: u64, mut cmds: ui.Cmds<Msg>) {
+    let count = s.check.history.entries.len()
+    if !history_open(s) || !check_text(s, s.serial) || index > count { return }
+    let target = std.num.min(index, count - 1)
+    if s.check.history.entries[target].first == 0 {
+        let b = history_document(mut s.check.history.entries, s.serial + 1, target)
+        if !b.supported { return }
+        s.serial += 1
+        s.review = TextReview { buffer: move b }
+    }
+    let pos = if index == count { s.review.buffer.doc.len() } else { s.check.history.entries[index].heading }
+    s.review.buffer.finding = false
+    s.review.buffer.locating = false
+    s.review.buffer.missing = false
+    code_move(mut s.review.buffer, pos, false)
+    s.review.buffer.first = code_index(s.review.buffer.rows, pos)
+    s.review.top = pos
+    review_focus(s, mut cmds)
+}
+
+// Section boundaries come from the builder, never from text printed by
+// an executable. A prompt or a selection spanning checks is never quoted.
+priv fn history_selection(s: State) -> Option<u64> {
+    if !history_open(s) || !check_text(s, s.serial) || code_missed(s.review.buffer) { return .None }
+    let span = s.review.buffer.range
+    if span.empty() { return .None }
+    for i in 0..s.check.history.entries.len() {
+        let entry = s.check.history.entries[i]
+        if entry.first > 0 && span.start() >= entry.first && span.end() <= entry.end { return .Some(i) }
+    }
+    .None
+}
+
+priv fn quote_history(mut s: State) {
+    if !check_thread(s) || locked(s) || s.check.phase != .Finished { return }
+    let .Some(index) = history_selection(s) else { return }
+    let .Some(pick) = code_pick(s.review.buffer) else { return }
+    let entry = s.check.history.entries[index]
+    let offset = code_index(s.review.buffer.rows, entry.first)
+    let first = pick.first - offset
+    let last = pick.last - offset
+    let where = if first == last { "line $first" } else { "lines $first–$last" }
+    let label = Excerpt { source: "Local check ${entry.id}", where, lang: "text" }
+    insert_excerpt(mut s, label, pick.text)
+}
