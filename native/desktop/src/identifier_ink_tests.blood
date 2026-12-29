@@ -1,0 +1,96 @@
+namespace studio
+
+test "identifier ink recognizes a binding on arrival and honors the actual caret" {
+    let spans: Vec<syntax.Span> = []
+    let b = code_open("from tools import parse as decode\r\n  async def fetch(item):\r\n    return decode(item)\r\n", "app.py", 1)
+    assert active_identifier(b, mut spans) == "decode"
+    for i in [5u64, 7u64, 10u64] {
+        b.range = code_caret(i)
+        assert active_identifier(b, mut spans) == "tools"
+    }
+    b.range = code_caret(23)
+    assert active_identifier(b, mut spans) == "parse"
+    b.range = code_caret(b.rows[1].start)
+    assert active_identifier(b, mut spans) == "fetch"
+    b.range = code_caret(b.rows[2].start + 5)
+    assert active_identifier(b, mut spans).is_empty()
+    let ts = code_open("import { draw } from './canvas'\nexport function redraw() { draw() }\n", "app.ts", 1)
+    assert active_identifier(ts, mut spans) == "draw"
+    ts.range = code_caret(ts.rows[1].start)
+    assert active_identifier(ts, mut spans) == "redraw"
+    let src = code_open("pub fn format_name(key: str) -> str { key }", "app.blood", 1)
+    assert active_identifier(src, mut spans) == "format_name"
+}
+
+test "identifier ink compares whole code tokens and preserves the primary selection" {
+    let spans: Vec<syntax.Span> = []
+    let b = code_open("from tools import parse\nparse(Parser.parse(parse2)) + 'parse' # parse\n", "app.py", 1)
+    b.range = ui.FieldSelection { anchor: 23, caret: 18 }
+    let name = active_identifier(b, mut spans)
+    assert name == "parse"
+    let source = b.doc.text()[0..b.rows[0].end]
+    for token in spans { assert !identifier_match(source, token, name, 0, b.range) }
+    let row = b.rows[1]
+    let lexer = row.lexer
+    let line = b.doc.text()[row.start..row.end]
+    code_lex(mut lexer, line, mut spans)
+    let found = 0u64
+    for token in spans {
+        if identifier_match(line, token, name, row.start, b.range) {
+            assert token.start == 0 || token.start == 13
+            found += 1
+        }
+    }
+    assert found == 2 && b.range.caret == 18 && b.range.anchor == 23 && b.undo.is_empty()
+    b.range = ui.FieldSelection { anchor: 18, caret: 23 }
+    assert active_identifier(b, mut spans) == name
+    b.range.anchor = 19
+    assert active_identifier(b, mut spans).is_empty()
+    b.range.anchor = 17
+    assert active_identifier(b, mut spans).is_empty()
+    b.range.anchor = row.end
+    assert active_identifier(b, mut spans).is_empty()
+}
+
+test "identifier ink respects lexer state, marked text and non-source surfaces" {
+    let spans: Vec<syntax.Span> = []
+    let b = code_open("/*\nitem\n*/\nitem + 'item' // item\nfalse", "a.ts", 1)
+    for i in [3u64, 20u64, 29u64, 35u64] {
+        b.range = code_caret(i)
+        assert active_identifier(b, mut spans).is_empty()
+    }
+    b.range = code_caret(b.rows[3].start)
+    assert active_identifier(b, mut spans) == "item"
+    b.mark = "あ"
+    assert active_identifier(b, mut spans).is_empty()
+    b.mark = ""
+    b.tab_navigation = true
+    assert active_identifier(b, mut spans).is_empty()
+    for path in ["file.txt", "file.diff", "file.json", "file.toml"] {
+        let prose = code_open("item = item", path, 1)
+        assert active_identifier(prose, mut spans).is_empty()
+    }
+    let padding = " ".repeat(CODE_LEX_LIMIT)
+    let long = code_open("item $padding", "file.py", 1)
+    assert active_identifier(long, mut spans).is_empty()
+}
+
+test "identifier ink projects UTF-8 byte offsets across tabs, wrapping and horizontal clipping" {
+    let spans: Vec<syntax.Span> = []
+    let b = code_open("\tCafé_price + Café_price", "file.py", 1)
+    b.range = ui.FieldSelection { anchor: 12, caret: 1 }
+    assert active_identifier(b, mut spans) == "Café_price"
+    let f = code_frame(b, 500.0, 180.0, 8.0)
+    let part = code_slice(b, b.rows[0], f)
+    assert code_byte(part, 1) == 4 && code_byte(part, 12) == 15
+    f.left = 7
+    f.cols = 5
+    let clipped = code_slice(b, b.rows[0], f)
+    assert code_byte(clipped, 1) == 0 && code_byte(clipped, 12) == clipped.value.len()
+    let wrap = review_rows(b, 8)
+    b.rows = move wrap.lines
+    assert b.rows.len() > 2 && active_identifier(b, mut spans) == "Café_price"
+    b.range = code_caret(11)
+    assert active_identifier(b, mut spans) == "Café_price"
+    assert b.doc.text() == "\tCafé_price + Café_price"
+}

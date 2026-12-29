@@ -115,7 +115,7 @@ priv fn code_paint_tone(mut v: ui.View<Msg>, f: CodeFrame, part: CodeSlice, y: f
 }
 
 priv fn code_paint_row(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: CodeLine, part: CodeSlice,
-                       y: f32, font: ui.Font, mut spans: Vec<syntax.Span>, prepared: bool = false) {
+                       y: f32, font: ui.Font, name: str, mut spans: Vec<syntax.Span>, prepared: bool = false) {
     if part.value.is_empty() { return }
     let lexer = row.lexer
     let mixed = lexer.language is .Plain && east_asian(part.value)
@@ -130,6 +130,9 @@ priv fn code_paint_row(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: Co
     for token in spans {
         if start_of_line + token.end <= part.start || token.tone is .Space { continue }
         if start_of_line + token.start >= part.end { break }
+        if !name.is_empty() && identifier_match(b.doc.text()[start_of_line..end_of_line], token, name, start_of_line, b.range) {
+            paint_identifier(mut v, f, part, y, font, ascii, start_of_line + token.start, start_of_line + token.end)
+        }
         // Match and selection backgrounds need a high contrast foreground.
         let selected = prepared && !b.range.empty() && start_of_line + token.start < b.range.end() &&
             start_of_line + token.end > b.range.start()
@@ -185,6 +188,7 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame, 
     let marked = active && !b.mark.is_empty()
     let input = ui.TextField { read_only: b.read_only, rev: b.epoch }
     let spans: Vec<syntax.Span> = []
+    let name = active_identifier(b, mut spans)
     for i in f.first..std.num.min(f.first + f.rows, b.rows.len()) {
         let row = b.rows[i]
         let y = CODE_TOP + (i - f.first).to_f32() * CODE_LINE
@@ -224,7 +228,7 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame, 
         if !marked || i != f.active {
             if source_row < b.patch.len() { paint_diff_marks(mut v, f, b.patch[source_row], part, y, font) }
             code_highlight(mut v, b, f, row, part, y, font)
-            code_paint_row(mut v, b, f, row, part, y, font, mut spans, color_log)
+            code_paint_row(mut v, b, f, row, part, y, font, name, mut spans, color_log)
         }
         if i == f.active && active {
             let caret = code_byte(part, b.range.caret)

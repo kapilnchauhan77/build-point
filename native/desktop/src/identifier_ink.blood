@@ -1,0 +1,97 @@
+namespace studio
+
+// A name can change tone between its declaration and a call. Restrict
+// matches to complete code tokens, never to arbitrary text in the line.
+priv fn identifier_token(line: str, token: syntax.Span) -> bool {
+    if token.end - token.start > 256 { return false }
+    match token.tone {
+        .Variable | .Function | .Property | .Parameter | .Type => true,
+        .Constant => match line[token.start..token.end] {
+            "true" | "false" | "null" | "undefined" | "nil" | "NaN" | "Infinity" |
+            "True" | "False" | "None" | "YES" | "NO" | "TRUE" | "FALSE" | "NULL" => false,
+            _ => true,
+        },
+        _ => false,
+    }
+}
+
+// Opening a file or jumping to a line lands before the declaration.
+// Prefer its local binding, including a named import's alias.
+priv fn declared_identifier(line: str, spans: Vec<syntax.Span>, caret: u64) -> Option<syntax.Span> {
+    let from_module = false
+    let binding = false
+    let importing = false
+    let result: Option<syntax.Span> = .None
+    for token in spans {
+        if token.tone is .Space { continue }
+        let word = line[token.start..token.end]
+        if !binding && !from_module && caret > token.end { break }
+        if from_module {
+            if word == "import" && token.tone is .Keyword {
+                from_module = false
+                importing = true
+                binding = true
+            }
+            continue
+        }
+        if token.tone is .Keyword {
+            match word {
+                "from" => if !binding { from_module = true } else { break },
+                "import" => { binding = true; importing = true },
+                "def" | "fn" | "func" | "fun" | "function" | "struct" | "class" | "enum" |
+                "interface" | "let" | "var" | "const" | "val" | "type" => { binding = true },
+                "export" | "default" | "pub" | "priv" | "async" | "mut" | "static" => {},
+                "as" => if importing { result = .None } else { break },
+                _ => break,
+            }
+        } else if importing && (word == "{" || word == "(" || word == "*") {
+            continue
+        } else if binding && result.is_none() && identifier_token(line, token) {
+            result = .Some(token)
+            if !importing { break }
+        } else { break }
+    }
+    result
+}
+
+// Lex only the active physical line, using the same checkpoint and byte
+// budget as painting. Never change the actual selection, clipboard or IME.
+priv fn active_identifier(b: CodeBuffer, mut spans: Vec<syntax.Span>) -> str {
+    if !b.supported || !b.mark.is_empty() || b.tab_navigation || !b.patch.is_empty() || !b.bands.is_empty() ||
+        b.range.end() - b.range.start() > 256 { return "" }
+    let row = b.rows[code_index(b.rows, b.range.start())]
+    let lexer = row.lexer
+    if lexer.language is .Plain | .Diff | .Config | .Json { return "" }
+    let start = if row.number > 0 { row.logical_start } else { row.start }
+    let end = if row.number > 0 { row.logical_end } else { row.end }
+    if b.range.end() > end { return "" }
+    let line = b.doc.text()[start..end]
+    code_lex(mut lexer, line, mut spans)
+    let a = b.range.start() - start
+    let z = b.range.end() - start
+    for token in spans {
+        if token.start > a { break }
+        if token.end < z || !identifier_token(line, token) { continue }
+        if a == z || (token.start == a && token.end == z) { return line[token.start..token.end].clone() }
+    }
+    if a == z && declared_identifier(line, spans, a) is .Some(token) { return line[token.start..token.end].clone() }
+    ""
+}
+
+priv fn paint_identifier(mut v: ui.View<Msg>, f: CodeFrame, part: CodeSlice, y: f32, font: ui.Font,
+                         ascii: bool, start: u64, end: u64) {
+    let a = code_byte(part, std.num.max(start, part.start))
+    let z = code_byte(part, end)
+    let x = f.gutter + if ascii { f.cell * a.to_f32() } else { v.measure_text(part.value[0..a], font) }
+    let width = if ascii { f.cell * (z - a).to_f32() } else { v.measure_text(part.value[a..z], font) }
+    let w = std.num.min(width, f.width - CODE_EDGE - x)
+    if w > 0.0 {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, CODE_LINE), radius: 2.0, fill: rgb(0x26423f) })
+    }
+}
+
+priv fn identifier_match(line: str, token: syntax.Span, name: str, start: u64, range: ui.FieldSelection) -> bool {
+    // Preserve the stronger, native blue selection on either drag direction.
+    if !range.empty() && start + token.start == range.start() { return false }
+    token.end - token.start == name.len() && identifier_token(line, token) && line[token.start..token.end] == name
+}
