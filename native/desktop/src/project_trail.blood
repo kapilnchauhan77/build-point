@@ -50,10 +50,12 @@ priv fn describe_marks(marks: Vec<RunMark>) -> str {
     "Project · Same command, oldest first · ${std.text.join(descriptions, ", ")}"
 }
 
-priv fn mark_strip(mut v: ui.View<Msg>, marks: Vec<RunMark>, words: bool) {
-    v.row("project-marks", ui.Box { w: .Hug, h: .Fixed(27.0), align: .Center, gap: 5.0 }) { mut v =>
-        label(mut v, "caption", "Project", 12.5, MUTED, ui.FACE_MEDIUM)
-        v.describe(0u8, describe_marks(marks))
+priv fn mark_strip(mut v: ui.View<Msg>, marks: Vec<RunMark>, words: bool, height: f32 = 27.0, compact: bool = false) {
+    v.row("project-marks", ui.Box { w: .Hug, h: .Fixed(height), align: .Center, gap: 5.0 }) { mut v =>
+        if !compact {
+            label(mut v, "caption", "Project", 12.5, MUTED, ui.FACE_MEDIUM)
+            v.describe(0u8, describe_marks(marks))
+        }
         for i in 0..marks.len() {
             let mark = marks[i]
             if i > 0 { icon(mut v, "next-$i", "chevron-right", 12.0, SUBTLE) }
@@ -61,6 +63,7 @@ priv fn mark_strip(mut v: ui.View<Msg>, marks: Vec<RunMark>, words: bool) {
             else { icon(mut v, "mark-$i", mark_name(mark), 16.0, mark_ink(mark)) }
         }
     }
+    if compact { v.describe(0u8, describe_marks(marks)) }
 }
 
 priv fn show_trail(s: State) -> bool {

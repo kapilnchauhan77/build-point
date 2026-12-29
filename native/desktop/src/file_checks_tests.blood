@@ -47,8 +47,8 @@ test "file check shows the latest run even when an older result was selected, th
 }
 
 test "file check never exports an excerpt beyond the same authorized thread and command" {
-    for i in 0..11 {
-        let s = file_check_sample()
+    for i in 0..12 {
+        let s = file_check_sample(false, 1)
         if i == 0 { s.me = "elsewhere" }
         if i == 1 { s.token = "guest" }
         if i == 2 { s.remote = "remote" }
@@ -60,7 +60,9 @@ test "file check never exports an excerpt beyond the same authorized thread and 
         if i == 8 { s.reader.diff = true }
         if i == 9 { s.live = false }
         if i == 10 { s.deferred_archive = true }
+        if i == 11 { s.thread = 15 }
         assert !file_check_available(s) && file_check_line(s).is_empty()
+        assert !file_check_pair(s) && file_check_line(s, true).is_empty()
         event(mut s, .ReviewFileCheck(s.serial))
         assert s.page == .Reader && s.pending.op.is_empty()
     }
@@ -73,7 +75,7 @@ test "file check never exports an excerpt beyond the same authorized thread and 
 
 test "file check does not interrupt saves, navigation, unfinished edits or text composition" {
     for i in 0..8 {
-        let s = file_check_sample()
+        let s = file_check_sample(false, 1)
         event(mut s, .BeginEdit(s.serial))
         let serial = s.serial
         if i == 0 { serial -= 1 }
@@ -115,6 +117,102 @@ test "file check stays below the last source line and the review action fits nar
                 w.input_with(mut s, .Key { key: .Char('r'), mods: primary_mod() }, check_window_test_draw, composer_test_on)
                 assert s.page == .Checks && s.check.phase == .Preparing
             }
+        }
+    }
+}
+
+test "file check pairs adjacent local outcomes while a fresh thread sees only project metadata" {
+    let s = file_check_sample(false, 1)
+    assert file_check_pair(s) && file_check_line(s, true).starts_with("FAIL: café")
+    assert file_check_line(s) == "9 of 9 passed"
+    let stale = s.serial
+    s.catalog.threads.push(wire.Thread { id: 10, project: 8, title: "Review" })
+    event(mut s, .Open { id: 10, project: 8 })
+    s.snapshot = wire.Response { ok: true, project: 8, thread: 10 }
+    show(mut s, .Files)
+    let q = wire.ProjectRequest { op: "open", project: 8, path: "src/long-style-reference.tsv" }
+    read_project(mut s, q, wire.ProjectResponse { ok: true, text: "fresh text", writable: true, version: "c".repeat(64) })
+    assert file_check_available(s) && !file_check_pair(s) && s.saved_check.is_none()
+    assert file_check_line(s, true).is_empty() && file_check_line(s) == "make test"
+    assert s.recent_command.marks == [RunMark.Failed, RunMark.Passed]
+    event(mut s, .ReviewFileCheck(stale))
+    assert s.page == .Reader && s.copy_now.is_empty() && s.draft.is_empty()
+    event(mut s, .ReviewFileCheck(s.serial))
+    assert s.page == .Checks && s.check.phase == .Preparing && s.check.runs.is_empty()
+    assert s.check.history.entries.is_empty() && s.review.buffer.doc.len() == 0
+    check_finish(mut s, wire.CheckResponse { state: "passed", output: "Only this thread\n" })
+    event(mut s, .ResumeFile(s.recent_file.serial))
+    visit_reply(mut s, "fresh text", true)
+    assert file_check_available(s) && !file_check_pair(s)
+    assert file_check_line(s, true).is_empty() && file_check_line(s) == "Only this thread"
+    assert s.recent_command.marks == [RunMark.Failed, RunMark.Passed, RunMark.Passed]
+}
+
+test "file check compares two diagnostics in place and opens logs without preparing a run" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 540.0, 690.0, 941.0, 1140.0] {
+            let s = file_check_sample(false, 1)
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let root = chat_id().child("file-check")
+            let rows = root.child("results")
+            let .Some(box) = w.rect_of(rows) else { assert false; return }
+            let .Some(review) = w.rect_of(root.child("review")) else { assert false; return }
+            let .Some(before) = w.rect_of(rows.child("previous").child("excerpt").child("body-4")) else { assert false; return }
+            let .Some(after) = w.rect_of(rows.child("latest").child("excerpt")) else { assert false; return }
+            assert box.h == FILE_CHECK_HEIGHT && box.right() < review.x && review.right() <= width
+            assert before.y >= box.y && before.bottom() <= after.y && after.bottom() <= box.bottom()
+            assert before.right() <= box.right() && after.right() <= box.right()
+            if width == 941.0 {
+                let logs = root.child("logs")
+                let .Some(open) = w.rect_of(logs) else { assert false; return }
+                assert box.right() < open.x && open.right() < review.x && before.w > 150.0
+                w.input_with(mut s, .Focus { id: logs }, check_window_test_draw, composer_test_on)
+                w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+                assert s.page == .Checks && s.check.phase == .Finished && s.check.shown == 0
+                assert s.check.runs.len() == 2 && s.pending.op.is_empty() && !check_can_run(s)
+            }
+        }
+    }
+}
+
+test "file check keeps physical line numbers stable after wrapping past a digit boundary" {
+    let line = "a".repeat(76)
+    let b = code_open("$line\n".repeat(64), "index.ts", 1)
+    let cols = flow_columns(b, 680.0, 8.0)
+    assert cols == 76 && review_columns(680.0, 8.0) < cols
+    assert review_rows(b, cols).lines.len() == b.rows.len()
+    let width = 362.0f32
+    let narrow = flow_columns(b, width, 8.0)
+    let wrapped = review_rows(b, narrow)
+    assert wrapped.lines.len() > 100
+    let gutter = code_gutter(b, width, 8.0)
+    b.rows = move wrapped.lines
+    let frame = code_frame(b, width, 520.0, 8.0)
+    assert frame.gutter == gutter && frame.cols == narrow + 1
+}
+
+test "file check project summaries show the command under the outcomes without a link to a cleared log" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 690.0, 941.0, 1140.0] {
+            let s = file_check_sample(false, 2)
+            forget_check(mut s)
+            s.recent_command.text = "make test --name ".repeat(24)
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let root = chat_id().child("file-check")
+            let rows = root.child("results")
+            let .Some(box) = w.rect_of(rows) else { assert false; return }
+            let .Some(trail) = w.rect_of(rows.child("project-marks")) else { assert false; return }
+            let .Some(last) = w.rect_of(rows.child("project-marks").child("mark-2")) else { assert false; return }
+            let .Some(command) = w.rect_of(rows.child("latest").child("excerpt")) else { assert false; return }
+            assert w.rect_of(root.child("logs")).is_none() && w.rect_of(rows.child("previous")).is_none()
+            assert last.right() <= box.right() && command.right() <= box.right() && last.h <= trail.h
+            assert last.bottom() <= command.y && command.bottom() <= box.bottom()
+            if width == 941.0 { assert last.w > 26.0 }
         }
     }
 }

@@ -35,10 +35,18 @@ priv enum CodeEdit {
 priv fn code_id(parent: ui.Id) -> ui.Id { parent.child("code").child("sheet").child("text") }
 priv fn code_query_id(parent: ui.Id) -> ui.Id { parent.child("code").child("find").child("query") }
 
+// Soft wrapping adds visual rows, never larger source line numbers.
+// Measure the same margin when wrapping, painting and handling pointer input.
+priv fn code_gutter(b: CodeBuffer, width: f32, cell: f32) -> f32 {
+    if !b.patch.is_empty() { return diff_gutter(width) }
+    let n = b.rows.len()
+    if n > 0 && b.rows[n - 1].number > 0 { n = b.rows[n - 1].number }
+    std.num.max(2u64, "$n".len()).to_f32() * cell + 32.0
+}
+
 priv fn code_frame(b: CodeBuffer, width: f32, height: f32, cell: f32) -> CodeFrame {
     let n = b.rows.len()
-    let digits = std.num.max(2u64, "$n".len())
-    let gutter = if b.patch.is_empty() { digits.to_f32() * cell + 32.0 } else { diff_gutter(width) }
+    let gutter = code_gutter(b, width, cell)
     let cols = std.num.max(1u64, (std.num.max(0.0, width - gutter - CODE_EDGE - 2.0) / cell).to_u64())
     let rows = std.num.max(1u64, (std.num.max(0.0, height - CODE_TOP - CODE_EDGE) / CODE_LINE).to_u64())
     let active = code_active(b)

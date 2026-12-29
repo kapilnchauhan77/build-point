@@ -1,8 +1,8 @@
 namespace studio
 
 // The strip describes a previous command, never the state of an edited file.
-// Only the active local thread can contribute an excerpt, and then only from
-// its most recent completed result. Other threads get project outcomes alone.
+// Only the active local thread can contribute excerpts. Other threads get
+// project outcomes and the existing command shortcut, never another log.
 priv const FILE_CHECK_HEIGHT: f32 = 36.0
 
 priv fn file_check_available(s: State) -> bool {
@@ -22,23 +22,42 @@ priv fn file_check_available(s: State) -> bool {
     true
 }
 
-priv fn file_check_line(s: State) -> str {
-    if !file_check_available(s) { return "" }
+// A project outcome can predate the current thread. Pair excerpts only
+// when both adjacent completed runs still exist in this thread.
+priv fn file_check_pair(s: State) -> bool {
+    if !file_check_available(s) { return false }
+    let .Some(saved) = s.saved_check else { return false }
+    let runs = saved.check.runs
+    let marks = s.recent_command.marks
+    if saved.check.phase != .Finished || runs.len() < 2 || marks.len() < 2 { return false }
+    let before = runs[runs.len() - 2]
+    let after = runs[runs.len() - 1]
+    before.number > 0 && after.number == before.number + 1 &&
+        run_mark(before.status) == .Some(marks[marks.len() - 2]) &&
+        run_mark(after.status) == .Some(marks[marks.len() - 1])
+}
+
+priv fn file_check_line(s: State, previous: bool = false) -> str {
+    if !file_check_available(s) || (previous && !file_check_pair(s)) { return "" }
     if s.saved_check is .Some(saved) && saved.check.phase == .Finished {
         let runs = saved.check.runs
-        let run = runs[runs.len() - 1]
+        let run = runs[runs.len() - (if previous { 2u64 } else { 1u64 })]
         if !run.tail.is_empty() {
             let line = run.tail[check_excerpt_offset(run, 1)].trim()
             if !line.is_empty() { return line.replace("\r", " ").replace("\t", " ") }
         }
+        if previous || file_check_pair(s) { return "No output" }
     }
     s.recent_command.text.replace("\n", " ").replace("\r", " ").replace("\t", " ")
 }
 
+priv fn file_check_idle(s: State) -> bool {
+    !locked(s) && !s.nav.drawer && !s.nav.search && s.resume_after.is_none() &&
+        s.files.queued.op.is_empty() && s.aux.queued.is_empty() && s.reader.buffer.mark.is_empty()
+}
+
 priv fn review_file_check(mut s: State, serial: u64, mut cmds: ui.Cmds<Msg>) {
-    if serial != s.serial || !file_check_available(s) || locked(s) || s.nav.drawer || s.nav.search ||
-        s.resume_after.is_some() || !s.files.queued.op.is_empty() || !s.aux.queued.is_empty() ||
-        !s.reader.buffer.mark.is_empty() { return }
+    if serial != s.serial || !file_check_available(s) || !file_check_idle(s) { return }
     if file_dirty(s) { s.notice = "Save the file before reviewing a rerun."; return }
     show(mut s, .Checks)
     if !check_current(s, s.serial) { return }
@@ -48,37 +67,85 @@ priv fn review_file_check(mut s: State, serial: u64, mut cmds: ui.Cmds<Msg>) {
     } else if offer_command(s) { review_recent_command(mut s) }
 }
 
+priv fn file_check_excerpt(s: State, mut v: ui.View<Msg>, budget: f32, previous: bool = false) {
+    if budget < 32.0 { return }
+    let text = file_check_line(s, previous)
+    let font = source_face(text)
+    let line = fitted(mut v, text, budget, 13.0, font)
+    check_excerpt(mut v, line, font)
+}
+
+priv fn file_check_rows(s: State, mut v: ui.View<Msg>, width: f32, paired: bool) {
+    let marks = s.recent_command.marks
+    let h = FILE_CHECK_HEIGHT / 2.0
+    v.col("results", ui.Box { w: .Fixed(width), h: .Fixed(FILE_CHECK_HEIGHT) }) { mut v =>
+        if !paired {
+            // The only earlier evidence is project metadata. A single
+            // current-thread result may still supply the line below it.
+            let words = 64.0f32 + 22.0 * (marks.len() - 1).to_f32()
+            for mark in marks {
+                words += v.measure_text(mark_word(mark), ui.Font.sized(12.5, ui.FACE_SEMIBOLD))
+            }
+            mark_strip(mut v, marks, words <= width, h)
+            v.row("latest", ui.Box { h: .Fixed(h), align: .Center }) { mut v =>
+                file_check_excerpt(s, mut v, width - 6.0)
+            }
+            return
+        }
+        let older = "Previous · ${mark_word(marks[marks.len() - 2])}"
+        let newer = "Latest · ${mark_word(marks[marks.len() - 1])}"
+        let face = ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        let label_width = std.num.max(v.measure_text(older, face), v.measure_text(newer, face)) + 3.0
+        for previous in [true, false] {
+            let key = if previous { "previous" } else { "latest" }
+            let mark = marks[marks.len() - (if previous { 2u64 } else { 1u64 })]
+            v.row(key, ui.Box { h: .Fixed(h), align: .Center, gap: 8.0 }) { mut v =>
+                v.row("status", ui.Box { w: .Fixed(label_width), h: .Fixed(h), align: .Center }) { mut v =>
+                    label(mut v, "label", if previous { older } else { newer }, 12.0, mark_ink(mark), ui.FACE_SEMIBOLD)
+                }
+                file_check_excerpt(s, mut v, width - label_width - 14.0, previous)
+            }
+        }
+    }
+}
+
 priv fn file_check_strip(s: State, mut v: ui.View<Msg>, width: f32) {
     let marks = s.recent_command.marks
     let last = marks[marks.len() - 1]
     let dirty = file_dirty(s)
     let narrow = width < 522.0
-    let trail = marks.len() > 1 && width >= 466.0
-    let key = width >= 665.0 && !dirty
+    let paired = file_check_pair(s)
+    let logs = paired && !dirty && width >= 560.0 && file_check_idle(s)
+    let trail = paired && marks.len() == 3 && width >= 466.0
+    let key = width >= (if trail { 795.0 } else { 665.0 }) && !dirty
     let style = fill(mut v, PANEL, 8.0)
     v.row("file-check", ui.Box { style, h: .Fixed(FILE_CHECK_HEIGHT), align: .Center,
         gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         let budget: f32 = width - 40.0
-        if trail {
-            mark_strip(mut v, marks, false)
-            budget -= 166.0
+        budget -= if dirty { 105.0 } else if narrow { 79.0 } else if key { 204.0 } else { 145.0 }
+        if marks.len() > 1 {
+            if trail {
+                let compact = width < 890.0
+                mark_strip(mut v, marks, false, 27.0, compact)
+                budget -= if compact { 102.0 } else { 166.0 }
+            }
+            if logs { budget -= 74.0 }
+            file_check_rows(s, mut v, budget, paired)
         } else {
             icon(mut v, "outcome", mark_name(last), 16.0, mark_ink(last))
-            let caption = if !narrow { "Last check" } else { "Last" }
-            label(mut v, "caption", caption, 12.5, MUTED, ui.FACE_MEDIUM)
+            let caption = "Last · ${mark_word(last)}"
+            label(mut v, "caption", caption, 12.5, mark_ink(last), ui.FACE_MEDIUM)
             v.describe(0u8, "Last project check · ${mark_word(last)}")
-            budget -= if narrow { 57.0 } else { 100.0 }
-        }
-        budget -= if dirty { 105.0 } else if narrow { 79.0 } else if key { 204.0 } else { 145.0 }
-        if budget >= 55.0 {
-            let text = file_check_line(s)
-            let font = source_face(text)
-            let line = fitted(mut v, text, budget, 13.0, font)
-            check_excerpt(mut v, line, font)
+            let taken = v.measure_text(caption, ui.Font.sized(12.5, ui.FACE_MEDIUM))
+            file_check_excerpt(s, mut v, budget - taken - 36.0)
         }
         gap(mut v, "gap")
         if dirty { label(mut v, "save", "Save to review", 12.5, MUTED, ui.FACE_MEDIUM) }
         else {
+            if logs {
+                action(mut v, "logs", "Logs", .Fixed(62.0), .Show(.Checks), .Quiet, 30.0)
+                v.describe(0u8, "Back to this thread’s check output · ${shortcut("Shift+J")}")
+            }
             if key { label(mut v, "key", shortcut("R"), 12.0, SUBTLE, ui.FACE_MEDIUM) }
             let title = if narrow { "Review" } else { "Review rerun" }
             command_button(mut v, "review", if narrow { "" } else { "refresh-cw" }, title,

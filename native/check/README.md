@@ -14,14 +14,15 @@ the file icon. Build Point reads the latest version from disk and restores
 your selection if the file still matches. Use **Back to check** to resume
 the result and its own selection.
 
-With space below a project file, the editor shows an excerpt of the
-latest result in this thread. A diagnostic such as `FAIL` takes priority
-over the summary count. File locations and common failure labels get
-visual emphasis without changing the text you copy. Only the command's
-exit status determines the result. The last result can predate your edits.
-Save the file and press Ctrl+R to review a rerun. Read the directory and
-arguments before choosing **Run check**. A guest cannot review or run a
-local check.
+Below a project file, the editor shows excerpts of the latest two runs
+of the same command in this thread when space permits. A diagnostic such
+as `FAIL` takes priority over the summary count. **Logs** reopens the
+saved check without starting a review. File locations and common failure
+labels get visual emphasis without changing the text you copy. Only the
+command's exit status determines the result. The last result can predate
+your edits. Save the file and press Ctrl+R to review a rerun. Read the
+directory and arguments before choosing **Run check**. A guest cannot
+review or run a local check.
 
 Press Escape to cancel. Leaving the page also requests cancellation.
 The result supports search, selection and copying. In a thread, **Add to
