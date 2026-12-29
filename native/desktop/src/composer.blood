@@ -107,6 +107,10 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
             let host = s.host
             source_dispatch(mut s.reader, host, edit.clone(), mut cmds, parent)
             if file_dirty(s) { s.reader.just_saved = false }
+        } else if reference_allowed(s, serial) {
+            let parent = reference_parent(s)
+            let host = s.host
+            source_dispatch(mut s.reference, host, edit.clone(), mut cmds, parent)
         }
         return
     }

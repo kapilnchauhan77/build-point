@@ -30,7 +30,10 @@ priv struct Reader {
     back: Page = .Chat
 }
 
-priv fn reader_parent(s: State) -> ui.Id { chat_id().child("reader-${s.serial}") }
+priv fn reader_parent(s: State) -> ui.Id {
+    let base = if has_reference(s) { chat_id().child("pair") } else { chat_id() }
+    base.child("reader-${s.serial}")
+}
 
 priv fn reader_allowed(s: State, serial: u64) -> bool {
     let r = s.reader
@@ -77,12 +80,24 @@ priv fn read_message(mut s: State, id: u64, start: u64, end: u64) {
 }
 
 priv fn copy_source(mut s: State, serial: u64) {
+    if reference_allowed(s, serial) {
+        if code_pick(s.reference.buffer) is .Some(pick) { s.copy_now = pick.text.clone() }
+        else { s.copy_now = s.reference.buffer.doc.to_str() }
+        return
+    }
     if s.page != .Reader || !reader_allowed(s, serial) || !s.reader.buffer.supported { return }
     if code_pick(s.reader.buffer) is .Some(pick) { s.copy_now = pick.text.clone() }
     else { s.copy_now = s.reader.buffer.doc.to_str() }
 }
 
 priv fn quote_code(mut s: State, serial: u64) {
+    if reference_allowed(s, serial) && can_post(s) && !locked(s) && !file_dirty(s) {
+        let .Some(pick) = code_pick(s.reference.buffer) else { return }
+        let label = Excerpt { source: s.reference.path.clone(), where: code_location(s.reference, pick.first, pick.last),
+            lang: s.reference.language.clone() }
+        insert_excerpt(mut s, label, pick.text)
+        return
+    }
     if s.page != .Reader || !reader_allowed(s, serial) || !can_post(s) || locked(s) { return }
     let .Some(pick) = code_pick(s.reader.buffer) else {
         s.notice = "Select the lines to include in your draft."
@@ -167,7 +182,10 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
             } else { command_button(mut v, "quote", "quote", "Add to draft", .QuoteCode(s.serial), .Primary, .Hug, 32.0) }
         }
     }
-    v.col("reader-${s.serial}", ui.Box { h: .Fixed(height) }) { mut v =>
-        flow_sheet(b, mut v, s.host, width, height, s.reader.wrapping, s.reader.top, "Find in file")
+    if has_reference(s) { paired_sources(s, mut v, width, height) }
+    else {
+        v.col("reader-${s.serial}", ui.Box { h: .Fixed(height) }) { mut v =>
+            flow_sheet(b, mut v, s.host, width, height, s.reader.wrapping, s.reader.top, "Find in file")
+        }
     }
 }

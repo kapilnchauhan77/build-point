@@ -133,7 +133,8 @@ priv fn project_search_view(s: State, mut v: ui.View<Msg>, width: f32) {
         }
         return
     }
-    let room = std.num.max(63.0, v.height() - 247.0 - (if s.notice.is_empty() { 0.0 } else { 47.0 })
+    let room = std.num.max(63.0, v.height() - 247.0 - (if has_reference(s) { 48.0 } else { 0.0 })
+        - (if s.notice.is_empty() { 0.0 } else { 47.0 })
         - (if data.note.is_empty() { 0.0 } else { 40.0 }))
     let rows = std.num.max(1u64, (room / 63.0).to_u64())
     let first = (files.cursor / rows) * rows

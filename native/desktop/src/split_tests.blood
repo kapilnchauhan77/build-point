@@ -1,0 +1,100 @@
+namespace studio
+
+priv fn split_fixture() -> State {
+    let s = sample_file(true)
+    s.reader.buffer.range = ui.FieldSelection { anchor: 1, caret: 4 }
+    s.reader.buffer.finding = true
+    let first = s.serial
+    event(mut s, .Split { serial: first, action: .Choose })
+    assert s.page == .Files && has_reference(s) && !s.reference.buffer.finding
+    assert s.reference.buffer.serial > first && s.files.queued.op == "tree"
+    let q = wire.ProjectRequest { op: "open", project: 8, path: "test/large.test.ts" }
+    let data = wire.ProjectResponse { ok: true, text: "test('hello')\n", writable: true, version: "f".repeat(64) }
+    read_project(mut s, q, move data)
+    assert s.page == .Reader && s.reader.buffer.doc.text() == "test('hello')\n"
+    assert has_reference(s) && reference_allowed(s, s.reference.buffer.serial)
+    s
+}
+
+test "paired files retain selection, version and snapshot scope when swapped and reject stale events" {
+    let s = split_fixture()
+    let ref = s.reference.buffer.serial
+    let active = s.serial
+    assert s.reference.path == "src/large.ts" && !reader_allowed(s, ref) && !reference_allowed(s, active)
+    assert side_width(s, 1140.0) == 0.0 && side_width(s, 1450.0) > 0.0
+    event(mut s, .CopySource(ref))
+    assert s.copy_now == "ell"
+    event(mut s, .Split { serial: ref, action: .Swap })
+    assert s.serial > active && s.reference.buffer.serial > active
+    assert !reference_allowed(s, ref) && !reader_allowed(s, active)
+    assert s.reader.path == "src/large.ts" && s.reader.version == "a".repeat(64)
+    assert s.reference.path == "test/large.test.ts" && s.reference.version == "f".repeat(64)
+    event(mut s, .Split { serial: ref, action: .Close })
+    event(mut s, .BeginEdit(active))
+    event(mut s, .QuoteCode(ref))
+    assert s.reader.buffer.read_only && has_reference(s) && s.draft.is_empty()
+    assert s.reader.buffer.range.anchor == 1 && s.reader.buffer.range.caret == 4
+    event(mut s, .Split { serial: s.reference.buffer.serial, action: .Close })
+    assert !has_reference(s) && s.reference.path.is_empty() && s.page == .Reader
+    assert s.reader.buffer.doc.text() == "hello\n" && side_width(s, 1140.0) > 0.0
+}
+
+test "the snapshot can add an exact excerpt to an unsent prompt" {
+    let s = split_fixture()
+    s.draft = "Consider this"
+    event(mut s, .QuoteCode(s.reference.buffer.serial))
+    assert s.page == .Chat && s.pending.op.is_empty()
+    assert s.draft == "Consider this\nsrc/large.ts, line 1\n```TypeScript\nell\n```\n"
+    assert s.reference.path.is_empty() && s.reader.path.is_empty()
+}
+
+test "reference access stops at project, session, role and archive boundaries" {
+    let s = split_fixture()
+    let ref = s.reference.buffer.serial
+    s.remote = "peer"
+    assert !reference_allowed(s, ref)
+    s.remote = ""
+    s.token = "guest"
+    assert !reference_allowed(s, ref)
+    event(mut s, .QuoteCode(ref))
+    event(mut s, .CopySource(ref))
+    assert s.copy_now.is_empty() && s.draft.is_empty()
+    s.token = ""
+    s.deferred_archive = true
+    assert !reference_allowed(s, ref)
+    s.deferred_archive = false
+    s.project = 10
+    assert !reference_allowed(s, ref)
+    s.project = 8
+    switch_to(mut s, 8, 7)
+    assert !has_reference(s) && s.reference.path.is_empty()
+    event(mut s, .CopySource(ref))
+    assert s.copy_now.is_empty() && s.draft.is_empty()
+}
+
+test "choosing or swapping a pane never discards edits, sends messages or starts saves" {
+    let s = split_fixture()
+    let ref = s.reference.buffer.serial
+    event(mut s, .BeginEdit(s.serial))
+    assert !s.reader.buffer.read_only
+    code_replace(mut s.reader.buffer, code_caret(0), "// keep me\n")
+    assert file_dirty(s)
+    event(mut s, .Split { serial: ref, action: .Swap })
+    event(mut s, .Split { serial: s.serial, action: .Choose })
+    event(mut s, .QuoteCode(ref))
+    assert file_dirty(s) && s.reader.buffer.doc.text().starts_with("// keep me")
+    assert has_reference(s) && s.reference.buffer.doc.text() == "hello\n"
+    assert s.draft.is_empty() && s.pending.op.is_empty() && s.files.queued.op.is_empty()
+}
+
+test "cancelling a pending split restores the exact selection and rejects a stale listing" {
+    let s = sample_file(false)
+    s.reader.buffer.range = code_caret(3)
+    event(mut s, .Split { serial: s.serial, action: .Choose })
+    let old = configure(s, "browse")
+    assert old.name == "project"
+    event(mut s, .Back)
+    assert s.page == .Reader && !has_reference(s) && s.reader.buffer.range.caret == 3
+    browse_reply(mut s, old, std.json.encode(wire.ProjectResponse { ok: true, total: 1 }))
+    assert !s.files.data.ok && s.reader.path == "src/large.ts" && !file_authorized(s)
+}

@@ -91,6 +91,7 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
         }
         icon_button(mut v, "refresh", "refresh-cw", "Refresh project files", .Browse(.Refresh), .Quiet)
     }
+    if has_reference(s) { reference_prompt(s, mut v, width) }
     if files.searching { project_search_view(s, mut v, width); return }
     v.row("filter", ui.Box { h: .Fixed(42.0), align: .Center, gap: 7.0 }) { mut v =>
         let spec = field(mut v, .Fill, 40.0)
@@ -140,7 +141,8 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
         }
         return
     }
-    let height = std.num.max(45.0, v.height() - 247.0 - (if s.notice.is_empty() { 0.0 } else { 47.0 })
+    let height = std.num.max(45.0, v.height() - 247.0 - (if has_reference(s) { 48.0 } else { 0.0 })
+        - (if s.notice.is_empty() { 0.0 } else { 47.0 })
         - (if data.note.is_empty() { 0.0 } else { 40.0 }))
     let rows = std.num.max(1u64, (height / 47.0).to_u64())
     let first = (files.cursor / rows) * rows

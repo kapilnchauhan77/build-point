@@ -120,14 +120,24 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) {
     v.row("header", ui.Box { h: .Fixed(57.0), gap: if small { 4.0 } else { 8.0 }, align: .Center,
         pad: ui.Insets.xy(if small { 10.0 } else { 19.0 }, 0.0) }) { mut v =>
         if hidden {
-            let open = rail_toggle(v.width())
+            let open = toggle_navigation(s, v.width())
             icon_button(mut v, "expand", "panel-left-open", "Show sidebar", move open, .Quiet, 32.0, 17.0)
         }
         if s.page != .Chat {
             icon_button(mut v, "prev", "arrow-left", "Back to workspace", .Back, .Quiet, 31.0, 17.0)
         }
-        heading_area(s, mut v, body)
+        // Inline status keeps the next click and the selected code in place.
+        let copied = s.copied && s.copy_until != 0 && s.page != .Mobile
+        let full = body >= 212.0
+        let room = if !copied { body } else if full { body - 85.0 } else { body - 24.0 }
+        heading_area(s, mut v, room)
         gap(mut v, "gap")
+        if copied {
+            if full { badge(mut v, "copied", "Copied") }
+            else { icon(mut v, "copied", "check", 15.0, PRIMARY) }
+            v.describe(0u8, "Copied")
+            v.describe_live_polite()
+        }
         if reading {
             if available > 658.0 {
                 command_button(mut v, "latest", "arrow-down-to-line", "Latest", .Latest, .Active, .Hug, 32.0)
@@ -142,7 +152,7 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) {
 priv fn notice(s: State, mut v: ui.View<Msg>, width: f32) {
     if s.notice.is_empty() { return }
     let bar = fill(mut v, PANEL, 8.0)
-    let success = s.notice == "Copied." || s.notice == "Browser opened."
+    let success = s.notice == "Browser opened."
     let ink = if success { PRIMARY } else { WARNING }
     v.row("notice", ui.Box { style: bar, pad: ui.Insets.xy(10.0, 5.0), gap: 8.0, align: .Center }) { mut v =>
         icon(mut v, "type", if success { "check" } else { "info" }, 16.0, ink)
@@ -204,7 +214,7 @@ priv fn draw(_win: ui.app.Main, s: State, mut v: ui.View<Msg>) needs { ui.Window
         return
     }
     let rail = side_width(s, v.width())
-    let drawer = s.nav.drawer && tiled(v.width()) && !s.nav.search
+    let drawer = s.nav.drawer && drawer_layout(s, v.width()) && !s.nav.search
     let available = v.width() - if rail > 0.0 { rail + 1.0 } else { 0.0 }
     v.stack("desktop", ui.Box { h: .Fill, style: canvas }) { mut v =>
         v.row("window", ui.Box { h: .Fill }) { mut v =>

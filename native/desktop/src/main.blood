@@ -20,9 +20,10 @@ priv fn effects(mut s: State, host: u64) -> bool needs { ui.WindowHost, Machine 
         let bytes = std.bytes.of_str(s.copy_now)
         s.copied = host != 0 && ui.WindowHost.clipboard_write(host, bytes.view_of()) == 1
         s.copy_now = ""
-        s.notice = if !s.copied { "Clipboard unavailable." }
-            else if s.page == .Mobile { "Owner code copied. Paste it into the mobile sign-in form within two minutes." }
-            else { "Copied." }
+        if !s.copied { s.notice = "Clipboard unavailable." }
+        else if s.page == .Mobile {
+            s.notice = "Owner code copied. Paste it into the mobile sign-in form within two minutes."
+        } else if s.notice == "Clipboard unavailable." { s.notice = "" }
         if s.copied { s.copy_until = std.sys.Clock.now() + 1_700_000_000 }
         redraw = true
     }
@@ -46,7 +47,7 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
     let was_chat = s.page == .Chat
     let stamp = std.sys.Clock.now()
     if s.copy_until != 0 && stamp >= s.copy_until {
-        if s.notice == "Copied." { s.notice = ""; r.invalidate_all() }
+        if s.copied { s.copied = false; r.invalidate_all() }
         s.copy_until = 0
     }
     track_draft(mut s, stamp)

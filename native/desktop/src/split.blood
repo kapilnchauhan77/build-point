@@ -1,0 +1,159 @@
+namespace studio
+
+// The left pane is a local, read-only snapshot. No second filesystem
+// request, implicit save, provider call or cross-thread clipboard is needed.
+@derive(Copy, Eq)
+priv enum SplitAction { Choose, Swap, Close, Restore }
+
+priv fn has_reference(s: State) -> bool {
+    let r = s.reference
+    file_scope(s) && s.remote.is_empty() && !s.deferred_archive && r.project == s.project &&
+        r.thread == s.thread && r.message == 0 && !r.shared && !r.path.is_empty() && !r.diff &&
+        r.buffer.supported && r.buffer.read_only && r.buffer.serial != 0
+}
+
+priv fn reference_allowed(s: State, serial: u64) -> bool {
+    s.page == .Reader && serial != s.serial && has_reference(s) &&
+        serial == s.reference.buffer.serial && reader_allowed(s, s.serial)
+}
+
+priv fn split_ready(s: State) -> bool {
+    s.page == .Reader && file_scope(s) && s.remote.is_empty() && !s.deferred_archive &&
+        reader_allowed(s, s.serial) && s.files.queued.op.is_empty() && !s.reader.diff &&
+        s.reader.buffer.supported && s.reader.buffer.read_only && s.reader.buffer.mark.is_empty()
+}
+
+priv fn can_split(s: State) -> bool { split_ready(s) && !has_reference(s) }
+
+priv fn reference_parent(s: State) -> ui.Id {
+    chat_id().child("pair").child("ref-${s.reference.buffer.serial}")
+}
+
+priv fn focus_source(s: State, mut cmds: ui.Cmds<Msg>) {
+    let parent = reader_parent(s)
+    if s.reader.buffer.finding { cmds.focus(code_query_id(parent)) }
+    else if s.reader.buffer.locating { cmds.focus(location_id(parent)) }
+    else { cmds.focus(code_id(parent)) }
+}
+
+priv fn split_action(mut s: State, serial: u64, action: SplitAction, mut cmds: ui.Cmds<Msg>) {
+    if action == .Choose {
+        if serial != s.serial || !can_split(s) { return }
+        s.serial += 1
+        s.reference = std.mem.replace(mut s.reader, Reader {})
+        s.reference.buffer.serial = s.serial
+        s.reference.buffer.finding = false
+        s.reference.buffer.locating = false
+        s.reference.buffer.drag = .Idle
+        show(mut s, .Files)
+        start_files(mut s, false)
+        cmds.focus(file_search_id())
+        return
+    }
+    if !has_reference(s) || serial != s.reference.buffer.serial { return }
+    if action == .Restore {
+        if s.page != .Files { return }
+        s.serial += 1
+        s.reader = std.mem.replace(mut s.reference, Reader {})
+        s.reader.buffer.serial = s.serial
+        show(mut s, .Reader)
+        focus_source(s, mut cmds)
+    } else if action == .Close {
+        if s.page == .Reader && !s.reader.buffer.mark.is_empty() { return }
+        s.reference = Reader {}
+        if s.page == .Reader { focus_source(s, mut cmds) }
+        else { cmds.focus(file_search_id()) }
+    } else if action == .Swap && split_ready(s) {
+        // Re-key both panes. A delayed edit, quote or click from the prior
+        // layout must not act on a different document after the swap.
+        let old = std.mem.replace(mut s.reference, Reader {})
+        s.reference = std.mem.replace(mut s.reader, move old)
+        s.serial += 1
+        s.reference.buffer.serial = s.serial
+        s.reference.buffer.drag = .Idle
+        s.serial += 1
+        s.reader.buffer.serial = s.serial
+        s.reader.buffer.drag = .Idle
+        s.notice = ""
+        focus_source(s, mut cmds)
+    }
+}
+
+priv fn reference_prompt(s: State, mut v: ui.View<Msg>, width: f32) {
+    let serial = s.reference.buffer.serial
+    let style = fill(mut v, PANEL, 8.0)
+    v.row("pinned", ui.Box { h: .Fixed(37.0), gap: 7.0, style, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        icon(mut v, "pair", "panel-left", 16.0, PRIMARY)
+        label(mut v, "next", if width >= 560.0 { "Choose a file to open beside" } else { "Open beside" }, 13.0, MUTED)
+        file_caption(mut v, s.reference.path, width - if width >= 560.0 { 344.0 } else { 201.0 }, PRIMARY)
+        gap(mut v, "space")
+        if width >= 560.0 {
+            action(mut v, "back", "Go back", .Fixed(79.0), .Split { serial, action: .Restore }, .Plain, 29.0)
+        } else {
+            icon_button(mut v, "back", "arrow-left", "Go back", .Split { serial, action: .Restore }, .Quiet, 27.0)
+        }
+        icon_button(mut v, "close", "x", "Cancel split", .Split { serial, action: .Close }, .Quiet, 27.0)
+    }
+}
+
+// Keep the filename visible when two long paths share a directory prefix.
+priv fn file_caption(mut v: ui.View<Msg>, path: str, room: f32, color: u32) {
+    let caption = fitted(mut v, path, room, 12.5, ui.FACE_MONO)
+    if caption != path {
+        if std.bytes.rfind_byte(path, 47u8) is .Some(i) {
+            caption = fitted(mut v, path[i+1..path.len()].clone(), room, 12.5, ui.FACE_MONO)
+        }
+    }
+    label(mut v, "name", caption, 12.5, color, ui.FACE_MONO)
+}
+
+priv fn reference_tools(s: State, mut v: ui.View<Msg>, width: f32) {
+    let b = s.reference.buffer
+    let serial = b.serial
+    let pick = !b.range.empty()
+    let swap = split_ready(s)
+    let quote = pick && can_post(s)
+    let label_room = width - 152.0 - (if quote { 29.0 } else { 0.0 }) - (if swap { 73.0 } else { 0.0 })
+    let style = fill(mut v, PANEL, 6.0)
+    v.row("ref-tools", ui.Box { h: .Fixed(32.0), gap: 3.0, style, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        label(mut v, "snapshot", "Snapshot", 11.5, SUBTLE)
+        file_caption(mut v, s.reference.path, label_room, MUTED)
+        gap(mut v, "push")
+        if swap {
+            action(mut v, "swap", "Swap", .Fixed(60.0), .Split { serial, action: .Swap }, .Plain, 26.0)
+        }
+        if quote { icon_button(mut v, "quote", "quote", "Add snapshot selection to draft", .QuoteCode(serial), .Active, 26.0, 14.0) }
+        icon_button(mut v, "search", "search", "Find in snapshot", .Code { serial, edit: .Find },
+            if b.finding { .Active } else { .Quiet }, 26.0, 14.0)
+        icon_button(mut v, "copy", "copy", if pick { "Copy snapshot selection" } else { "Copy snapshot" },
+            .CopySource(serial), .Quiet, 26.0, 14.0)
+        icon_button(mut v, "close", "x", "Close snapshot", .Split { serial, action: .Close }, .Plain, 26.0, 14.0)
+    }
+}
+
+priv fn source_pair(s: State, mut v: ui.View<Msg>, w: f32, h: f32) needs { ui.WindowHost } {
+    let box = ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 3.0 }
+    v.col("ref-${s.reference.buffer.serial}", box) { mut v =>
+        reference_tools(s, mut v, w)
+        flow_sheet(s.reference.buffer, mut v, s.host, w, h - 35.0, s.reference.wrapping, s.reference.top, "Find in snapshot")
+    }
+    v.col("reader-${s.serial}", box) { mut v =>
+        let style = fill(mut v, PANEL, 6.0)
+        v.row("current", ui.Box { h: .Fixed(32.0), gap: 8.0, style, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            icon(mut v, "file", if s.reader.diff { "file-diff" } else { "file-code" }, 15.0, PRIMARY)
+            file_caption(mut v, s.reader.title, w - 135.0, PRIMARY)
+            gap(mut v, "space")
+            command_button(mut v, "choose", "files", "Change", .Show(.Files), .Quiet, .Hug, 27.0)
+        }
+        flow_sheet(s.reader.buffer, mut v, s.host, w, h - 35.0, s.reader.wrapping, s.reader.top, "Find in file")
+    }
+}
+
+priv fn paired_sources(s: State, mut v: ui.View<Msg>, width: f32, height: f32) needs { ui.WindowHost } {
+    let box = ui.Box { w: .Fixed(width), h: .Fixed(height), gap: 8.0 }
+    if width >= 730.0 {
+        v.row("pair", box) { mut v => source_pair(s, mut v, (width - 8.0) * 0.5, height) }
+    } else {
+        v.col("pair", box) { mut v => source_pair(s, mut v, width, (height - 8.0) * 0.5) }
+    }
+}

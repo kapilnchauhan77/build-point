@@ -123,7 +123,7 @@ priv fn project_toolbar(s: State, mut v: ui.View<Msg>, width: f32) {
             comparison(mut v, r, "combined", "All", 45.0)
             comparison(mut v, r, "staged", "Staged", 70.0)
             comparison(mut v, r, "unstaged", "Unstaged", 88.0)
-            if width > 789.0 || (r.start <= 1 && r.next == 0 && (undo == 0 || width > 640.0)) {
+            if width > 789.0 || (width > 520.0 && r.start <= 1 && r.next == 0 && (undo == 0 || width > 640.0)) {
                 label(mut v, "added", "+${r.added}", 12.5, PRIMARY, ui.FACE_MONO)
                 label(mut v, "removed", "−${r.removed}", 12.5, DANGER, ui.FACE_MONO)
             }
@@ -133,15 +133,23 @@ priv fn project_toolbar(s: State, mut v: ui.View<Msg>, width: f32) {
                 icon_button(mut v, "prev", "chevron-left", "Previous 500 lines",
                     .Browse(.Compare { mode: r.mode.clone(), start: prev }), .Plain)
             }
-            if r.next != 0 {
+            if r.next != 0 && width < 716.0 {
+                icon_button(mut v, "next", "chevron-right", "Next 500 lines",
+                    .Browse(.Compare { mode: r.mode.clone(), start: r.next }), .Plain)
+            } else if r.next != 0 {
                 command_button(mut v, "next", "chevron-right", "More lines",
                     .Browse(.Compare { mode: r.mode.clone(), start: r.next }), .Plain, .Hug, 31.0)
             }
-            if undo > 0 {
+            if undo > 0 && width < 490.0 {
+                icon_button(mut v, "undo", "undo-2", "Preview undo",
+                    .Browse(.UndoHunk { serial: s.serial, hunk: undo }), .Quiet)
+            } else if undo > 0 {
                 command_button(mut v, "undo", "undo-2", "Preview undo",
                     .Browse(.UndoHunk { serial: s.serial, hunk: undo }), .Quiet, .Hug, 31.0)
             }
-            if !r.deleted {
+            if !r.deleted && width < 583.0 {
+                icon_button(mut v, "file", "file-code", "Open file", .Browse(.ViewFile), .Plain)
+            } else if !r.deleted {
                 command_button(mut v, "file", "file-code", "Open file", .Browse(.ViewFile), .Plain, .Hug, 31.0, true)
             }
         } else {
@@ -149,7 +157,14 @@ priv fn project_toolbar(s: State, mut v: ui.View<Msg>, width: f32) {
             label(mut v, "format", if r.language.is_empty() { "Plain text" } else { r.language.clone() },
                 13.5, MUTED, ui.FACE_MEDIUM)
             gap(mut v, "space")
-            if s.files.changes {
+            if can_split(s) {
+                command_button(mut v, "split", "panel-left", "Split", .Split { serial: s.serial, action: .Choose },
+                    .Quiet, .Hug, 31.0)
+            }
+            if s.files.changes && width < 535.0 {
+                icon_button(mut v, "compare", "file-diff", "Review diff",
+                    .Browse(.Compare { mode: "combined", start: 1 }), .Quiet)
+            } else if s.files.changes {
                 command_button(mut v, "compare", "file-diff", "Review diff",
                     .Browse(.Compare { mode: "combined", start: 1 }), .Quiet, .Hug, 31.0)
             }

@@ -15,6 +15,7 @@ priv enum Msg {
     WrapSource { serial: u64 },
     ForkSource { serial: u64 }, HandoffLogin { name: str },
     ReadSource { id: u64, start: u64, end: u64 }, QuoteCode { serial: u64 }, CopySource { serial: u64 },
+    Split { serial: u64, action: SplitAction },
     FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
     Highlight { mark: Passage }, ClearMark, EndMark, QuoteMark, CopyMark,
     ExpandDraft, ToggleEnter, InsertFence, FindDraft { thread: u64, action: DraftFindAction },
@@ -59,6 +60,7 @@ priv struct State {
     context: ContextMenu = ContextMenu {}
     context_version: u64 = 0
     reader: Reader = Reader {}
+    reference: Reader = Reader {}
     review: TextReview = TextReview {}
     handoff: Handoff = Handoff {}
     check: LocalCheck = LocalCheck {}
@@ -252,7 +254,10 @@ priv fn show(mut s: State, page: Page) {
         if s.page == .Reader && s.deferred_archive { select_thread(mut s, s.project, 0) }
         if s.page == .Reader || s.page == .Files {
             stop_browse(mut s)
-            if page != .Reader && page != .Files { s.files = Explorer {} }
+            if page != .Reader && page != .Files {
+                s.files = Explorer {}
+                s.reference = Reader {}
+            }
         }
         if s.page == .Reader { s.reader = Reader {}; s.resume_after = .None }
         close_lookup(mut s)
@@ -343,6 +348,7 @@ priv fn restore_draft(mut s: State) {
 priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
         s.visit_pending = false
+        s.reference = Reader {}
         s.handoff = Handoff {}
         s.review = TextReview {}
         close_context(mut s)
@@ -564,6 +570,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.page == .Reader { cmds.focus(code_id(reader_parent(s))) }
         },
         .QuoteCode { serial } => quote_code(mut s, serial),
+        .Split { serial, action } => split_action(mut s, serial, action, mut cmds),
         .ForkSource { serial } => fork_source(mut s, serial, mut cmds),
         .HandoffLogin { name } => handoff_login(mut s, name),
         .WrapSource { serial } => if s.page == .Reader && reader_allowed(s, serial) {
@@ -691,6 +698,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Link { text } => s.link = move text,
         .CloseNotice => s.notice = "",
         .Back => if !locked(s) {
+            if s.page == .Files && has_reference(s) {
+                split_action(mut s, s.reference.buffer.serial, .Restore, mut cmds)
+                return
+            }
             if s.page == .Accounts && s.logins.page != .List {
                 login_cancel(mut s, mut cmds)
                 return
