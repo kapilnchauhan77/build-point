@@ -7,7 +7,7 @@ priv fn file_check_sample(history: bool = false, repeats: u64 = 0) -> State {
     event(mut s, .Show(.Checks))
     event(mut s, check_cmd(s, .Text("make test")))
     check_finish(mut s, wire.CheckResponse { state: "failed",
-        output: "Start\nFAIL: café\tout of range\n8 of 9 passed\n" })
+        output: "Start\nFAIL: café\tout of range in the folded sequence at minute 67\n8 of 9 passed\n" })
     for _ in 0..repeats {
         event(mut s, check_cmd(s, .Repeat))
         check_finish(mut s, wire.CheckResponse { state: "passed", output: "9 of 9 passed\n" })
@@ -23,7 +23,7 @@ test "file check shows the latest run even when an older result was selected, th
     for i in 0..3 {
         let s = file_check_sample(i == 2, i)
         assert file_check_available(s)
-        assert file_check_line(s) == (if i == 0 { "FAIL: café out of range" } else { "9 of 9 passed" })
+        assert file_check_line(s) == (if i == 0 { "FAIL: café out of range in the folded sequence at minute 67" } else { "9 of 9 passed" })
         let old = s.serial
         let draft = s.draft.clone()
         let current = s.reader.buffer.range
@@ -105,6 +105,12 @@ test "file check stays below the last source line and the review action fits nar
                 assert sheet.bottom() < row.y && row.bottom() <= 700.0 && row.h == FILE_CHECK_HEIGHT
                 assert button.right() <= row.right() && button.h >= 30.0
                 if w.rect_of(r.child("excerpt")) is .Some(text) { assert text.right() < button.x }
+                if n == 0 {
+                    let .Some(prefix) = w.rect_of(r.child("excerpt").child("result")) else { assert false; return }
+                    let .Some(line) = w.rect_of(r.child("excerpt").child("body-4")) else { assert false; return }
+                    assert line.h <= 21.0 && line.y >= row.y && line.bottom() <= row.bottom()
+                    assert prefix.right() <= line.x && prefix.y == line.y && line.right() < button.x
+                }
                 w.input_with(mut s, .Focus { id: code_id(reader_parent(s)) }, check_window_test_draw, composer_test_on)
                 w.input_with(mut s, .Key { key: .Char('r'), mods: primary_mod() }, check_window_test_draw, composer_test_on)
                 assert s.page == .Checks && s.check.phase == .Preparing

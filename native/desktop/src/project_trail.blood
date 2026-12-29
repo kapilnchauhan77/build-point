@@ -51,7 +51,7 @@ priv fn describe_marks(marks: Vec<RunMark>) -> str {
 }
 
 priv fn mark_strip(mut v: ui.View<Msg>, marks: Vec<RunMark>, words: bool) {
-    v.row("project-marks", ui.Box { h: .Fixed(27.0), align: .Center, gap: 5.0 }) { mut v =>
+    v.row("project-marks", ui.Box { w: .Hug, h: .Fixed(27.0), align: .Center, gap: 5.0 }) { mut v =>
         label(mut v, "caption", "Project", 12.5, MUTED, ui.FACE_MEDIUM)
         v.describe(0u8, describe_marks(marks))
         for i in 0..marks.len() {

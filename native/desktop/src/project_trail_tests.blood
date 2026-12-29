@@ -71,6 +71,8 @@ test "project marks and current-thread controls fit narrow and full-width result
             let row = review_parent(s).child("history")
             let .Some(button) = w.rect_of(row.child("open")) else { assert false; return }
             let .Some(symbol) = w.rect_of(row.child("project-marks").child("mark-2")) else { assert false; return }
+            let .Some(label) = w.rect_of(row.child("project-marks").child("caption")) else { assert false; return }
+            assert label.w >= 35.0 && label.h <= 21.0
             assert button.right() < symbol.x && symbol.right() <= width
             if w.rect_of(row.child("command")) is .Some(label) {
                 assert symbol.right() <= label.x && label.right() <= width

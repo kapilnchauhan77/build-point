@@ -87,7 +87,7 @@ priv fn check_excerpt(mut v: ui.View<Msg>, text: str, face: u8) {
         label(mut v, "excerpt", text, 13.0, TEXT, face)
         return
     }
-    v.row("excerpt", ui.Box { align: .Center }) { mut v =>
+    v.row("excerpt", ui.Box { w: .Hug, align: .Center }) { mut v =>
         let at = 0u64
         if mark.tone != .Plain {
             label(mut v, "result", text[0..mark.end], 13.0, code_tone(mark.tone), face)
