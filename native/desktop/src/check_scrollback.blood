@@ -138,28 +138,39 @@ priv fn jump_history(mut s: State, index: u64, mut cmds: ui.Cmds<Msg>) {
     review_focus(s, mut cmds)
 }
 
+@derive(Copy)
+priv struct HistorySelection { index: u64, start: u64, end: u64 }
+
 // Section boundaries come from the builder, never from text printed by
 // an executable. A prompt or a selection spanning checks is never quoted.
-priv fn history_selection(s: State) -> Option<u64> {
+priv fn history_selection(s: State) -> Option<HistorySelection> {
     if !history_open(s) || !check_text(s, s.serial) || code_missed(s.review.buffer) { return .None }
     let span = s.review.buffer.range
     if span.empty() { return .None }
+    let start = span.start()
+    let end = span.end()
     for i in 0..s.check.history.entries.len() {
         let entry = s.check.history.entries[i]
-        if entry.first > 0 && span.start() >= entry.first && span.end() <= entry.end { return .Some(i) }
+        if entry.first == 0 || start < entry.first || start >= entry.end { continue }
+        // Gutter and triple-click select the whole line. Strip only the LF
+        // history_document adds to an unterminated run, never a separator.
+        if end > entry.end && (end != entry.end + 1 || entry.output.ends_with("\n") ||
+            end > s.review.buffer.doc.len() || s.review.buffer.doc.text().byte(entry.end) != 10) { return .None }
+        return .Some(HistorySelection { index: i, start, end: std.num.min(end, entry.end) })
     }
     .None
 }
 
 priv fn quote_history(mut s: State) {
     if !check_thread(s) || locked(s) || s.check.phase != .Finished { return }
-    let .Some(index) = history_selection(s) else { return }
-    let .Some(pick) = code_pick(s.review.buffer) else { return }
-    let entry = s.check.history.entries[index]
-    let offset = code_index(s.review.buffer.rows, entry.first)
-    let first = pick.first - offset
-    let last = pick.last - offset
-    let where = if first == last { "line $first" } else { "lines $first–$last" }
+    let .Some(pick) = history_selection(s) else { return }
+    let entry = s.check.history.entries[pick.index]
+    let b = s.review.buffer
+    let offset = code_index(b.rows, entry.first)
+    let first = code_index(b.rows, pick.start) + 1 - offset
+    let last = code_index(b.rows, pick.end - 1) + 1 - offset
+    let where = check_location(first, last, entry.truncated)
     let label = Excerpt { source: "Local check ${entry.id}", where, lang: "text" }
-    insert_excerpt(mut s, label, pick.text)
+    let body = b.doc.text()[pick.start..pick.end].clone()
+    insert_excerpt(mut s, label, body)
 }

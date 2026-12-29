@@ -153,6 +153,11 @@ priv fn check_forkable(s: State) -> bool {
     !s.deferred_archive && s.live && (s.thread == 0 || check_thread(s))
 }
 
+priv fn check_location(first: u64, last: u64, truncated: bool) -> str {
+    let where = if first == last { "line $first" } else { "lines $first–$last" }
+    if truncated { "truncated excerpt · tail $where" } else { move where }
+}
+
 priv fn check_add(mut s: State, fork: bool, mut cmds: ui.Cmds<Msg>) {
     if s.check.phase != .Finished || !check_text(s, s.serial) ||
         (if fork { !check_forkable(s) } else { !check_thread(s) }) || locked(s) { return }
@@ -160,7 +165,7 @@ priv fn check_add(mut s: State, fork: bool, mut cmds: ui.Cmds<Msg>) {
         s.notice = "Select the output to include in your draft."
         return
     }
-    let where = if pick.first == pick.last { "line ${pick.first}" } else { "lines ${pick.first}–${pick.last}" }
+    let where = check_location(pick.first, pick.last, s.check.truncated)
     let source = if s.check.runs.len() > 1 && s.check.runs[s.check.shown].number != 0 {
         "Local check output · run ${s.check.runs[s.check.shown].number}"
     } else { "Local check output" }

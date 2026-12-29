@@ -109,16 +109,36 @@ priv fn run_selector(s: State, mut v: ui.View<Msg>, width: f32) {
     }
 }
 
-priv fn run_summary(s: State, mut v: ui.View<Msg>, index: u64, width: f32, cap: u64) -> f32 {
+// The two neighboring runs can share a row only when each complete log
+// fits its column. check_tail skips blank lines and clips long lines.
+priv fn compact_run(mut v: ui.View<Msg>, run: RunOutput, width: f32) -> bool {
+    let text = run.output
+    if run.number == 0 || run.truncated || text.is_empty() || text.len() > 4096 ||
+        text.contains("\t") || text.contains("\r") { return false }
+    let lines = std.bytes.count_byte(text, 10u8) + (if text.ends_with("\n") { 0u64 } else { 1u64 })
+    if lines != run.tail.len() { return false }
+    for line in run.tail {
+        if line.len() > 512 || v.measure_text(line, ui.Font.sized(13.0, source_face(line))) > width - 28.0 {
+            return false
+        }
+    }
+    true
+}
+
+@derive(Copy)
+priv struct RunCard { header: f32 = 41.0, line: f32 = 20.0, pad: f32 = 5.0, paired: bool = false }
+
+priv fn run_summary(s: State, mut v: ui.View<Msg>, index: u64, width: f32, cap: u64, card: RunCard) -> f32 {
     let c = s.check
     let run = c.runs[index]
-    let name = if c.runs.len() > 2 && run.number != 0 { "Run ${run.number}" } else { run_title(c, index) }
+    let relative = card.paired && (index + 1 == c.runs.len() || c.shown + 1 == c.runs.len())
+    let name = if !relative && c.runs.len() > 2 && run.number != 0 { "Run ${run.number}" } else { run_title(c, index) }
     let state = check_outcome(run.status)
     let status = if run.truncated { "$name  ·  $state  ·  truncated" } else { "$name  ·  $state" }
     let rows = std.num.min(cap, run.tail.len())
-    let height = 41.0 + 20.0 * rows.to_f32()
+    let height = card.header + card.line * (if card.paired { cap } else { rows }).to_f32()
     let style = fill(mut v, PANEL, 8.0)
-    v.col("summary-$index", ui.Box { style, h: .Fixed(height), pad: ui.Insets.xy(11.0, 5.0) }) { mut v =>
+    v.col("summary-$index", ui.Box { style, w: .Fixed(width), h: .Fixed(height), pad: ui.Insets.xy(11.0, card.pad) }) { mut v =>
         v.row("title", ui.Box { h: .Fixed(29.0), align: .Center, gap: 8.0 }) { mut v =>
             let timing = width >= 480.0 && run.elapsed_ms > 0
             let space = width - 147.0 - (if timing { 76.0 } else { 0.0 })
@@ -128,16 +148,17 @@ priv fn run_summary(s: State, mut v: ui.View<Msg>, index: u64, width: f32, cap: 
             if timing { label(mut v, "time", check_time(run.elapsed_ms), 12.5, MUTED) }
             gap(mut v, "space")
             let see = if index + 1 == c.runs.len() { "See latest" }
-                else if index + 2 == c.runs.len() && c.shown == index + 1 { "See previous" }
+                else if !card.paired && index + 2 == c.runs.len() && c.shown == index + 1 { "See previous" }
                 else { "View run ${run.number}" }
             let msg = if c.runs.len() == 2 { check_cmd(s, .Compare) } else { check_cmd(s, .Inspect(index)) }
             action(mut v, "open", see, .Fixed(111.0), move msg, .Quiet, 28.0)
+            if card.paired { v.describe(0u8, state) }
         }
         for i in 0..rows {
             let text = run.tail[rows - i - 1]
             let font = source_face(text)
             let line = fitted(mut v, text, width - 28.0, 13.0, font)
-            v.row("prior-$i", ui.Box { h: .Fixed(20.0), align: .Center }) { mut v =>
+            v.row("prior-$i", ui.Box { h: .Fixed(card.line), align: .Center }) { mut v =>
                 label(mut v, "excerpt", line, 13.0, TEXT, font)
             }
         }
@@ -159,9 +180,36 @@ priv fn check_comparisons(s: State, mut v: ui.View<Msg>, width: f32, room: f32) 
     // the spare rows when its neighbor is short or quiet.
     let b = s.review.buffer
     let short = b.rows.len() <= 4 && b.longest <= review_columns(width, 9.0)
-    let reserve = if b.finding || b.locating { 265.0 } else if short { 196.0 } else { 221.0 }
-    let free = room - used - reserve - 51.0 * (count - 1).to_f32()
-    let budget = (std.num.max(0.0, free) / 20.0).to_u64()
+    let reserve: f32 = if b.finding || b.locating { 265.0 } else if short { 196.0 } else { 221.0 }
+    if count == 3 && width >= 610.0 {
+        let left = if at == start { start + 1 } else { start }
+        let right = if at == start + 2 { start + 1 } else { start + 2 }
+        let older = s.check.runs[left]
+        let newer = s.check.runs[right]
+        let column = (width - 10.0) / 2.0
+        let rows = std.num.max(older.tail.len(), newer.tail.len())
+        let pair = RunCard { paired: true }
+        let height = pair.header + pair.line * rows.to_f32()
+        if used + height + 10.0 + reserve <= room &&
+            compact_run(mut v, older, column) && compact_run(mut v, newer, column) {
+            v.row("neighbors", ui.Box { h: .Fixed(height), gap: 10.0 }) { mut v =>
+                let _ = run_summary(s, mut v, left, column, rows, pair)
+                let _ = run_summary(s, mut v, right, column, rows, pair)
+            }
+            return used + height + 10.0
+        }
+    }
+    let style = RunCard {}
+    if count == 3 && width < 610.0 {
+        // Tighten the summaries. Keep the buttons and editor at
+        // their ordinary sizes, prioritizing six rows of the active log.
+        style = RunCard { header: 34.0, line: 18.0, pad: 2.0 }
+        let bars: f32 = if b.finding || b.locating { 73.0 } else { 31.0 }
+        let lines = std.num.min(6u64, b.rows.len()).to_f32()
+        reserve = std.num.max(reserve, 81.0 + bars + CODE_TOP + CODE_EDGE + lines * CODE_LINE)
+    }
+    let free = room - used - reserve - (style.header + 10.0) * (count - 1).to_f32()
+    let budget = (std.num.max(0.0, free) / style.line).to_u64()
     let share = budget / (count - 1)
     let spare = budget
     for index in start..start+count {
@@ -171,7 +219,7 @@ priv fn check_comparisons(s: State, mut v: ui.View<Msg>, width: f32, room: f32) 
         if index == at { continue }
         let rows = std.num.min(share + spare, s.check.runs[index].tail.len())
         if rows > share { spare -= rows - share }
-        used += run_summary(s, mut v, index, width, rows)
+        used += run_summary(s, mut v, index, width, rows, style)
     }
     used
 }

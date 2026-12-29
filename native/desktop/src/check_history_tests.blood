@@ -59,7 +59,7 @@ test "inspecting a retained run preserves exact quote, search and scope through 
     assert s.check.shown == 1 && s.check.runs.len() == 4 && s.draft.is_empty()
     assert s.review.buffer.finding && s.review.buffer.query.value == "Café 2 · 你好"
     event(mut s, check_cmd(s, .Quote))
-    assert s.draft.starts_with("Local check output · run 2, line 2\n")
+    assert s.draft.starts_with("Local check output · run 2, truncated excerpt · tail line 2\n")
     assert s.draft.contains("\nCafé 2 · 你好\n") && !s.draft.contains("Trial") && !s.draft.contains("Done")
     assert s.pending.op.is_empty() && s.page == .Chat
     event(mut s, .Show(.Checks))
@@ -106,12 +106,15 @@ test "three short outputs share one tile and numbered controls fit larger check 
                 let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
                 let first = count - 3
                 let middle = count - 2
-                let older = root.child("summary-$first")
-                let newer = root.child("summary-$middle")
+                let paired = w.rect_of(root.child("neighbors")).is_some()
+                let group = if paired { root.child("neighbors") } else { root }
+                let older = group.child("summary-$first")
+                let newer = group.child("summary-$middle")
                 let .Some(a) = w.rect_of(older.child("prior-1").child("excerpt")) else { assert false; return }
                 let .Some(b) = w.rect_of(newer.child("prior-1").child("excerpt")) else { assert false; return }
                 let .Some(doc) = w.rect_of(code_id(root)) else { assert false; return }
-                assert a.bottom() <= b.y && b.bottom() <= doc.y && doc.bottom() <= 700.0
+                if paired { assert a.right() <= b.x } else { assert a.bottom() <= b.y }
+                assert b.bottom() <= doc.y && doc.bottom() <= 700.0
                 assert a.x >= 0.0 && a.right() <= width && doc.h >= 70.0
                 if count == 6 {
                     let edge = 0.0f32
@@ -164,4 +167,103 @@ test "active and saved check histories are discarded when workspace access or fo
         assert !can_resume_check(s) && s.saved_check.is_none() && s.check.runs.is_empty()
         assert s.check.command.is_empty() && s.review.buffer.doc.len() == 0 && s.copy_now.is_empty()
     }
+}
+
+priv fn three_checks() -> State {
+    let s = check_sample()
+    let base = "PASS subtotal\nPASS quantity\nPASS tax\n"
+    check_finish(mut s, wire.CheckResponse { state: "failed", output: "${base}FAIL weight / expected 5, got 12\n3 of 4 passed\n" })
+    event(mut s, check_cmd(s, .Repeat))
+    check_finish(mut s, wire.CheckResponse { state: "passed", output: "${base}PASS weight\n4 of 4 passed\n" })
+    event(mut s, check_cmd(s, .Repeat))
+    check_finish(mut s, wire.CheckResponse { state: "passed", output: "${base}PASS weight\nPASS freight\n5 of 5 passed\n" })
+    s
+}
+
+test "check comparison shows both complete prior results and six new lines at 941 by 700" {
+    provide { ui.WindowHost } {
+        let s = three_checks()
+        let w = ui.Scene.open<Msg>(3072, 941.0, 700.0)
+        let shell = ui.Window.headless(.Dark)
+        let root = review_parent(s)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+        let group = root.child("neighbors")
+        let left = group.child("summary-0")
+        let right = group.child("summary-1")
+        let .Some(a) = w.rect_of(left) else { assert false; return }
+        let .Some(b) = w.rect_of(right) else { assert false; return }
+        let .Some(doc) = w.rect_of(code_id(root)) else { assert false; return }
+        let .Some(scope) = w.rect_of(root.child("history").child("scope")) else { assert false; return }
+        assert scope.bottom() <= a.y && a.right() <= b.x && b.right() <= 941.0 && b.bottom() < doc.y
+        assert doc.h >= CODE_TOP + CODE_EDGE + 6.0 * CODE_LINE && doc.bottom() <= 700.0
+        for i in 0..5 {
+            assert w.rect_of(left.child("prior-$i").child("excerpt")).is_some()
+            assert w.rect_of(right.child("prior-$i").child("excerpt")).is_some()
+        }
+        assert w.a11y.speak(left.child("title").child("open")) == "View run 1, button, Failed"
+        assert w.a11y.speak(right.child("title").child("open")) == "View run 2, button, Passed"
+        assert w.a11y.speak(root.child("history").child("scope")) == "This thread, text"
+        let stale = check_cmd(s, .Repeat)
+        w.input_with(mut s, .Focus { id: left.child("title").child("open") }, check_window_test_draw, composer_test_on)
+        w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+        event(mut s, move stale)
+        assert s.check.phase == .Finished && s.check.shown == 0 && s.review.buffer.doc.text().contains("FAIL weight")
+        event(mut s, check_cmd(s, .Inspect(2)))
+        assert s.review.buffer.doc.text().contains("PASS freight") && s.pending.op.is_empty() && !check_can_run(s)
+    }
+}
+
+test "check comparison leaves six active rows at 390 by 605 and both previous results accessible" {
+    provide { ui.WindowHost } {
+        let s = three_checks()
+        let w = ui.Scene.open<Msg>(3072, 390.0, 605.0)
+        let shell = ui.Window.headless(.Dark)
+        let root = review_parent(s)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+        let .Some(doc) = w.rect_of(code_id(root)) else { assert false; return }
+        assert doc.h >= CODE_TOP + CODE_EDGE + 6.0 * CODE_LINE && doc.bottom() <= 605.0
+        for i in 0..2 {
+            let item = root.child("summary-$i")
+            let .Some(open) = w.rect_of(item.child("title").child("open")) else { assert false; return }
+            let .Some(row) = w.rect_of(item.child("prior-1").child("excerpt")) else { assert false; return }
+            assert open.right() <= 390.0 && open.bottom() <= row.y && row.bottom() < doc.y
+        }
+    }
+}
+
+test "check comparison stays full width when a prior log includes blank, long or omitted lines" {
+    provide { ui.WindowHost } {
+        for text in ["short\n\nend", "wide ".repeat(32), "x\n".repeat(9), "left\tright"] {
+            let s = three_checks()
+            s.check.runs[0].output = text.clone()
+            s.check.runs[0].tail = check_tail(text, 8)
+            let w = ui.Scene.open<Msg>(3072, 941.0, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            let root = review_parent(s)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            assert w.rect_of(root.child("neighbors")).is_none()
+            assert w.rect_of(root.child("summary-0").child("title").child("open")).is_some()
+            assert w.rect_of(code_id(root)).is_some() && s.check.shown == 2
+        }
+    }
+}
+
+test "check comparison starts over after changing threads and manually reviewing the same command" {
+    let s = three_checks()
+    let stale = check_cmd(s, .Inspect(0))
+    event(mut s, .Open { id: 11, project: 1 })
+    event(mut s, .Show(.Checks))
+    assert offer_command(s) && !has_checks(s) && s.check.runs.is_empty()
+    event(mut s, check_cmd(s, .ReviewLast))
+    let plan = check_sample_plan(mut s)
+    event(mut s, move stale)
+    assert !check_authorize(s, mut plan, 400) && !s.review.buffer.doc.text().contains("FAIL weight")
+    event(mut s, check_cmd(s, .Run))
+    assert check_authorize(s, mut plan, 500)
+    check_finish(mut s, wire.CheckResponse { state: "passed", output: "New check\n" })
+    assert s.check.runs.len() == 1 && s.check.history.entries.len() == 1
+    event(mut s, check_cmd(s, .History))
+    assert s.review.buffer.doc.text().contains("New check") && !s.review.buffer.doc.text().contains("weight")
+    assert s.draft.is_empty() && s.pending.op.is_empty()
 }

@@ -4,16 +4,19 @@ priv fn history_button(s: State, mut v: ui.View<Msg>, width: f32) {
     let c = s.check
     let n = c.history.entries.len()
     let last = c.history.entries[n - 1]
+    let scoped = s.thread != 0 && width >= 500.0
     v.row("history", ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0 }) { mut v =>
         command_button(mut v, "open", "history", "Recent checks · $n", check_cmd(s, .History),
             .Plain, .Hug, 32.0, true)
         if width >= 650.0 { label(mut v, "key", shortcut("Shift+H"), 12.0, SUBTLE, ui.FACE_MEDIUM) }
+        if scoped { label(mut v, "scope", "This thread", 12.5, MUTED) }
         gap(mut v, "space")
-        let reserve = if width >= 650.0 { 276.0 } else { 184.0 }
+        let reserve: f32 = if width >= 650.0 { 276.0 } else { 184.0 }
+        if scoped { reserve += 84.0 }
         let room = width - reserve - (if c.phase == .Input { 40.0 } else { 0.0 })
         if c.phase == .Input && offer_command(s) {
             action(mut v, "last", "Review last", .Fixed(98.0), check_cmd(s, .ReviewLast), .Quiet, 30.0)
-        } else if room > 60.0 {
+        } else if room > 60.0 && (c.command == last.command || (c.phase == .Input && c.command.is_empty())) {
             let face = source_face(last.command)
             let summary = fitted(mut v, last.command, room, 13.0, face)
             label(mut v, "command", summary, 13.0, MUTED, face)

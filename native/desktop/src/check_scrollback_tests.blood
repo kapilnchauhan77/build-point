@@ -85,6 +85,108 @@ test "recent checks quote only one output with exact original line numbers and n
     assert !s.draft.contains("price") && s.pending.op.is_empty()
 }
 
+// Use the same pointer events as the checks reader, including reverse drags.
+priv fn select_check_lines(mut s: State, start: u64, stop: u64, clicks: u32 = 1) needs { ui.WindowHost } {
+    let cmds = ui.Cmds.new<Msg>()
+    for kind in [ui.InputKind.Down { button: .Left, clicks }, .Move, .Up { button: .Left }] {
+        if kind is .Move && start == stop { continue }
+        let b = s.review.buffer
+        let f = code_frame(b, 900.0, 600.0, 8.0)
+        let row = code_index(b.rows, if kind is .Down { .. } { start } else { stop })
+        let x = if clicks == 3 { f.gutter + 10.0 } else { 5.0 }
+        let y = CODE_TOP + (row - f.first).to_f32() * CODE_LINE + 5.0
+        let e = ui.InputEvent { kind: kind.clone(), x, y, rect: ui.Rect.new(0.0, 0.0, f.width, f.height),
+            mods: ui.Mods {}, time_ns: 1 }
+        let .Send(msg) = code_input(b, f, move e) else { assert false; return }
+        dispatch(mut s, move msg, mut cmds)
+    }
+}
+
+test "recent checks gutter and triple click quote only original bytes on the last unterminated line" {
+    provide { ui.WindowHost } {
+        for clicks in [1u32, 3] {
+            let s = recent_fixture()
+            event(mut s, check_cmd(s, .History))
+            let end = s.check.history.entries[2].end
+            s.review.buffer.range = ui.FieldSelection { anchor: end, caret: end + 1 }
+            assert history_selection(s).is_none()
+            select_check_lines(mut s, end - 1, end - 1, clicks)
+            let .Some(pick) = history_selection(s) else { assert false; return }
+            assert pick.index == 2 && pick.end == end && s.review.buffer.range.end() == end + 1
+            assert s.review.buffer.doc.text()[pick.start..pick.end] == "FAIL report"
+            event(mut s, check_cmd(s, .Quote))
+            assert s.page == .Chat && s.draft.starts_with("Local check 3, line 2\n")
+            assert s.draft.contains("\nFAIL report\n") && !s.draft.contains("Café") && s.pending.op.is_empty()
+        }
+    }
+}
+
+priv fn reject_check_lines(mut s: State, start: u64, stop: u64) needs { ui.WindowHost } {
+    select_check_lines(mut s, start, stop)
+    event(mut s, check_cmd(s, .Quote))
+    assert history_selection(s).is_none() && s.page == .Checks && s.draft.is_empty()
+}
+
+test "recent checks preserve CRLF, exclude presentation rows and mark a truncated tail on a reverse drag" {
+    provide { ui.WindowHost } {
+        let s = check_sample()
+        check_finish(mut s, wire.CheckResponse { state: "passed", output: "first\r\nlast\r\n" })
+        event(mut s, check_cmd(s, .Repeat))
+        check_finish(mut s, wire.CheckResponse { state: "failed", output: "partial\r\nfinal", truncated: true })
+        event(mut s, check_cmd(s, .Repeat))
+        check_finish(mut s, wire.CheckResponse { state: "passed" })
+        event(mut s, check_cmd(s, .History))
+        let end = s.check.history.entries[0].end
+        let header = s.check.history.entries[1].heading
+        let first = s.check.history.entries[1].first
+        let last = s.check.history.entries[1].end
+        let empty = s.check.history.entries[2].first
+        select_check_lines(mut s, end - 2, end - 2)
+        let .Some(pick) = history_selection(s) else { assert false; return }
+        assert s.review.buffer.doc.text()[pick.start..pick.end] == "last\r\n"
+        reject_check_lines(mut s, header, header)
+        reject_check_lines(mut s, empty, empty)
+        reject_check_lines(mut s, end - 2, end)
+        reject_check_lines(mut s, last - 1, last + 1)
+        reject_check_lines(mut s, last - 1, end - 2)
+        select_check_lines(mut s, last - 1, first)
+        let .Some(span) = history_selection(s) else { assert false; return }
+        assert s.review.buffer.range.anchor > s.review.buffer.range.caret
+        assert s.review.buffer.doc.text()[span.start..span.end] == "partial\r\nfinal"
+        event(mut s, check_cmd(s, .Quote))
+        assert s.draft.starts_with("Local check 2, truncated excerpt · tail lines 1–2\n")
+        assert s.draft.contains("\npartial\nfinal\n") && s.pending.op.is_empty()
+    }
+}
+
+test "recent checks identify truncated tail numbers in a single result handoff" {
+    provide { ui.WindowHost } {
+        let s = check_sample()
+        check_finish(mut s, wire.CheckResponse { state: "failed", output: "partial\nfinal", truncated: true })
+        select_check_lines(mut s, 0, 0)
+        event(mut s, check_cmd(s, .Fork))
+        assert s.handoff.body.starts_with("Local check output, truncated excerpt · tail line 1\n")
+        assert s.handoff.body.contains("\npartial\n") && !s.handoff.body.contains("final") && s.pending.op.is_empty()
+    }
+}
+
+test "recent checks do not label a cancelled or rejected command with a different previous command" {
+    provide { ui.WindowHost } {
+        for status in ["cancelled", "error", "expired"] {
+            let s = recent_fixture()
+            event(mut s, check_cmd(s, .Edit))
+            event(mut s, check_cmd(s, .Text("python3 other.py")))
+            check_finish(mut s, wire.CheckResponse { state: status.clone() })
+            let w = ui.Scene.open<Msg>(3072, 390.0, 605.0)
+            let shell = ui.Window.headless(.Dark)
+            let row = review_parent(s).child("history")
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            assert s.check.history.entries.len() == 3 && s.check.command == "python3 other.py"
+            assert w.rect_of(row.child("open")).is_some() && w.rect_of(row.child("command")).is_none()
+        }
+    }
+}
+
 test "recent checks never archive a live review, rejected attempt or unsubmitted command" {
     let s = recent_fixture()
     event(mut s, check_cmd(s, .Edit))
@@ -204,6 +306,7 @@ test "recent checks show a complete short prior command above the current docume
             w.prefer(.Instant)
             let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
             let root = review_parent(s)
+            assert w.rect_of(root.child("history").child("command")).is_some()
             let previous = root.child("prior-1")
             let .Some(pair) = w.rect_of(previous.child("line-1").child("excerpt")) else { assert false; return }
             let .Some(doc) = w.rect_of(code_id(root)) else { assert false; return }
