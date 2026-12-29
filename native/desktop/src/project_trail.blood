@@ -50,11 +50,12 @@ priv fn describe_marks(marks: Vec<RunMark>) -> str {
     "Project · Same command, oldest first · ${std.text.join(descriptions, ", ")}"
 }
 
-priv fn mark_strip(mut v: ui.View<Msg>, marks: Vec<RunMark>, words: bool, height: f32 = 27.0, compact: bool = false) {
+priv fn mark_strip(mut v: ui.View<Msg>, marks: Vec<RunMark>, words: bool, height: f32 = 27.0, compact: bool = false,
+                   caption: str = "Project") {
     v.row("project-marks", ui.Box { w: .Hug, h: .Fixed(height), align: .Center, gap: 5.0 }) { mut v =>
         if !compact {
-            label(mut v, "caption", "Project", 12.5, MUTED, ui.FACE_MEDIUM)
-            v.describe(0u8, describe_marks(marks))
+            label(mut v, "caption", caption, 12.5, MUTED, ui.FACE_MEDIUM)
+            v.describe(0u8, if caption == "Project" { describe_marks(marks) } else { "$caption · ${describe_marks(marks)}" })
         }
         for i in 0..marks.len() {
             let mark = marks[i]

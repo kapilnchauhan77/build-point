@@ -19,7 +19,7 @@ priv fn saving_file(s: State) -> bool {
 
 priv fn navigates_away(msg: Msg) -> bool {
     if msg is .Browse { action } { return action is .Compare | .ViewFile | .ReviewAll | .SingleDiff }
-    msg is .RequestExit | .Back | .Show | .NewThread | .Cycle | .Open | .Project | .Share | .SearchProject |
+    msg is .RequestExit | .Back | .Show | .NewThread | .Cycle | .AgentTab | .Open | .Project | .Share | .SearchProject |
         .Detail | .Join | .Leave | .QuoteCode | .ForkSource | .Archive | .InspectLink | .InspectSources | .SearchMessages
 }
 
@@ -70,6 +70,7 @@ priv fn saved_file(mut s: State, q: wire.ProjectRequest, data: wire.ProjectRespo
     s.reader.saved = s.reader.buffer.doc.to_str()
     s.reader.version = data.version.clone()
     s.reader.just_saved = true
+    s.reader.saved_in_reader = true
     if s.reader.buffer.notice == undo_hint() { s.reader.buffer.notice = "" }
     s.files.refresh = true
     s.notice = data.note.clone()

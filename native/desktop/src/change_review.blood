@@ -13,6 +13,11 @@ priv struct ReviewGroup {
     total: u64 = 0
 }
 
+priv struct ReviewRetry {
+    mode: str
+    start: u64
+}
+
 priv fn multi_diff(r: Reader) -> bool {
     r.diff && r.path.is_empty() && r.project != 0 && !r.overview.sections.is_empty()
 }
@@ -103,8 +108,16 @@ priv fn read_group(mut s: State, q: wire.ProjectRequest, move data: wire.Project
     if !file_scope(s) || q.project != s.project || !s.files.changes || s.deferred_archive ||
         s.files.filter.trim() != q.query || has_reference(s) || !s.remote.is_empty() ||
         (s.page == .Reader && !multi_diff(s.reader)) { return }
-    if data.total == 0 && data.ok && data.lines.is_empty() {
-        s.notice = "No changes in that comparison."
+    if data.ok && data.files.is_empty() && data.lines.is_empty() {
+        // A bounded scan can end before the first matching file. Keep the
+        // selected text and page until a fresh comparison actually arrives.
+        if !data.git {
+            s.notice = if data.note.is_empty() { "Git changes unavailable." } else { data.note.clone() }
+        } else if data.partial {
+            s.notice = if data.note.is_empty() { "Scan incomplete. Some files may be missing." } else { data.note.clone() }
+            s.files.retry_group = .Some(ReviewRetry { mode: q.mode.clone(), start: q.start })
+        } else if data.total == 0 { s.notice = "No changes in that comparison." }
+        else { s.notice = "Changes moved to another page. Refresh the file list." }
         return
     }
     if !valid_group(q, data) { s.notice = "Changes could not be grouped. Refresh the file list."; return }
@@ -169,7 +182,9 @@ priv fn group_toolbar(s: State, mut v: ui.View<Msg>, width: f32) {
         comparison(mut v, r, "combined", "All", 40.0)
         comparison(mut v, r, "staged", "Staged", 68.0)
         comparison(mut v, r, "unstaged", "Unstaged", 85.0)
-        if width >= 590.0 {
+        if can_scan_again(s) {
+            scan_again_button(mut v, s.file_stamp, width < 505.0)
+        } else if width >= 590.0 {
             let room = width - if previous > 0 || r.next > 0 { 438.0 } else { 380.0 }
             let path = fitted(mut v, r.overview.sections[at].path, room, 13.0, code_face())
             label(mut v, "path", path, 13.0, MUTED, code_face())

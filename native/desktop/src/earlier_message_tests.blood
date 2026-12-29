@@ -1,5 +1,7 @@
 namespace studio
 
+priv const EARLIER_REQUEST: str = "Please review the parser fix and its regression test together. Leave any edits to the public interface to the maintainers."
+
 priv fn earlier_fixture() -> State {
     let s = history_sample(3)
     s.snapshot.role = "owner"
@@ -29,6 +31,33 @@ test "earlier message keeps the first sent line bounded and whole without leakin
     }
     let prefix = "a".repeat(240)
     assert earlier_excerpt("a".repeat(wire.PROMPT_LIMIT)) == "$prefix…"
+    let accents = "\u{301}".repeat(1000)
+    assert earlier_excerpt("${word}e$accents") == "$word…"
+}
+
+test "earlier message fits the last instruction beside Read at a 941 point window" {
+    provide { ui.WindowHost } {
+        let v = ui.View.empty<Msg>(941.0, 700.0)
+        let metrics = text_widths(mut v)
+        let labels = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+        let room = 638.0 - 58.0 - v.measure_text("You wrote", labels) - v.measure_text("Read", labels)
+        for text in [EARLIER_REQUEST, "Check the parser fix and its test in parser.py. اترك توثيق الواجهة للفريق. Keep café and e\u{301} intact."] {
+            let sample = earlier_excerpt(text)
+            assert earlier_extra(text, 638.0, metrics) == EARLIER_EXTRA + EARLIER_LINE
+            let (first, last) = earlier_lines(mut v, sample, room, true)
+            assert first.ends_with(".") && !last.is_empty() && "$first $last" == text
+            let font = ui.Font.sized(12.5, prompt_face(sample))
+            assert v.measure_text(first, font) <= room && v.measure_text(last, font) <= room
+            let (compact, none) = earlier_lines(mut v, sample, room, false)
+            assert compact.ends_with("…") && none.is_empty()
+        }
+        let middle = "Check all inputs. ".repeat(9)
+        let body = "Review the parser. ${middle}Leave the title to the editor."
+        let (head, tail) = earlier_lines(mut v, earlier_excerpt(body), room, true)
+        assert head.starts_with("Review the parser.") && tail.starts_with("…") && tail.ends_with("the editor.")
+        assert earlier_extra("Short instruction.", 638.0, metrics) == EARLIER_EXTRA
+        assert earlier_extra(EARLIER_REQUEST, 638.0, TextWidths { window_h: 500.0 }) == EARLIER_EXTRA
+    }
 }
 
 test "earlier message belongs only to adjacent sent owner text in the current local thread" {
@@ -126,13 +155,37 @@ test "earlier message scrolling and final line selection share one measurement" 
     assert s.copy_now == "Last line" && s.draft == "Private follow-up"
 }
 
+test "earlier message two line height follows wheel input and stays outside selection" {
+    let s = earlier_fixture()
+    s.snapshot.lines[1].body = EARLIER_REQUEST
+    let metrics = TextWidths { window_h: 700.0 }
+    let base = history_row(s, s.snapshot.lines[2], 676.0, metrics)
+    let window = history_window(s, 676.0, 470.0, 0.0, metrics)
+    assert window.height == base.height + EARLIER_EXTRA + EARLIER_LINE
+    s.history = history_shift(s, 676.0, 470.0, -9.75, metrics)
+    assert s.history.id == 84 && s.history.hidden == 9.75 && s.history.row_height == window.height
+    s.history = history_shift(s, 676.0, 470.0, 9.75, metrics)
+    assert s.history.id == 0
+    let bottom = 470.0 - MSG_AFTER - EARLIER_EXTRA - EARLIER_LINE
+    let e = ui.InputEvent { kind: .Down { button: .Left, clicks: 3 }, x: 55.0, y: bottom + 7.0,
+        rect: ui.Rect.new(0.0, 0.0, 676.0, 470.0), mods: ui.Mods {}, time_ns: 3 }
+    assert transcript_input(s, 676.0, 700.0, metrics, e.clone()) is .Pass
+    e.y = bottom - 10.0
+    let .Send(msg) = transcript_input(s, 676.0, 700.0, metrics, move e) else { assert false; return }
+    event(mut s, msg.clone())
+    event(mut s, .CopyMark)
+    assert s.copy_now == "Last line" && s.draft == "Private follow-up"
+}
+
 test "earlier message stays in bounds and opens and returns by pointer and keyboard" {
     provide { ui.WindowHost } {
-        for width in [390.0f32, 471.0, 941.0, 1280.0] {
+        for width in [390.0f32, 471.0, 940.0, 941.0, 1280.0] {
             let s = earlier_fixture()
             if width < 500.0 { s.snapshot.lines[1].body = "繰e\u{301}👩🏾‍💻".repeat(200) }
+            else if width < 1000.0 { s.snapshot.lines[1].body = EARLIER_REQUEST }
             let original = s.snapshot.lines[1].body.clone()
-            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let height = if width == 940.0 { 500.0f32 } else { 700.0 }
+            let w = ui.Scene.open<Msg>(4096, width, height)
             let shell = ui.Window.headless(.Dark)
             w.prefer(.Instant)
             let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
@@ -145,11 +198,16 @@ test "earlier message stays in bounds and opens and returns by pointer and keybo
             let .Some(sample) = w.rect_of(target.child("sample")) else { assert false; return }
             let .Some(read) = w.rect_of(target.child("read")) else { assert false; return }
             let .Some(icon) = w.rect_of(target.child("open")) else { assert false; return }
-            assert box.h == 28.0 && box.y >= view.y && box.bottom() <= view.bottom()
+            let wrapped = height == 700.0 && width < 1000.0
+            let last = target.child("sample").child("last")
+            assert w.rect_of(last).is_some() == wrapped
+            assert box.h == (if wrapped { 28.0 + EARLIER_LINE } else { 28.0 })
+            assert box.y >= view.y && box.bottom() <= view.bottom() && sample.y >= box.y && sample.bottom() <= box.bottom()
             assert sample.x >= view.x && sample.right() < read.x && read.right() < icon.x && icon.right() <= view.right()
             if width == 390.0 || width == 941.0 {
                 let x = sample.x + 1.0
-                let y = box.y + 12.0
+                let .Some(tail) = w.rect_of(last) else { assert false; return }
+                let y = tail.y + tail.h * 0.5
                 w.input_with(mut s, .Down { x, y }, draft_scene_draw, draft_scene_dispatch)
                 w.input_with(mut s, .Up { x, y }, draft_scene_draw, draft_scene_dispatch)
             } else {

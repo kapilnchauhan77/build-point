@@ -12,9 +12,9 @@ priv struct SideLabel {
     confirmed: bool = false
 }
 
-priv fn register_side(mut s: State, title: str) {
+priv fn register_side(mut s: State, title: str, prefix: str = "Side note") {
     if !local_draft_channel(s) || s.deferred_archive || s.project == 0 || s.thread == 0 ||
-        s.me.is_empty() || !title.starts_with("Side note ") { return }
+        s.me.is_empty() || !title.starts_with("$prefix ") { return }
     let folder = current_folder(s)
     if folder.is_empty() { return }
     if s.side_labels.len() >= 24 {

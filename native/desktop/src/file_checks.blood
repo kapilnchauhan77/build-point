@@ -42,6 +42,10 @@ priv fn file_check_line(s: State, previous: bool = false) -> str {
     if s.saved_check is .Some(saved) && saved.check.phase == .Finished {
         let runs = saved.check.runs
         let run = runs[runs.len() - (if previous { 2u64 } else { 1u64 })]
+        let marks = s.recent_command.marks
+        // The pair guard already checked both outcomes. Check a lone
+        // excerpt too, so stale output cannot sit under a different mark.
+        if !previous && run_mark(run.status) != .Some(marks[marks.len() - 1]) { return "" }
         if !run.tail.is_empty() {
             let line = run.tail[check_excerpt_offset(run, 1)].trim()
             if !line.is_empty() { return line.replace("\r", " ").replace("\t", " ") }
@@ -103,9 +107,18 @@ priv fn review_file_check(mut s: State, serial: u64, mut cmds: ui.Cmds<Msg>) {
 priv fn file_check_excerpt(s: State, mut v: ui.View<Msg>, budget: f32, previous: bool = false) {
     if budget < 32.0 { return }
     let text = file_check_line(s, previous)
+    if text.is_empty() { return }
     let font = source_face(text)
     let line = fitted(mut v, text, budget, 13.0, font)
     check_excerpt(mut v, line, font)
+}
+
+// A completed command does not establish coverage of a file. Only a
+// confirmed save in this reader establishes that the result predates it.
+priv fn file_check_when(s: State, multiple: bool = false) -> str {
+    if file_dirty(s) { return "Before edits" }
+    if s.reader.saved_in_reader { return "Before save" }
+    if multiple { "Past runs" } else { "Last run" }
 }
 
 priv fn file_check_rows(s: State, mut v: ui.View<Msg>, width: f32, paired: bool) {
@@ -115,26 +128,42 @@ priv fn file_check_rows(s: State, mut v: ui.View<Msg>, width: f32, paired: bool)
         if !paired {
             // The only earlier evidence is project metadata. A single
             // current-thread result may still supply the line below it.
-            let words = 64.0f32 + 22.0 * (marks.len() - 1).to_f32()
+            let caption = file_check_when(s, true)
+            let links = (marks.len() - 1).to_f32()
+            let font = ui.Font.sized(12.5, ui.FACE_MEDIUM)
+            if v.measure_text(caption, font) + 24.0 + 38.0 * links > width { caption = "Past" }
+            let words = v.measure_text(caption, font) + 8.0 + 22.0 * links
             for mark in marks {
                 words += v.measure_text(mark_word(mark), ui.Font.sized(12.5, ui.FACE_SEMIBOLD))
             }
-            mark_strip(mut v, marks, words <= width, h)
+            mark_strip(mut v, marks, words <= width, h, false, caption)
             v.row("latest", ui.Box { h: .Fixed(h), align: .Center }) { mut v =>
                 file_check_excerpt(s, mut v, width - 6.0)
             }
             return
         }
         let older = "Previous · ${mark_word(marks[marks.len() - 2])}"
-        let newer = "Latest · ${mark_word(marks[marks.len() - 1])}"
+        let when = file_check_when(s)
+        let newer = "$when · ${mark_word(marks[marks.len() - 1])}"
         let face = ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
         let label_width = std.num.max(v.measure_text(older, face), v.measure_text(newer, face)) + 3.0
+        // Keep enough of the diagnostic to identify a failure on narrow tiles.
+        let compact = label_width + 88.0 > width
+        let prior = if width < 184.0 { "Prev" } else { "Previous" }
+        let last = if width < 184.0 { "Last" } else { when.clone() }
+        if compact { label_width = std.num.max(v.measure_text(prior, face), v.measure_text(last, face)) + 23.0 }
         for previous in [true, false] {
             let key = if previous { "previous" } else { "latest" }
             let mark = marks[marks.len() - (if previous { 2u64 } else { 1u64 })]
             v.row(key, ui.Box { h: .Fixed(h), align: .Center, gap: 8.0 }) { mut v =>
-                v.row("status", ui.Box { w: .Fixed(label_width), h: .Fixed(h), align: .Center }) { mut v =>
-                    label(mut v, "label", if previous { older } else { newer }, 12.0, mark_ink(mark), ui.FACE_SEMIBOLD)
+                v.row("status", ui.Box { w: .Fixed(label_width), h: .Fixed(h), align: .Center, gap: 4.0 }) { mut v =>
+                    if compact {
+                        icon(mut v, "mark", mark_name(mark), 15.0, mark_ink(mark))
+                        label(mut v, "label", if previous { prior } else { last }, 12.0, MUTED, ui.FACE_SEMIBOLD)
+                        v.describe(0u8, if previous { older } else { newer })
+                    } else {
+                        label(mut v, "label", if previous { older } else { newer }, 12.0, mark_ink(mark), ui.FACE_SEMIBOLD)
+                    }
                 }
                 file_check_excerpt(s, mut v, width - label_width - 14.0, previous)
             }
@@ -172,12 +201,16 @@ priv fn file_check_strip(s: State, mut v: ui.View<Msg>, width: f32) {
             if logs { budget -= 74.0 }
             file_check_rows(s, mut v, budget, paired)
         } else {
-            icon(mut v, "outcome", mark_name(last), 16.0, mark_ink(last))
-            let caption = "Last · ${mark_word(last)}"
-            label(mut v, "caption", caption, 12.5, mark_ink(last), ui.FACE_MEDIUM)
-            v.describe(0u8, "Last project check · ${mark_word(last)}")
-            let taken = v.measure_text(caption, ui.Font.sized(12.5, ui.FACE_MEDIUM))
-            file_check_excerpt(s, mut v, budget - taken - 36.0)
+            let caption = file_check_when(s)
+            let status = mark_word(last)
+            let taken = std.num.max(v.measure_text(caption, ui.Font.sized(12.5, ui.FACE_MEDIUM)),
+                v.measure_text(status, ui.Font.sized(12.5, ui.FACE_SEMIBOLD))) + 2.0
+            v.col("outcome", ui.Box { w: .Fixed(taken), h: .Fixed(FILE_CHECK_HEIGHT), justify: .Center }) { mut v =>
+                label(mut v, "when", caption, 12.5, MUTED, ui.FACE_MEDIUM)
+                label(mut v, "status", status, 12.5, mark_ink(last), ui.FACE_SEMIBOLD)
+            }
+            v.describe(0u8, "$caption · Project check · $status")
+            file_check_excerpt(s, mut v, budget - taken - 10.0)
         }
         gap(mut v, "gap")
         if beside {

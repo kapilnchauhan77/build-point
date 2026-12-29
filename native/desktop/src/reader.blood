@@ -23,6 +23,9 @@ priv struct Reader {
     writable: bool = false
     saved: str = ""
     just_saved: bool = false
+    // Running a check requires leaving this reader. Remember a confirmed
+    // save across edits and undo even after the transient badge clears.
+    saved_in_reader: bool = false
     thread: u64 = 0
     message: u64 = 0
     shared: bool = false

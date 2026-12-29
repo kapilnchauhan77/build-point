@@ -304,6 +304,10 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     }
     v.key(.Char('k'), mods, .Palette)
     v.key(.Char('n'), mods, .NewThread(s.project))
+    if agent_tab_scope(s) {
+        v.key(.Char('1'), mods, agent_tab_action(s, "claude"))
+        v.key(.Char('2'), mods, agent_tab_action(s, "codex"))
+    }
     if cut_available(s) {
         v.key(.Char('d'), ui.Mods { cmd: true, shift: true },
             .UseCut { thread: s.thread, ticket: s.editor.cut.ticket })

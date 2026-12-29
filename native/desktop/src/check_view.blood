@@ -93,7 +93,9 @@ priv fn check_ready_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32)
         // Reuse the hint row even on short screens. Status icons never
         // take a line away from the exact command or change its contents.
         v.row("details", ui.Box { h: .Fixed(18.0), align: .Center, gap: 8.0 }) { mut v =>
-            mark_strip(mut v, s.recent_command.marks, width >= 575.0 || s.recent_command.marks.len() == 1, 18.0)
+            let marks = s.recent_command.marks
+            mark_strip(mut v, marks, width >= 640.0 || marks.len() == 1, 18.0, false,
+                if marks.len() == 1 { "Last run" } else { "Past runs" })
             gap(mut v, "space")
             label(mut v, "plan", if compact { "Next run ↓" } else { "Next run · Folder and arguments ↓" },
                 12.5, MUTED, ui.FACE_MEDIUM)
@@ -146,7 +148,10 @@ priv fn check_busy(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
     }
     if preparing {
         let _ = repeat_summaries(s, mut v, width, height - 100.0, repeat_count(s))
-        if repeat_project_marks(s) { mark_strip(mut v, s.recent_command.marks, width >= 400.0) }
+        if repeat_project_marks(s) {
+            let marks = s.recent_command.marks
+            mark_strip(mut v, marks, width >= 400.0, 27.0, false, if marks.len() == 1 { "Last run" } else { "Past runs" })
+        }
         help(mut v, "intro", "Resolving the program. This run still needs your approval.")
         return
     }

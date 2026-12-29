@@ -1,0 +1,116 @@
+namespace studio
+
+priv fn partial_scan() -> wire.ProjectResponse {
+    wire.ProjectResponse { ok: true, git: true, partial: true,
+        note: "Some files or line counts are unavailable within local review limits." }
+}
+
+test "partial scan keeps the filter and draft and sends one fresh request per explicit action" {
+    let s = sample_project(true)
+    s.draft = "Unsent question"
+    event(mut s, .Browse(.Switch(true)))
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(partial_scan()))
+    assert empty_listing(s.files) == "Scan incomplete" && can_scan_again(s)
+    let old = s.file_stamp
+    event(mut s, .Browse(.Filter("unit-2499")))
+    event(mut s, .Browse(.ScanAgain(old)))
+    assert s.files.queued.op.is_empty() && empty_listing(s.files) == "Scan incomplete"
+    let stamp = s.file_stamp
+    event(mut s, .Browse(.ScanAgain(stamp)))
+    let task = configure(s, "browse")
+    let q = s.files.queued
+    assert q.op == "status" && q.query == "unit-2499" && q.start == 1 && q.project == s.project
+    assert q.path.is_empty() && q.text.is_none() && q.version.is_empty() && !can_scan_again(s)
+    event(mut s, .Browse(.ScanAgain(stamp)))
+    assert current_browse(s, task)
+    let found = wire.ProjectResponse { ok: true, git: true, total: 1, files: [
+        wire.ProjectFile { path: "src/unit-2499.txt", status: "modified", unstaged: true }] }
+    browse_reply(mut s, task, std.json.encode(found))
+    assert !can_scan_again(s) && file_indices(s.files) == [0u64] && s.files.filter == "unit-2499"
+    event(mut s, .Browse(.ScanAgain(s.file_stamp)))
+    assert s.page == .Files && s.files.queued.op.is_empty() && s.pending.op.is_empty() && s.draft == "Unsent question"
+}
+
+test "partial scan distinguishes a clean result and unavailable Git and cannot replay a write" {
+    let s = sample_project(true)
+    event(mut s, .Browse(.Switch(true)))
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(wire.ProjectResponse { ok: true, git: true }))
+    assert !can_scan_again(s) && empty_listing(s.files) == "No changes"
+    s.files.data = wire.ProjectResponse { ok: true, partial: true }
+    assert !can_scan_again(s) && empty_listing(s.files) == "Git changes unavailable"
+    s.files.data = partial_scan()
+    s.token = "guest"
+    assert !can_scan_again(s)
+    s.token = ""
+    s.remote = "peer"
+    assert !can_scan_again(s)
+    s.remote = ""
+    s.deferred_archive = true
+    assert !can_scan_again(s)
+    let file = sample_file(true)
+    event(mut file, .BeginEdit(file.serial))
+    code_replace(mut file.reader.buffer, ui.FieldSelection {}, "//")
+    file.files.data = partial_scan()
+    event(mut file, .Browse(.ScanAgain(file.file_stamp)))
+    assert file_dirty(file) && file.files.queued.op.is_empty() && file.reader.buffer.doc.text() == "//hello\n"
+}
+
+test "partial scan retries an empty group in its original mode and keeps the open selection" {
+    let s = review_sample()
+    s.draft = "Keep this"
+    event(mut s, .Browse(.Filter("day/")))
+    event(mut s, .Browse(.ReviewAll(s.file_stamp)))
+    let partial = partial_scan()
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(partial))
+    assert s.page == .Files && can_scan_again(s) && s.notice == partial.note
+    event(mut s, .Browse(.ScanAgain(s.file_stamp)))
+    assert s.files.queued.op == "review" && s.files.queued.query == "day/"
+    let page = group_sample()
+    page.total = 4
+    page.next = 3
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(page))
+    assert multi_diff(s.reader) && !can_scan_again(s)
+    let serial = s.serial
+    let text = s.reader.buffer.doc.to_str()
+    s.reader.buffer.range = ui.FieldSelection { anchor: 14, caret: 5 }
+    for mode in ["staged", "combined"] {
+        let start = if mode == "combined" { 3u64 } else { 1u64 }
+        event(mut s, .Browse(.Compare { mode: mode.clone(), start }))
+        browse_reply(mut s, configure(s, "browse"), std.json.encode(partial))
+        assert can_scan_again(s) && s.page == .Reader && s.serial == serial && s.notice == partial.note
+        let stamp = s.file_stamp
+        event(mut s, .Browse(.ScanAgain(stamp)))
+        assert s.files.queued.mode == mode && s.files.queued.start == start && s.files.queued.query == "day/"
+        assert s.reader.buffer.doc.text() == text && s.reader.buffer.range.anchor == 14 && s.reader.buffer.range.caret == 5
+        let clean = wire.ProjectResponse { ok: true, git: true }
+        browse_reply(mut s, configure(s, "browse"), std.json.encode(clean))
+        assert s.notice == "No changes in that comparison." && !can_scan_again(s)
+        event(mut s, .Browse(.ScanAgain(stamp)))
+        assert s.files.queued.op.is_empty() && s.draft == "Keep this" && s.serial == serial
+    }
+    event(mut s, .Browse(.Compare { mode: "combined", start: 1 }))
+    let unavailable = wire.ProjectResponse { ok: true, note: "This project has no Git history." }
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(unavailable))
+    assert s.notice == unavailable.note && !can_scan_again(s) && s.reader.buffer.doc.text() == text
+}
+
+test "partial scan fits a narrow file list and Enter on Scan again does not open a result" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 941.0] {
+            let s = review_sample()
+            s.files.data = partial_scan()
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            let bar = chat_id().child("scan")
+            let button = bar.child("scan-again")
+            let .Some(note) = w.rect_of(bar.child("note")) else { assert false; return }
+            let .Some(btn) = w.rect_of(button) else { assert false; return }
+            assert note.x >= 0.0 && note.right() <= btn.x && btn.right() <= width && btn.h == 28.0
+            w.input_with(mut s, .Focus { id: button }, draft_scene_draw, draft_scene_dispatch)
+            w.input_with(mut s, .Key { key: .Enter }, draft_scene_draw, draft_scene_dispatch)
+            assert s.files.queued.op == "status" && s.files.open_after == 0 && s.page == .Files
+        }
+    }
+}

@@ -1,0 +1,59 @@
+namespace studio
+
+priv fn tab_delivery_hint(s: State, name: str, id: u64) -> str {
+    if id == 0 || id != s.thread || s.page != .Chat || s.targets.contains(name) { return "" }
+    if s.targets.is_empty() { "Note only" } else { "See agents" }
+}
+
+// The two targets stay in the same order, outside the scrolling tree.
+// The full thread name and Share button remain in the regular list.
+priv fn agent_tab_view(s: State, mut v: ui.View<Msg>, name: str, width: f32, key: str) {
+    let id = agent_tab_id(s, name)
+    let delivery = tab_delivery_hint(s, name, id)
+    let chosen = id != 0 && id == s.thread && s.page == .Chat && delivery.is_empty()
+    let caption = agent_label(name)
+    let alias = tab_login(s, name)
+    let login = if alias.is_empty() { "Default" } else { "@$alias" }
+    let compact = v.height() < 645.0
+    let create = "New $caption thread · $login"
+    let project = project_name(s, s.project)
+    let thread = if id == 0 { "New thread" } else { thread_name(s, id) }
+    let hot = hovered(mut v, name)
+    let tone: Tone = if chosen { .Active } else { .Plain }
+    let style = button_style(mut v, tone, !chosen)
+    let label_width = width - (if id == 0 { 12.0 } else { 31.0 })
+    let title = if !delivery.is_empty() { delivery.clone() } else if hot { shortcut(key) } else { thread.clone() }
+    let face = message_face(title, ui.FACE_REGULAR)
+    let hint = fitted(mut v, title, label_width, 11.5, face)
+    let height = if compact { 35.0 } else { 50.0 }
+    v.row(name, ui.Box { style, w: .Fixed(width), h: .Fixed(height), align: .Center }) { mut v =>
+        v.col("open", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets.xy(6.0, 0.0),
+            justify: .Center }) { mut v =>
+            v.row("label", ui.Box { align: .Center, gap: 4.0, h: .Fixed(17.0) }) { mut v =>
+                icon(mut v, "mark", agent_icon(name), 13.0, agent_color(name))
+                label(mut v, "provider", caption, 12.5, foreground(tone), ui.FACE_SEMIBOLD)
+                if id == 0 {
+                    gap(mut v, "stretch")
+                    icon(mut v, "new", "plus", 13.0, MUTED)
+                }
+            }
+            let ink = if !delivery.is_empty() { WARNING } else if chosen { PRIMARY } else { MUTED }
+            if !compact { label(mut v, "thread", hint, 11.5, ink, face) }
+        }
+        let action = if id == 0 { create.clone() } else { "Open $caption thread · $thread" }
+        let detail = if delivery.is_empty() { "" } else { " · $delivery" }
+        click(mut v, "$action · $project · ${shortcut(key)}$detail", agent_tab_action(s, name), chosen)
+        if id != 0 {
+            icon_button(mut v, "new", "plus", "$create · $project", agent_tab_action(s, name, true),
+                .Quiet, 23.0, 13.0)
+        }
+    }
+}
+
+priv fn agent_tabs_view(s: State, mut v: ui.View<Msg>, width: f32) {
+    let half = (width - 6.0) / 2.0
+    v.row("agent-tabs", ui.Box { gap: 6.0, align: .Center, h: .Hug }) { mut v =>
+        agent_tab_view(s, mut v, "claude", half, "1")
+        agent_tab_view(s, mut v, "codex", half, "2")
+    }
+}

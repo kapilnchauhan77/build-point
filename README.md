@@ -28,7 +28,13 @@ Use a disposable project to try this preview. Keep backups of important work. Th
 
 ## Write a prompt and read code
 
-At the bottom of a long reply, look for **You wrote** and choose **Read** to reopen your previous message. Press Escape to return to the same draft. This appears in a local owner thread when your sent message immediately precedes the reply. In a conversation with several agents, that order alone cannot tell you which request started the job.
+**Switch between Claude and Codex.** The two buttons below the project list stay in the same order as messages arrive. Use **Ctrl+1** for Claude and **Ctrl+2** for Codex, or Command on macOS. The first use starts a private thread with a suggested name. The plus button starts another one. Check the selected login and permissions in the composer before sending. Creating or opening a thread does not run an agent.
+
+Sending to Claude or Codex alone updates that provider’s shortcut for the current project. A multi-agent send leaves both shortcuts in place. The local shortcut file holds up to 32 project, provider and thread references. It contains no messages or account names. Guests stay in the conversation that the host shared.
+
+Each thread has its own draft, login and recipients. Wait for the thread title to change before typing. If you edit the original prompt or file while the new thread opens, Build Point keeps you in the original thread. Select the shortcut again when you’re ready. If you start typing before a saved draft loads, check the selected agents. **Note only** means sending will post a message without running an agent. People in a shared thread can read posted notes.
+
+At the bottom of a long reply, **You wrote** previews the first line of your last message. Choose **Read** to see the full text and press Escape to return to the same draft. The preview appears in a local owner thread when your sent message immediately precedes the reply. In a conversation with several agents, that order alone cannot tell you which request started the job.
 
 **Closing the desktop with unsaved work**
 
@@ -112,6 +118,7 @@ After running a local check, choose **Review rerun** to see the command and fold
 
 | Shortcut on Linux | Action |
 | --- | --- |
+| Ctrl+1, Ctrl+2 | Open the Claude or Codex thread in this project, starting a blank one if needed |
 | Ctrl+L, Ctrl+E, Ctrl+P | Focus the prompt, toggle the expanded editor, preview the message |
 | Ctrl+[ in chat | Return to the previous local thread |
 | Ctrl+Shift+R in chat | Prepare a parallel thread with read-only agents |
@@ -145,6 +152,8 @@ In a reader, try `24`, `24:5` or `24-31` in **Go to line**. In a diff, use a new
 Owner drafts are stored locally by thread. They can include code and account names. After a normal restart, Build Point returns to the last explicitly selected local thread if it is still active. It matches project and thread IDs even if two titles are identical. Only sent messages enter the shared thread. Guest drafts stay in memory. Prompts accept up to 65,536 UTF-8 bytes.
 
 File browsing and edits belong to the owner. Changes to another copy of a file can block a save. Copy any unsaved edits before reloading. The [file review guide](native/project/README.md) explains which paths, Git layouts and file types are supported. Check all excerpts for sensitive data before sending them.
+
+An incomplete scan can omit changes even if the list is empty. Use **Scan again** to repeat the review with the same filter. A file can remain unavailable if it exceeds a limit. **Before edits** and **Before save** mark earlier check results. To test the saved version, review the command and choose **Run**. A command can pass without covering every line.
 
 ## Connect another computer
 

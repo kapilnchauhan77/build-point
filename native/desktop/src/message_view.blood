@@ -161,7 +161,7 @@ priv fn history_message(s: State, mut v: ui.View<Msg>, line: wire.Line, prepared
                 command_button(mut v, "more", "maximize-2", action, .Detail(line.id), .Active, .Hug, 32.0)
             }
             if prepared.earlier is .Some(index) {
-                earlier_button(s, mut v, index, line.id, prepared.width - prepared.indent)
+                earlier_button(s, mut v, index, line.id, prepared.width - prepared.indent, prepared.earlier_extra)
             }
         }
     }

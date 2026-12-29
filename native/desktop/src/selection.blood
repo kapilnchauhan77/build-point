@@ -138,8 +138,7 @@ priv fn transcript_input(s: State, width: f32, viewport: f32, metrics: TextWidth
             for n in 0..w.rows.len() {
                 let line = s.snapshot.lines[w.first + n]
                 let row = w.rows[n]
-                let extra = if row.earlier.is_some() { EARLIER_EXTRA } else { 0.0 }
-                let inside = e.y >= top + MSG_HEAD && e.y < top + row.height - MSG_AFTER - extra
+                let inside = e.y >= top + MSG_HEAD && e.y < top + row.height - MSG_AFTER - row.earlier_extra
                 if (clicks > 0 && inside) || (clicks == 0 && line.id == previous.id) {
                     e.y -= top + MSG_HEAD
                     return selection_motion(previous, line, row, metrics, e, clicks)

@@ -6,7 +6,14 @@ namespace point
 priv fn fork_draft(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
     if q.project == 0 || q.draft_version != 0 || !q.token.is_empty() || !q.client.is_empty() || q.write ||
         !q.session.is_empty() || !q.agent.is_empty() || !q.account.is_empty() { fail .Invalid }
-    if q.body.trim().is_empty() || q.body.len() > wire.PROMPT_LIMIT || q.body.contains("\0") { fail .Body }
+    if q.op == "agent_draft" {
+        // A provider shortcut starts blank. The source only scopes the project.
+        // targets() checks that any supplied login belongs to the one recipient.
+        if !q.body.is_empty() || q.resume_draft || q.line != 0 || q.before != 0 || q.after != 0 ||
+            q.job != 0 || q.grant != 0 || q.ttl != 0 || !q.path.is_empty() || !q.name.is_empty() ||
+            !q.role.is_empty() || !q.lease.is_empty() || !q.error.is_empty() { fail .Invalid }
+        if q.agents.len() != 1 || (q.agents[0] != "claude" && q.agents[0] != "codex") { fail .Agent }
+    } else if !body_ok(q.body, wire.PROMPT_LIMIT) { fail .Body }
     if q.thread != 0 {
         require_open(db, q.thread)?
         let _ = one(db, "SELECT id FROM threads WHERE id=? AND project=?", ["${q.thread}", "${q.project}"])?

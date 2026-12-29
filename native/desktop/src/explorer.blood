@@ -17,6 +17,7 @@ priv struct Explorer {
     start: u64 = 1
     cursor: u64 = 0
     queued: wire.ProjectRequest = wire.ProjectRequest {}
+    retry_group: Option<ReviewRetry> = .None
     waiting: bool = false
     refresh: bool = false
     recall: bool = false
@@ -24,6 +25,7 @@ priv struct Explorer {
 
 priv enum FileAction {
     ReviewAll { stamp: u64 }
+    ScanAgain { stamp: u64 }
     SingleDiff { serial: u64, index: u64 }
     FindUses { pick: UseSelection }
     Search, MatchCase, PathFilter { text: str }
@@ -51,6 +53,7 @@ priv fn stop_browse(mut s: State) {
     if s.aux.queued == "browse" { s.aux.queued = "" }
     s.file_stamp += 1
     s.files.queued = wire.ProjectRequest {}
+    s.files.retry_group = .None
     s.files.waiting = false
     s.files.prefer_other_file = false
     s.files.recall = false
@@ -86,6 +89,23 @@ priv fn start_files(mut s: State, changes: bool) {
     load_files(mut s, 1)
 }
 
+priv fn partial_listing(files: Explorer) -> bool {
+    !files.searching && files.data.ok && files.data.partial && (!files.changes || files.data.git)
+}
+
+// Retry only a listing or the grouped comparison that came back empty.
+// Never replay an arbitrary helper request or open a row on its arrival.
+priv fn can_scan_again(s: State) -> bool {
+    if !file_scope(s) || !local_project_labels(s) || s.deferred_archive || s.files.searching ||
+        s.files.waiting || !s.files.queued.op.is_empty() || !s.aux.queued.is_empty() || s.aux.running ||
+        s.resume_after.is_some() { return false }
+    if s.files.retry_group.is_some() {
+        if s.page == .Files { return can_review_files(s) }
+        return s.files.changes && !has_reference(s) && multi_diff(s.reader) && reader_allowed(s, s.serial)
+    }
+    s.page == .Files && partial_listing(s.files)
+}
+
 priv fn open_file_row(mut s: State, slot: u64, stamp: u64) {
     if !file_scope(s) || s.page != .Files || s.file_stamp != stamp { return }
     if s.files.searching {
@@ -109,6 +129,16 @@ priv fn open_file_row(mut s: State, slot: u64, stamp: u64) {
 
 priv fn file_action(mut s: State, move action: FileAction, mut cmds: ui.Cmds<Msg>) {
     if !file_scope(s) { return }
+    if action is .ScanAgain { stamp } {
+        if stamp != s.file_stamp || !can_scan_again(s) { return }
+        s.files.open_after = 0
+        if s.files.retry_group is .Some(retry) {
+            let mode = retry.mode.clone()
+            let start = retry.start
+            request_group(mut s, mode, start)
+        } else { load_files(mut s, 1) }
+        return
+    }
     if action is .ReviewAll { stamp } {
         if stamp == s.file_stamp && can_review_files(s) { request_group(mut s, "combined", 1) }
         return

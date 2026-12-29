@@ -53,12 +53,30 @@ priv fn file_row_view(s: State, mut v: ui.View<Msg>, file: wire.ProjectFile, i: 
     click(mut v, file.path, .Browse(.Row { slot: i, stamp: s.file_stamp }), chosen)
 }
 
+priv fn scan_again_button(mut v: ui.View<Msg>, stamp: u64, compact: bool = false) {
+    if compact {
+        icon_button(mut v, "scan-again", "refresh-cw", "Scan again", .Browse(.ScanAgain(stamp)), .Plain, 28.0)
+    } else {
+        command_button(mut v, "scan-again", "refresh-cw", "Scan again", .Browse(.ScanAgain(stamp)), .Plain, .Hug, 28.0, true)
+    }
+    v.on_key(.Enter, ui.Mods {}, .Browse(.ScanAgain(stamp)))
+}
+
+priv fn empty_listing(files: Explorer) -> str {
+    if !files.data.ok { return "No files to show" }
+    if files.changes && !files.data.git { return "Git changes unavailable" }
+    if partial_listing(files) { return "Scan incomplete" }
+    if !files.filter.is_empty() { return "No matches" }
+    if files.changes { "No changes" } else { "No visible files" }
+}
+
 priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
     if !file_scope(s) { return }
     let files = s.files
     let data = files.data
     let changed = files.changes
     let loading = !files.queued.op.is_empty() || files.waiting
+    let partial = partial_listing(files)
     let matches = file_indices(files)
     let n = matches.len()
     let target = file_position(files)
@@ -84,8 +102,10 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
         if changed && data.git && width > 510.0 {
             let branch = fitted(mut v, data.branch, width - 543.0, 13.0, ui.FACE_MEDIUM)
             if !branch.is_empty() { label(mut v, "branch", branch, 13.0, MUTED, ui.FACE_MEDIUM) }
-            label(mut v, "added", "+$added", 13.0, PRIMARY, ui.FACE_MONO)
-            label(mut v, "removed", "−$removed", 13.0, DANGER, ui.FACE_MONO)
+            if !partial {
+                label(mut v, "added", "+$added", 13.0, PRIMARY, ui.FACE_MONO)
+                label(mut v, "removed", "−$removed", 13.0, DANGER, ui.FACE_MONO)
+            }
         } else if !changed && width > 565.0 {
             icon(mut v, "private", "lock", 14.0, SUBTLE)
             label(mut v, "scope", "Only you can browse files", 12.5, SUBTLE)
@@ -103,12 +123,24 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
         v.on_key(.Enter, ui.Mods {}, .Browse(.Activate))
         if !files.filter.is_empty() { icon_button(mut v, "clear", "x", "Clear filter", .Browse(.Filter("")), .Quiet) }
     }
-    if !data.note.is_empty() { help(mut v, "note", data.note) }
+    if partial {
+        v.row("scan", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+            let hint = if changed { "Some files or counts may be missing." } else { "Some files may be missing." }
+            let note = if data.note.is_empty() { hint.clone() } else { data.note.clone() }
+            let text = fitted(mut v, if width < 610.0 { hint.clone() } else { note.clone() }, width - 138.0, 12.5)
+            label(mut v, "note", text, 12.5, WARNING)
+            v.describe(0u8, note)
+            gap(mut v, "space")
+            if files.retry_group.is_none() && can_scan_again(s) { scan_again_button(mut v, s.file_stamp) }
+        }
+    } else if !data.note.is_empty() { help(mut v, "note", data.note) }
     let paged = data.next > 0 || files.start > 1
     v.row("summary", ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0 }) { mut v =>
         let count = if total == 1 { "1 file" } else { "$total files" }
         let status = if loading { "Reading project…" }
+            else if partial && n == 0 { "Partial results" }
             else if paged && n > 0 { "${files.start}–${files.start + n - 1} of $count" }
+            else if partial { "$count found" }
             else { count.clone() }
         label(mut v, "count", status, 12.5, MUTED, ui.FACE_MEDIUM)
         if paged && !loading {
@@ -121,7 +153,9 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
             }
         }
         gap(mut v, "space")
-        if can_review_files(s) {
+        if files.retry_group.is_some() && can_scan_again(s) {
+            scan_again_button(mut v, s.file_stamp)
+        } else if can_review_files(s) {
             if width >= 600.0 {
                 label(mut v, "keys", "Enter to open one file", 12.5, SUBTLE)
             }
@@ -159,14 +193,11 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
         v.col("empty", ui.Box { h: .Fill, gap: 11.0, align: .Center, justify: .Center }) { mut v =>
             if !loading {
                 let filtered = !files.filter.is_empty()
-                let none = if !data.ok { "No files to show" } else if filtered { "No matches" }
-                    else if changed && data.git && !data.partial { "No changes" }
-                    else if changed { "No changes available" } else { "No visible files" }
                 icon(mut v, "icon", if filtered { "search" } else { "folder-open" }, 26.0, MUTED)
-                title(mut v, "heading", none, 17.0)
+                title(mut v, "heading", empty_listing(files), 17.0)
                 if filtered {
                     command_button(mut v, "clear", "x", "Clear filter", .Browse(.Filter("")), .Quiet)
-                } else if !changed {
+                } else if !changed && !partial {
                     help(mut v, "why", "Hidden, ignored and private files are excluded.")
                 }
             }
@@ -175,7 +206,7 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
     }
     let height = std.num.max(45.0, v.height() - 247.0 - (if has_reference(s) { 48.0 } else { 0.0 })
         - (if s.notice.is_empty() { 0.0 } else { 47.0 })
-        - (if data.note.is_empty() { 0.0 } else { 40.0 }))
+        - (if data.note.is_empty() && !partial { 0.0 } else { 40.0 }))
     let rows = std.num.max(1u64, (height / 47.0).to_u64())
     let first = (files.cursor / rows) * rows
     // Limit live UI nodes to the visible keyboard page and the following

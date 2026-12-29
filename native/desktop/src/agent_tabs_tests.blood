@@ -1,0 +1,266 @@
+namespace studio
+
+priv fn tab_session() -> State {
+    let catalog = visit_catalog()
+    catalog.projects[0].path = "/sample"
+    catalog.threads.push(wire.Thread { project: 3, id: 11, title: "Review" })
+    State { project: 3, thread: 8, live: true, reload: false, catalog: move catalog,
+        me: "Pat", accounts: ["codex/team", "claude/two"], providers: ["codex", "claude"],
+        codex: "team", claude: "two", provider_check: true,
+        snapshot: wire.Response { ok: true, project: 3, thread: 8, role: "owner" } }
+}
+
+test "agent tabs • a fresh thread stores one account and keeps the source draft private" {
+    let s = tab_session()
+    compose_edit(mut s, 8, .Insert("unsent project plan"))
+    let fresh = agent_tab_action(s, "codex")
+    event(mut s, fresh.clone())
+    assert s.thread == 8 && s.draft == "unsent project plan" && s.pending.op == "agent_draft"
+    assert s.pending.agents == ["codex"] && s.pending.body.is_empty() && s.pending.title == "Codex 3"
+    let q = next_request(mut s, 1)
+    assert q.thread == 8 && q.project == 3 && q.codex_account == "team" && q.claude_account.is_empty()
+    let reply = wire.Response { ok: true, project: 3, thread: 25, draft_version: 1 }
+    assert receive(mut s, q, move reply, 2)
+    assert s.thread == 25 && s.draft.is_empty() && s.targets == ["codex"] && s.codex == "team"
+    assert s.pending.op.is_empty() && verifying_fork(s) && s.reload
+    s.catalog.threads.push(wire.Thread { project: 3, id: 25, title: "Codex 3" })
+    assert agent_tab_id(s, "codex") == 25 && agent_tab_id(s, "claude") == 0
+    event(mut s, .Open { id: 8, project: 3 })
+    assert s.draft == "unsent project plan" && s.targets.is_empty()
+    event(mut s, move fresh)
+    assert s.thread == 8 && s.pending.op.is_empty()
+}
+
+test "agent tabs • stable identity across matching titles and reordering preserves both private edits" {
+    let s = tab_session()
+    remember_agent_tab(mut s, "claude", Visit { project: 3, thread: 8 })
+    remember_agent_tab(mut s, "codex", Visit { project: 3, thread: 11 })
+    s.targets = ["claude"]
+    compose_edit(mut s, 8, .Insert("private A"))
+    let action = agent_tab_action(s, "codex")
+    s.catalog.threads.reverse()
+    event(mut s, move action)
+    assert s.thread == 11 && s.targets.is_empty() && s.draft.is_empty()
+    let request = next_request(mut s, 1)
+    assert request.op == "read" && request.thread == 11 && request.resume_draft
+    assert receive(mut s, request, wire.Response { ok: true, thread: 11, project: 3, role: "owner",
+        draft_version: 1, draft_agents: ["codex"], codex_account: "team", draft_body: "private B" }, 2)
+    let back = agent_tab_action(s, "claude")
+    event(mut s, back)
+    assert s.thread == 8 && s.draft == "private A" && s.targets == ["claude"] && s.claude == "two"
+    let again = agent_tab_action(s, "codex")
+    event(mut s, again)
+    assert s.draft == "private B" && s.codex == "team" && s.targets == ["codex"]
+    assert s.pending.op.is_empty()
+}
+
+test "agent tabs • no stale or cross-project actions, including missing login, guests and preedit" {
+    for changed in 0..9 {
+        let s = tab_session()
+        let action = agent_tab_action(s, "claude")
+        if changed == 0 { s.token = "guest" }
+        if changed == 1 { s.remote = "peer" }
+        if changed == 2 { s.providers = ["codex"] }
+        if changed == 3 { s.accounts = [] }
+        if changed == 4 { s.project = 4 }
+        if changed == 5 { s.editor.marked = "候" }
+        if changed == 6 { s.claude = "" }
+        if changed == 7 { s.busy = "post" }
+        if changed == 8 { s.deferred_archive = true }
+        event(mut s, move action)
+        assert s.pending.op.is_empty() && s.thread == 8
+    }
+    let s = tab_session()
+    remember_agent_tab(mut s, "codex", Visit { project: 3, thread: 11 })
+    let stale = agent_tab_action(s, "codex")
+    s.catalog.threads[2].project = 4
+    event(mut s, move stale)
+    assert s.thread == 8 && s.pending.op.is_empty()
+}
+
+test "agent tabs • a late creation keeps a changed prompt in the current thread" {
+    for mode in 0..3 {
+        let s = tab_session()
+        compose_edit(mut s, 8, .Insert("unfinished"))
+        let action = agent_tab_action(s, "codex")
+        event(mut s, move action)
+        if mode == 0 { compose_edit(mut s, 8, .Insert(" text")) }
+        let q = next_request(mut s, 1)
+        assert q.op == "agent_draft"
+        if mode == 1 { compose_edit(mut s, 8, .Insert(" text")) }
+        if mode == 2 { s.editor.marked = "候" }
+        assert receive(mut s, q, wire.Response { ok: true, project: 3, thread: 25, draft_version: 1 }, 2)
+        assert s.page == .Chat && s.thread == 8 && s.targets.is_empty() && !s.notice.is_empty()
+        if mode == 2 { assert s.editor.marked == "候" && s.draft == "unfinished" }
+        else { assert s.draft == "unfinished text" }
+        s.catalog.threads.push(wire.Thread { project: 3, id: 25, title: q.title.clone() })
+        assert agent_tab_id(s, "codex") == 25
+    }
+}
+
+test "agent tabs • a delayed response never clears a changed file, save or composition" {
+    for mode in 0..5 {
+        let s = visit_sample()
+        s.reload = false
+        event(mut s, .BeginEdit(s.serial))
+        assert !s.reader.buffer.read_only && !file_dirty(s)
+        let action = agent_tab_action(s, "claude")
+        event(mut s, move action)
+        let q = next_request(mut s, 1)
+        assert q.op == "agent_draft"
+        if mode == 0 { s.reader.saved = "before"; assert file_dirty(s) }
+        if mode == 1 { s.reader.buffer.mark = "文" }
+        if mode == 2 { s.files.queued.op = "save" }
+        if mode == 3 { s.resume_after = .Some(.Back) }
+        assert receive(mut s, q, wire.Response { ok: true, project: 8, thread: 12, draft_version: 1 }, 2)
+        if mode == 4 {
+            assert s.page == .Chat && s.thread == 12 && s.targets == ["claude"]
+        } else {
+            assert s.page == .Reader && s.thread == 4 && !s.notice.is_empty()
+            if mode == 0 { assert file_dirty(s) && s.reader.buffer.doc.text().starts_with("row") }
+            if mode == 1 { assert s.reader.buffer.mark == "文" }
+            if mode == 2 { assert saving_file(s) }
+            if mode == 3 { assert s.resume_after.is_some() }
+        }
+    }
+}
+
+test "agent tabs • a marked source blocks existing and fresh tabs" {
+    let s = visit_sample()
+    s.reload = false
+    s.catalog.threads.push(wire.Thread { project: 8, id: 12, title: "Codex 2" })
+    remember_agent_tab(mut s, "codex", Visit { project: 8, thread: 12 })
+    s.reader.buffer.mark = "文"
+    for name in ["codex", "claude"] {
+        let action = agent_tab_action(s, name)
+        event(mut s, move action)
+        assert s.page == .Reader && s.thread == 4 && s.reader.buffer.mark == "文" && s.pending.op.is_empty()
+    }
+}
+
+test "file check • request the same screen privacy for an inline diagnostic as its parent" {
+    let s = file_check_sample()
+    assert s.page == .Reader && private_window(s)
+    assert !private_window(visit_sample())
+    for page in [Page.Share, .Join, .Accounts, .Mobile, .Checks] {
+        assert private_window(State { page })
+    }
+}
+
+test "agent tabs • identifiers only, canonical preference and archive pruning" {
+    let s = tab_session()
+    remember_agent_tab(mut s, "codex", Visit { project: 3, thread: 8 })
+    remember_agent_tab(mut s, "claude", Visit { project: 4, thread: 9 })
+    let text = tab_preferences(s.agent_tabs)
+    assert text == "codex 3 8\nclaude 4 9\n"
+    assert tab_preferences(parse_agent_tabs(text)) == text
+    for invalid in ["codex 0 8\n", "claude 4 9", "review 4 9\n", "codex 4 9\ncodex 4 10\n",
+                     "codex 3 8\nclaude 3 8\n", "codex 8 4 extra\n", "codex 3 8\n\n"] {
+        assert parse_agent_tabs(invalid).is_empty()
+    }
+    assert agent_tab_id(s, "claude") == 0 && agent_tab_id(s, "codex") == 8
+    let catalog = visit_catalog()
+    catalog.threads[0].id = 37
+    apply_catalog(mut s, move catalog)
+    assert tab_preferences(s.agent_tabs) == "claude 4 9\n"
+}
+
+test "agent tabs • a thread shortcut never promises a send to an unselected provider" {
+    let s = tab_session()
+    assert tab_delivery_hint(s, "codex", 8) == "Note only"
+    assert tab_delivery_hint(s, "codex", 11).is_empty()
+    s.targets = ["claude"]
+    assert tab_delivery_hint(s, "codex", 8) == "See agents"
+    s.targets.push("codex")
+    assert tab_delivery_hint(s, "codex", 8).is_empty()
+}
+
+test "agent tabs • stale windows merge separate shortcuts and retry a busy lock" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-tab-windows")?
+        defer tmp.close_quiet()
+        let home = tmp.join("profile")?
+        position_home(home)?
+        let a = tab_session()
+        let b = tab_session()
+        a.profile = home.clone()
+        b.profile = home.clone()
+        load_agent_tabs(mut a)
+        load_agent_tabs(mut b)
+        remember_agent_tab(mut a, "codex", Visit { project: 3, thread: 8 })
+        remember_agent_tab(mut b, "claude", Visit { project: 4, thread: 9 })
+        let held = std.sys.Fs.lock_path(std.path.join(home, "agent-threads"))?
+        save_agent_tabs(mut a)
+        held.release()
+        assert a.tabs_changed && read_preference(home, "agent-threads").is_empty()
+        save_agent_tabs(mut a)
+        save_agent_tabs(mut b)
+        assert read_preference(home, "agent-threads") == "codex 3 8\nclaude 4 9\n"
+        load_agent_tabs(mut a)
+        load_agent_tabs(mut b)
+        remember_agent_tab(mut a, "codex", Visit { project: 3, thread: 11 })
+        save_agent_tabs(mut a)
+        remember_agent_tab(mut b, "claude", Visit { project: 4, thread: 14 })
+        save_agent_tabs(mut b)
+        assert read_preference(home, "agent-threads") == "codex 3 11\nclaude 4 14\n"
+    }
+}
+
+test "agent tabs • only a matching single-provider owner receipt moves a tab" {
+    let s = tab_session()
+    let q = wire.Request { op: "post", project: 3, thread: 8, body: "check", client: "local", agents: ["codex"] }
+    let r = wire.Response { ok: true, thread: 8, revision: 1 }
+    confirm_agent_tab(mut s, q, r)
+    assert s.agent_tabs.is_empty()
+    s.draft = q.body.clone()
+    s.client = q.client.clone()
+    q.agents.push("claude")
+    confirm_agent_tab(mut s, q, r)
+    assert s.agent_tabs.is_empty()
+    q.agents = ["codex"]
+    confirm_agent_tab(mut s, q, r)
+    assert agent_tab_id(s, "codex") == 8 && s.tabs_changed
+    s.tabs_changed = false
+    confirm_agent_tab(mut s, q, r)
+    assert !s.tabs_changed
+    s.token = "guest"
+    q.agents = ["claude"]
+    confirm_agent_tab(mut s, q, r)
+    assert agent_tab_id(s, "claude") == 0 && !agent_tab_scope(s)
+}
+
+test "agent tabs • both provider shortcuts fit beside the tree and work with a collapsed sidebar" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 941.0, 1180.0] {
+            let s = tab_session()
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            remember_agent_tab(mut s, "claude", Visit { project: 3, thread: 8 })
+            remember_agent_tab(mut s, "codex", Visit { project: 3, thread: 11 })
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            if width > 900.0 {
+                let root = ui.key("desktop").child("window").child("sidebar")
+                let tabs = root.child("agent-tabs")
+                let .Some(a) = w.rect_of(tabs.child("claude")) else { assert false; return }
+                let .Some(b) = w.rect_of(tabs.child("codex")) else { assert false; return }
+                let .Some(tree) = w.rect_of(root.child("tree")) else { assert false; return }
+                let .Some(add) = w.rect_of(tabs.child("claude").child("new")) else { assert false; return }
+                let .Some(name) = w.rect_of(tabs.child("claude").child("open").child("label").child("provider"))
+                    else { assert false; return }
+                assert a.right() <= b.x && b.right() <= side_width(s, width) && tree.bottom() <= a.y
+                assert name.right() <= add.x && add.right() <= a.right()
+            }
+            w.input_with(mut s, .Focus { id: compose_id(8) }, draft_scene_draw, draft_scene_dispatch)
+            w.input_with(mut s, .Key { key: .Char('2'), mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+            assert s.thread == 11 && s.draft.is_empty() && s.pending.op.is_empty()
+            // A key from the old tree still carries thread 8 as its source.
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            assert w.focused() == compose_id(11)
+            w.input_with(mut s, .Key { key: .Char('1'), mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+            assert s.thread == 8 && s.pending.op.is_empty()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            assert w.focused() == compose_id(8)
+        }
+    }
+}

@@ -63,7 +63,7 @@ priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str, schema
         },
         "project" => project(db, q, root)?,
         "thread" => thread(db, q, now)?,
-        "fork_draft" => fork_draft(db, q, now)?,
+        "fork_draft" | "agent_draft" => fork_draft(db, q, now)?,
         "parallel_draft" => parallel_draft(db, q, now)?,
         "read" => {
             let result = snapshot(db, owner, q.after, now, q.before)?

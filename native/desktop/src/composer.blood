@@ -252,7 +252,8 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
             return
         }
     }
-    let focus = msg is .Open | .Send | .Quote | .QuoteMark | .Agent | .ClosePalette
+    let focus = msg is .Open | .Send | .Quote | .QuoteMark | .Agent | .ClosePalette ||
+        msg is .AgentTab { fresh: false, .. }
     let before = s.page
     let previous = s.thread
     update(mut s, move msg, mut cmds)

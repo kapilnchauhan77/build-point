@@ -5,6 +5,7 @@ namespace studio
 // or command in this sample, or add these lines to the helper's plan.
 priv struct CheckSource {
     visit: u64 = 0
+    saved_since_run: bool = false
     first: u64 = 0
     focus: u64 = 0
     column: u64 = 0
@@ -17,7 +18,7 @@ priv fn saved_check_source(s: State) -> CheckSource {
         !file_check_idle(s) || hidden_format(s.reader.path) { return CheckSource {} }
     let at = code_index(b.rows, b.range.caret)
     let first = if at > 0 { at - 1 } else { 0u64 }
-    let sample = CheckSource { visit: s.serial, first: first + 1, focus: at + 1 }
+    let sample = CheckSource { visit: s.serial, first: first + 1, focus: at + 1, saved_since_run: s.reader.saved_in_reader }
     for i in first..std.num.min(at + 2, b.rows.len()) {
         let row = b.rows[i]
         if row.end - row.start > 320 { return CheckSource {} }
@@ -76,7 +77,8 @@ priv fn check_source_view(s: State, mut v: ui.View<Msg>, width: f32, room: f32) 
     if !tail.is_empty() { h += REPEAT_LINE }
     let style = fill(mut v, PANEL, 8.0)
     v.col("source", ui.Box { style, h: .Fixed(h), pad: ui.Insets.xy(10.0, 3.0) }) { mut v =>
-        let heading = fitted(mut v, "Saved snapshot · $name", width - 28.0, 12.5, ui.FACE_SEMIBOLD)
+        let when = if c.saved_since_run { "Saved since last run" } else { "Saved snapshot" }
+        let heading = fitted(mut v, "$when · $name", width - 28.0, 12.5, ui.FACE_SEMIBOLD)
         v.row("heading", ui.Box { h: .Fixed(REPEAT_LINE), align: .Center }) { mut v =>
             label(mut v, "file", heading, 12.5, MUTED, ui.FACE_SEMIBOLD)
         }

@@ -90,13 +90,13 @@ priv fn cut_available(s: State) -> bool {
         (s.page == .Chat || (s.page == .Thread && s.handoff.project == 0))
 }
 
-priv fn side_title(s: State) -> str {
+priv fn side_title(s: State, prefix: str = "Side note") -> str {
     let number = 1u64
     for thread in s.catalog.threads {
         if thread.project == s.project { number += 1 }
     }
     loop {
-        let title = "Side note $number"
+        let title = "$prefix $number"
         let taken = for thread in s.catalog.threads {
             if thread.project == s.project && thread.title == title { break true }
         } else { false }

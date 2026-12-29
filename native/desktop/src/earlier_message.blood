@@ -1,8 +1,8 @@
 namespace studio
 
-// Use the existing space below the text, plus one line, for a 28 pt target.
-// Keep the same height in windowing, scrolling and text selection.
+// Use the existing space below the text for part of the 28 pt target.
 priv const EARLIER_EXTRA: f32 = 20.0
+priv const EARLIER_LINE: f32 = 17.0
 
 // Neighboring lines are chronological. They do not establish which task
 // produced a reply. Never cross another author or search beyond this page.
@@ -23,7 +23,8 @@ priv fn transcript_row(s: State, index: u64, width: f32, metrics: TextWidths) ->
         !row.excerpt && has_earlier_message(s, index) {
         // Only the current paint pass uses the index. Events carry stable IDs.
         row.earlier = .Some(index-1)
-        row.height += EARLIER_EXTRA
+        row.earlier_extra = earlier_extra(s.snapshot.lines[index-1].body, width - row.indent, metrics)
+        row.height += row.earlier_extra
     }
     row
 }
@@ -31,7 +32,10 @@ priv fn transcript_row(s: State, index: u64, width: f32, metrics: TextWidths) ->
 // Bound shaping work even for a full-size prompt with no word breaks.
 // Leave controls and bidirectional overrides out of the clickable label.
 priv fn earlier_excerpt(text: str) -> str {
-    let cap = ui.doc.boundary(text, std.num.min(240u64, text.len()), .Before)
+    // One extra scalar is enough to see a cluster crossing the cap. Even
+    // a single pathological cluster must not make us scan the whole prompt.
+    let look = std.text.floor_char_boundary(text, std.num.min(244u64, text.len()))
+    let cap = ui.doc.boundary(text[0..look], 240, .Before)
     let first = text[0..cap]
     let end = line_end(first, 0)
     let sample = first[0..without_cr(first, 0, end)].trim()
@@ -39,7 +43,53 @@ priv fn earlier_excerpt(text: str) -> str {
     if end < text.len() { "$sample…" } else { sample.clone() }
 }
 
-priv fn earlier_button(s: State, mut v: ui.View<Msg>, index: u64, following: u64, width: f32) {
+// The same metrics travel with wheel and selection input. Reserve the
+// second line only if needed, keeping the compact window's single line.
+priv fn earlier_extra(text: str, width: f32, metrics: TextWidths) -> f32 {
+    if metrics.window_h < 560.0 { return EARLIER_EXTRA }
+    let sample = earlier_excerpt(text)
+    let part = Piece { start: 0, end: sample.len(), pt: 12.5 }
+    let at = 0u64
+    let room = width - 158.0 // side labels, icon, gaps and padding
+    while at < sample.len() {
+        let end = cluster_end(sample, at)
+        room -= advance_pt(metrics, part, sample[at..end])
+        if room < 0.0 { return EARLIER_EXTRA + EARLIER_LINE }
+        at = end
+    }
+    EARLIER_EXTRA
+}
+
+// Break between sentences when possible, then between words. If two
+// lines still won't fit, mark the omission and keep the final instruction.
+priv fn earlier_lines(mut v: ui.View<Msg>, sample: str, room: f32, wrap: bool) -> (str, str) {
+    let face = prompt_face(sample)
+    let head = fitted(mut v, sample, room, 12.5, face)
+    if !wrap || head == sample || !head.ends_with("…") { return (head, "") }
+    let font = ui.Font.sized(12.5, face)
+    let end = head.len() - "…".len()
+    if end == 0 { return (head, "") }
+    let split = end
+    while split > end / 2 && sample.byte(split) != ' ' { split = std.text.prev_grapheme(sample, split) }
+    if split <= end / 2 { split = end }
+    let sentence = std.text.find_from(sample, ". ", 0) ?? sample.len()
+    if sentence < split && v.measure_text(sample[sentence+2..], font) <= room { split = sentence + 1 }
+    if v.measure_text(sample[split..].trim(), font) > room && v.measure_text(sample[end..], font) <= room {
+        split = end
+    }
+    let first = sample[0..split].trim()
+    let rest = sample[split..].trim()
+    if rest.is_empty() { return (head, "") }
+    if v.measure_text(rest, font) <= room { return (first.clone(), rest.clone()) }
+    if sample.ends_with("…") { return (first.clone(), fitted(mut v, rest, room, 12.5, face)) }
+    let start = snippet_begin(mut v, rest, rest.len(), room, font)
+    let word = start
+    while word < rest.len() && word > 0 && rest.byte(word - 1) != ' ' { word = std.text.next_grapheme(rest, word) }
+    if word == rest.len() { word = start }
+    (first.clone(), "…${rest[word..]}")
+}
+
+priv fn earlier_button(s: State, mut v: ui.View<Msg>, index: u64, following: u64, width: f32, extra: f32) {
     let prior = s.snapshot.lines[index]
     let command = Msg.ReadEarlier { visit: current_visit(s), owner: s.me.clone(), id: prior.id, following }
     let title = "Read your previous message"
@@ -52,12 +102,15 @@ priv fn earlier_button(s: State, mut v: ui.View<Msg>, index: u64, following: u64
     let font = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
     let room = width - 58.0 - v.measure_text("You wrote", font) - v.measure_text("Read", font)
     let face = prompt_face(sample)
-    let excerpt = fitted(mut v, sample, room, 12.5, face)
+    let (first, last) = earlier_lines(mut v, sample, room, extra > EARLIER_EXTRA)
     let style = button_style(mut v, .Quiet)
-    v.row("earlier", ui.Box { h: .Fixed(28.0), style, align: .Center, gap: 6.0,
+    v.row("earlier", ui.Box { h: .Fixed(28.0 + extra - EARLIER_EXTRA), style, align: .Center, gap: 6.0,
         pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
         label(mut v, "who", "You wrote", 12.5, SUBTLE, ui.FACE_SEMIBOLD)
-        label(mut v, "sample", excerpt, 12.5, MUTED, face)
+        v.col("sample", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+            label(mut v, "first", first, 12.5, MUTED, face)
+            if !last.is_empty() { label(mut v, "last", last, 12.5, MUTED, face) }
+        }
         gap(mut v, "gap")
         label(mut v, "read", "Read", 12.5, PRIMARY, ui.FACE_SEMIBOLD)
         icon(mut v, "open", "maximize-2", 14.0, PRIMARY)

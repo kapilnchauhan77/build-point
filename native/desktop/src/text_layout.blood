@@ -7,6 +7,7 @@ priv struct TextWidths {
     body: Vec<f32> = []
     strong: Vec<f32> = []
     mono: f32 = 8.25
+    window_h: f32 = 0.0
 }
 
 priv fn letter_widths(mut v: ui.View<Msg>, face: u8) -> Vec<f32> {
@@ -22,7 +23,7 @@ priv fn letter_widths(mut v: ui.View<Msg>, face: u8) -> Vec<f32> {
 priv fn text_widths(mut v: ui.View<Msg>) -> TextWidths {
     let mono = v.measure_text("0000000000", ui.Font.sized(13.5, code_face())) / 10.0
     TextWidths { body: letter_widths(mut v, text_face()), strong: letter_widths(mut v, ui.FACE_SEMIBOLD),
-        mono: std.num.max(5.0, mono) }
+        mono: std.num.max(5.0, mono), window_h: v.height() }
 }
 
 priv fn advance_pt(metrics: TextWidths, part: Piece, cluster: str) -> f32 {
@@ -64,6 +65,7 @@ priv struct Paragraph {
 priv struct HistoryRow {
     height: f32
     earlier: Option<u64> = .None
+    earlier_extra: f32 = 0.0
     indent: f32 = MSG_INDENT
     parts: Vec<Paragraph> = []
     excerpt: bool = false

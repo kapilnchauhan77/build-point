@@ -148,6 +148,110 @@ test "file check pairs adjacent local outcomes while a fresh thread sees only pr
     assert s.recent_command.marks == [RunMark.Failed, RunMark.Passed, RunMark.Passed]
 }
 
+test "file check dates prior results against a confirmed save and resets on returning from a new run" {
+    let s = file_check_sample(false, 1)
+    assert file_check_when(s) == "Last run" && file_check_when(s, true) == "Past runs"
+    assert !saved_check_source(s).saved_since_run
+    let original = s.draft.clone()
+    let serial = s.serial
+    event(mut s, .BeginEdit(serial))
+    let edited = "return corrected_count(entries)"
+    code_replace(mut s.reader.buffer, ui.FieldSelection { caret: s.reader.buffer.doc.len() }, edited.clone())
+    assert file_check_when(s) == "Before edits" && saved_check_source(s).lines.is_empty()
+    assert file_check_pair(s) && file_check_line(s, true).starts_with("FAIL:") && file_check_line(s) == "9 of 9 passed"
+    event(mut s, .SaveFile(serial))
+    let receipt = std.json.encode(wire.ProjectResponse { ok: true, writable: true, version: "c".repeat(64) })
+    let stale = configure(s, "browse")
+    stale.revision -= 1
+    browse_reply(mut s, stale, receipt)
+    assert saving_file(s) && file_check_when(s) == "Before edits" && saved_check_source(s).lines.is_empty()
+    let current = configure(s, "browse")
+    browse_reply(mut s, current, receipt)
+    assert s.page == .Reader && !file_dirty(s) && file_check_when(s) == "Before save"
+    assert file_check_line(s) == "9 of 9 passed" && file_check_line(s, true).starts_with("FAIL:")
+    event(mut s, .ReviewFileCheck(serial))
+    let p = saved_review_ready(mut s)
+    assert repeat_count(s) == 2 && s.review.check_source.saved_since_run
+    assert s.review.check_source.lines == [edited.clone()] && !p.displayed.contains(edited)
+    event(mut s, .Check { serial, action: .Run })
+    assert s.check.phase == .Ready && !check_authorize(s, mut p, 300)
+    event(mut s, check_cmd(s, .Run))
+    assert !s.review.check_source.saved_since_run && check_authorize(s, mut p, 400)
+    check_finish(mut s, wire.CheckResponse { state: "failed", output: "FAIL: needs one more case\n" })
+    event(mut s, .ResumeFile(s.recent_file.serial))
+    visit_reply(mut s, edited, true)
+    assert file_check_when(s) == "Last run" && file_check_line(s).starts_with("FAIL: needs")
+    assert file_check_line(s, true) == "9 of 9 passed" && !saved_check_source(s).saved_since_run
+    assert s.draft == original && s.copy_now.is_empty() && s.pending.op.is_empty()
+}
+
+test "file check remembers a confirmed save after typing and undo without restoring the Saved badge" {
+    provide { ui.WindowHost } {
+        for confirmed in [false, true] {
+            let s = review_dirty_file()
+            let serial = s.serial
+            event(mut s, .SaveFile(serial))
+            let task = configure(s, "browse")
+            browse_reply(mut s, task, std.json.encode(wire.ProjectResponse {
+                ok: confirmed, writable: true, version: "c".repeat(64) }))
+            assert s.reader.just_saved == confirmed && !saving_file(s)
+            let cmds = ui.Cmds.new<Msg>()
+            if confirmed {
+                let change = ui.FieldChange { operation: .Type, text: "x", selection: s.reader.buffer.range }
+                dispatch(mut s, .Code { serial, edit: .Native(move change) }, mut cmds)
+            }
+            assert !s.reader.just_saved && file_dirty(s) && file_check_when(s) == "Before edits"
+            dispatch(mut s, .Code { serial, edit: .Undo }, mut cmds)
+            assert !s.reader.just_saved && !file_dirty(s) && s.reader.buffer.doc.text() == s.reader.saved
+            assert file_check_when(s) == (if confirmed { "Before save" } else { "Last run" })
+            event(mut s, .ReviewFileCheck(serial))
+            assert s.check.phase == .Preparing && !s.review.check_source.lines.is_empty()
+            assert s.review.check_source.saved_since_run == confirmed && !check_can_run(s)
+        }
+    }
+}
+
+test "file check never pairs a stale local diagnostic with a different project result" {
+    for count in [0u64, 1u64] {
+        let s = file_check_sample(false, count)
+        s.recent_command.marks[count] = .Timeout
+        assert !file_check_pair(s) && file_check_line(s).is_empty() && file_check_line(s, true).is_empty()
+        event(mut s, .ReviewFileCheck(s.serial))
+        assert s.check.phase == .Preparing && repeat_count(s) == 0 && !check_can_run(s)
+    }
+}
+
+test "file check keeps timing, diagnostics and Save and review separate on narrow tiles" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 941.0] {
+            for mode in ["one", "pair", "project"] {
+                let s = file_check_sample(false, if mode == "one" { 0 } else { 2 })
+                if mode == "project" { forget_check(mut s) }
+                event(mut s, .BeginEdit(s.serial))
+                code_replace(mut s.reader.buffer, ui.FieldSelection {}, "edited")
+                let w = ui.Scene.open<Msg>(4096, width, 700.0)
+                let shell = ui.Window.headless(.Dark)
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+                let root = chat_id().child("file-check")
+                let rows = root.child("results")
+                let label = if mode == "one" { root.child("outcome").child("when") }
+                    else if mode == "pair" { rows.child("latest").child("status").child("label") }
+                    else { rows.child("project-marks").child("caption") }
+                let line = if mode == "one" { root.child("excerpt") } else { rows.child("latest").child("excerpt") }
+                let .Some(bar) = w.rect_of(root) else { assert false; return }
+                let .Some(save) = w.rect_of(root.child("save")) else { assert false; return }
+                let .Some(when) = w.rect_of(label) else { assert false; return }
+                let .Some(text) = w.rect_of(line) else { assert false; return }
+                assert save.right() < when.x && when.right() <= bar.right() && when.bottom() <= bar.bottom()
+                assert save.right() < text.x && text.right() <= bar.right() && text.bottom() <= bar.bottom()
+                assert when.right() < text.x || when.bottom() <= text.y
+                if mode == "one" { assert w.rect_of(line.child("result")).is_some() }
+                assert file_check_when(s, true) == "Before edits" && !saving_file(s) && !check_can_run(s)
+            }
+        }
+    }
+}
+
 test "file check compares two diagnostics in place and opens logs without preparing a run" {
     provide { ui.WindowHost } {
         for width in [390.0f32, 471.0, 540.0, 690.0, 941.0, 1140.0] {

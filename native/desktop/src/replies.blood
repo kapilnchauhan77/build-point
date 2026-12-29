@@ -37,6 +37,7 @@ priv fn apply_catalog(mut s: State, move r: wire.Response) {
     s.reopen = Visit {}
     let writable = check_writable(s)
     s.catalog = move r
+    prune_agent_tabs(mut s)
     prune_sides(mut s)
     cache_project_labels(mut s)
     if s.recent_command.project != 0 && !command_scope(s) { s.recent_command = ProjectCommand {} }
@@ -249,6 +250,10 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             switch_to(mut s, r.project, r.thread)
             s.reload = true
         },
+        "agent_draft" => {
+            s.reload = true
+            if !created_agent_tab(mut s, q, r) { s.notice = "Reopen the new thread to check its recipient." }
+        },
         "fork_draft" | "parallel_draft" => {
             s.reload = true
             if !created_handoff(mut s, q, r) { s.notice = "Reopen the new thread to review the saved draft." }
@@ -320,6 +325,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             close_context(mut s)
             forget_messages(mut s)
             confirm_side(mut s, q, r)
+            confirm_agent_tab(mut s, q, r)
             delivered_note(mut s, q, r)
             if s.submitting is .Some(item) && item.client == q.client { s.submitting = .None }
             if s.client == q.client {

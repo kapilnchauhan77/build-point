@@ -30,6 +30,7 @@ priv enum Msg {
     Sidebar, Drawer, Palette, ClosePalette, Query { text: str }, Cursor { down: bool }, Choose { index: u64 },
     Expand { id: u64 }, NewThread { project: u64 }, Cycle { next: bool },
     ReturnThread { from: Visit, to: Visit },
+    AgentTab { from: Visit, provider: str, target: u64, fresh: bool, login: str },
     Show { page: Page },
     Open { id: u64, project: u64 },
     TaskPrompt { origin: TaskOrigin },
@@ -93,6 +94,11 @@ priv struct State {
     save_enter: bool = false
     drafts: Vec<Draft> = []
     side_labels: Vec<SideLabel> = []
+    agent_tabs: Vec<AgentThread> = []
+    saved_tabs: Vec<AgentThread> = []
+    tabs_changed: bool = false
+    tab_origin: Page = .Chat
+    tab_revision: u64 = 0
     last_thread: RecentThread = RecentThread {}
     page: Page = .Chat
     project: u64 = 0
@@ -743,6 +749,9 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             focus_entry(s, mut cmds)
         },
         .Cycle { next } => if !guest(s) && !locked(s) { cycle_thread(mut s, next) },
+        .AgentTab { from, provider, target, fresh, login } => {
+            activate_agent_tab(mut s, from, provider, target, fresh, login)
+        },
         .ReturnThread { from, to } => if !locked(s) && return_available(s) &&
             from == current_visit(s) && to == s.last_thread.visit {
             switch_to(mut s, to.project, to.thread)

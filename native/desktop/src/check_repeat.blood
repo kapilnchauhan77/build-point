@@ -51,7 +51,7 @@ priv const REPEAT_GAP: f32 = 6.0
 priv fn repeat_summary(mut v: ui.View<Msg>, c: LocalCheck, index: u64, width: f32, rows: u64) {
     let run = c.runs[index]
     let key = if index + 1 == c.runs.len() { "latest" } else { "previous" }
-    let name = if index + 1 == c.runs.len() { "Latest result" } else { "Previous result" }
+    let name = if index + 1 == c.runs.len() { "Last run" } else { "Previous run" }
     let status = check_outcome(run.status)
     let caption = if run.truncated { "$name · $status · truncated" } else { "$name · $status" }
     let height = REPEAT_HEAD + REPEAT_LINE * rows.to_f32()

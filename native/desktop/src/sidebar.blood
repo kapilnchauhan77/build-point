@@ -219,6 +219,9 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, width: f32) {
             }
             separator(mut v, "line")
             catalog(s, mut v, width)
+            if v.height() >= 570.0 && agent_tab_scope(s) {
+                agent_tabs_view(s, mut v, width - 22.0)
+            }
             separator(mut v, "line2")
             v.col("tools", ui.Box { gap: 1.0 }) { mut v =>
                 rail_item(mut v, "browser", "globe", "Browser", .Show(.Browser), s.page == .Browser)

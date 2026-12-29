@@ -1,0 +1,197 @@
+namespace studio
+
+// A tab navigates to a thread. It never sets the current conversation's
+// recipients or replays a prompt. Store only the latest local thread IDs.
+@derive(Eq)
+priv struct AgentThread {
+    visit: Visit
+    provider: str
+}
+
+priv fn tab_provider(name: str) -> bool { name == "claude" || name == "codex" }
+
+priv fn tab_preferences(tabs: Vec<AgentThread>) -> str {
+    let text = std.text.Builder.new()
+    for tab in tabs {
+        text.push_str(tab.provider)
+        text.push_str(" ")
+        text.push_str(visit_text(tab.visit))
+    }
+    text.finish()
+}
+
+priv fn parse_agent_tabs(text: str) -> Vec<AgentThread> {
+    if text.is_empty() || text.len() > 2048 || !text.ends_with("\n") { return [] }
+    let tabs: Vec<AgentThread> = []
+    for line in text.trim().split("\n") {
+        let .Ok(pair) = try line.split_once(" ") else { return [] }
+        if !tab_provider(pair.before) || tabs.len() >= 32 { return [] }
+        let visit = parse_visit("${pair.after}\n")
+        if visit.thread == 0 { return [] }
+        for old in tabs {
+            if old.visit.thread == visit.thread ||
+                (old.provider == pair.before && old.visit.project == visit.project) { return [] }
+        }
+        tabs.push(AgentThread { visit, provider: pair.before.clone() })
+    }
+    if tab_preferences(tabs) != text { return [] }
+    tabs
+}
+
+priv fn load_agent_tabs(mut s: State) needs { std.sys.Fs } {
+    s.agent_tabs = parse_agent_tabs(read_preference(s.profile, "agent-threads"))
+    s.saved_tabs = s.agent_tabs.clone()
+}
+
+priv fn place_agent_tab(mut tabs: Vec<AgentThread>, name: str, visit: Visit) {
+    tabs.retain(|old| old.visit.thread != visit.thread &&
+        (old.provider != name || old.visit.project != visit.project))
+    if tabs.len() >= 32 {
+        let _ = tabs.remove(0) catch { std.NotFound => return }
+    }
+    tabs.push(AgentThread { visit, provider: name.clone() })
+}
+
+// Merge only this window’s edits. A stale project list may not yet
+// include a new thread remembered by a different window.
+priv fn save_agent_tabs(mut s: State) needs { std.sys.Fs } {
+    if !s.tabs_changed || !local_draft_channel(s) || !s.live || s.deferred_archive { return }
+    s.tabs_changed = false
+    let .Some(path) = preference_path(s.profile, "agent-threads") else { return }
+    let guard = std.sys.Fs.try_lock_path(path) catch {
+        std.sys.IoError { .. } => {
+            if s.notice.is_empty() { s.notice = "The thread shortcut could only be saved in this window." }
+            return
+        },
+    }
+    let .Some(held) = move guard else { s.tabs_changed = true; return }
+    defer held.release()
+    let latest = parse_agent_tabs(read_preference(s.profile, "agent-threads"))
+    latest.retain(|tab| !s.saved_tabs.contains(tab) || s.agent_tabs.contains(tab))
+    for tab in s.agent_tabs {
+        if !s.saved_tabs.contains(tab) { place_agent_tab(mut latest, tab.provider, tab.visit) }
+    }
+    if save_preference(s.profile, "agent-threads", tab_preferences(latest)) {
+        s.saved_tabs = s.agent_tabs.clone()
+    } else if s.notice.is_empty() {
+        s.notice = "The thread shortcut could only be saved in this window."
+    }
+}
+
+priv fn prune_agent_tabs(mut s: State) {
+    if !local_draft_channel(s) || !s.catalog.ok || s.agent_tabs.is_empty() { return }
+    let prior = std.mem.replace(mut s.agent_tabs, [])
+    for tab in prior {
+        if active_visit(s.catalog, tab.visit) { s.agent_tabs.push(tab.clone()) }
+        else { s.tabs_changed = true }
+    }
+}
+
+priv fn agent_tab_scope(s: State) -> bool {
+    if !s.live || s.deferred_archive || !s.catalog.ok || !local_draft_channel(s) || s.project == 0 ||
+        !s.aux.peer.is_empty() || s.ended { return false }
+    if s.page == .Thread {
+        if preparing(s) || s.handoff.from_prompt || (!s.title.is_empty() && s.title != "First thread") { return false }
+    } else if s.page != .Chat && s.page != .Files && s.page != .Reader &&
+        s.page != .Checks && s.page != .Tasks { return false }
+    for project in s.catalog.projects { if project.id == s.project { return true } }
+    false
+}
+
+priv fn agent_tab_id(s: State, name: str) -> u64 {
+    for item in s.agent_tabs {
+        if item.provider == name && item.visit.project == s.project {
+            return if active_visit(s.catalog, item.visit) { item.visit.thread } else { 0u64 }
+        }
+    }
+    0
+}
+
+priv fn remember_agent_tab(mut s: State, name: str, visit: Visit) {
+    if !local_draft_channel(s) || !tab_provider(name) || visit.project == 0 || visit.thread == 0 { return }
+    for old in s.agent_tabs { if old.visit == visit && old.provider == name { return } }
+    place_agent_tab(mut s.agent_tabs, name, visit)
+    s.tabs_changed = true
+}
+
+// Only a confirmed, single-provider send in this window can move a tab.
+// A collaborator's reply, a preview and an unsent change of recipients cannot.
+priv fn confirm_agent_tab(mut s: State, q: wire.Request, r: wire.Response) {
+    if !local_draft_channel(s) || s.deferred_archive || !r.ok || r.denied || r.archived || r.revision == 0 ||
+        q.thread != s.thread || q.project != s.project || r.thread != q.thread ||
+        !q.token.is_empty() || q.client.is_empty() || q.agents.len() != 1 { return }
+    let matched = match s.submitting {
+        .Some(held) => held.client == q.client && held.body == q.body,
+        .None => s.client == q.client && s.draft == q.body,
+    }
+    if matched { remember_agent_tab(mut s, q.agents[0], current_visit(s)) }
+}
+
+priv fn tab_login(s: State, name: str) -> str {
+    if name == "claude" { s.claude.clone() } else { s.codex.clone() }
+}
+
+priv fn agent_tab_action(s: State, name: str, fresh: bool = false) -> Msg {
+    let target = agent_tab_id(s, name)
+    .AgentTab { from: current_visit(s), provider: name.clone(), target,
+        fresh: fresh || target == 0, login: tab_login(s, name) }
+}
+
+priv fn tab_can_leave(s: State) -> bool {
+    agent_tab_scope(s) && !s.nav.search && s.exit_draft.phase == .Idle && s.resume_after.is_none() &&
+        s.editor.marked.is_empty() && (s.page != .Reader ||
+            (s.reader.buffer.mark.is_empty() && !saving_file(s) && !file_dirty(s)))
+}
+
+priv fn activate_agent_tab(mut s: State, from: Visit, name: str, target: u64, fresh: bool, login: str) {
+    if !tab_provider(name) || !tab_can_leave(s) || locked(s) ||
+        from != current_visit(s) || agent_tab_id(s, name) != target { return }
+    if !fresh {
+        if target != 0 { switch_to(mut s, s.project, target) }
+        return
+    }
+    if s.loading_logins || s.refresh_logins || s.reload || login != tab_login(s, name) {
+        s.notice = "Wait for the current account to load, then start a thread."
+        return
+    }
+    if missing_cli(s, name) || !available_login(s, name) {
+        s.notice = "Check ${agent_label(name)} in Accounts before creating this thread."
+        return
+    }
+    if s.thread != 0 && !active_visit(s.catalog, from) { return }
+    let q = wire.Request { op: "agent_draft", project: s.project, thread: s.thread,
+        title: side_title(s, agent_label(name)), agents: [name.clone()] }
+    if name == "claude" { q.claude_account = login.clone() }
+    else { q.codex_account = login.clone() }
+    s.tab_origin = s.page
+    s.tab_revision = s.editor.doc.rev()
+    s.pending = move q
+}
+
+priv fn created_agent_tab(mut s: State, q: wire.Request, r: wire.Response) -> bool {
+    if !local_draft_channel(s) || s.deferred_archive || !r.ok || r.archived || r.denied || r.read_only_agents ||
+        q.project != s.project || q.thread != s.thread || q.agents.len() != 1 ||
+        !tab_provider(q.agents[0]) || !q.body.is_empty() || !q.token.is_empty() ||
+        r.project != q.project || r.thread == 0 || r.thread == q.thread || r.draft_version != 1 ||
+        draft_index(s, r.thread) < s.local_notes.len() { return false }
+    for thread in s.catalog.threads { if thread.id == r.thread { return false } }
+    let name = q.agents[0]
+    // Input can arrive behind a queued RPC. Keep the new destination
+    // reachable without closing an edited file or splitting a prompt.
+    if !tab_can_leave(s) || s.tab_origin != s.page || s.tab_revision != s.editor.doc.rev() {
+        remember_agent_tab(mut s, name, Visit { project: r.project, thread: r.thread })
+        s.notice = "${agent_label(name)} thread created. Open it when you finish editing."
+        return true
+    }
+    switch_to(mut s, r.project, r.thread)
+    s.claude = q.claude_account.clone()
+    s.codex = q.codex_account.clone()
+    s.loading_logins = false
+    s.refresh_logins = !s.claude.is_empty() || !s.codex.is_empty()
+    restore_saved(mut s, wire.Response { project: r.project, thread: r.thread, draft_agents: q.agents.clone(),
+        draft_version: r.draft_version, claude_account: q.claude_account.clone(),
+        codex_account: q.codex_account.clone() }, true)
+    register_side(mut s, q.title, agent_label(name))
+    remember_agent_tab(mut s, name, current_visit(s))
+    true
+}

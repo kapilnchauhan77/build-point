@@ -1,0 +1,161 @@
+namespace point
+
+test "agent drafts remember one exact login in a blank private thread and leave the source intact" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-agent-draft")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let dir = tmp.join("project")?
+        std.sys.Fs.create_dir(dir)?
+        let source = setup_test(home, dir, true)
+        let project = request(wire.Request { op: "list" }, home, false).projects[0].id
+        let link = request(wire.Request { op: "grant", thread: source, name: "Guest", role: "viewer" }, home, false)
+        assert link.ok
+        assert request(wire.Request { op: "select_login", project, thread: source,
+            agent: "codex", account: "source" }, home, false).ok
+        let original = wire.Request { op: "save_draft", project, thread: source, body: "Keep me",
+            agents: ["codex"], codex_account: "source" }
+        assert request(original, home, false).ok
+
+        for provider in ["claude", "codex"] {
+            for alias in ["", "desk-1"] {
+                let q = wire.Request { op: "agent_draft", project, thread: source, title: "Thread",
+                    agents: [provider.clone()] }
+                if provider == "claude" { q.claude_account = alias.clone() }
+                else { q.codex_account = alias.clone() }
+                let made = request(q, home, false)
+                assert made.ok && made.project == project && made.thread != 0 && made.thread != source
+                assert made.draft_version == 1 && !made.read_only_agents && made.draft_body.is_empty()
+                assert made.draft_agents.is_empty() && made.claude_account.is_empty() && made.codex_account.is_empty()
+                let read = wire.Request { op: "read", thread: made.thread }
+                let plain = request(read, home, false)
+                assert plain.ok && plain.draft_agents.is_empty() && plain.draft_version == 0
+                read.resume_draft = true
+                let opened = request(read, home, false)
+                assert opened.ok && opened.title == q.title && opened.draft_version == 1 && !opened.draft_changed
+                assert opened.draft_body.is_empty() && opened.draft_agents == q.agents
+                assert opened.claude_account == q.claude_account && opened.codex_account == q.codex_account
+                assert opened.lines.is_empty() && opened.jobs.is_empty() && opened.grants.is_empty()
+            }
+        }
+        let kept = request(wire.Request { op: "read", thread: source, resume_draft: true }, home, false)
+        assert kept.ok && kept.draft_version == 1 && kept.draft_agents == original.agents
+        assert kept.draft_body == original.body && kept.codex_account == "source" && kept.grants.len() == 1
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        assert scalar(db, "SELECT count(*) FROM threads", [])? == "5"
+        assert scalar(db, "SELECT count(*) FROM grants", [])? == "1"
+        assert scalar(db, "SELECT count(*) FROM thread_logins", [])? == "3"
+        for table in ["posts", "jobs", "lines", "sessions"] {
+            assert scalar(db, "SELECT count(*) FROM $table", [])? == "0"
+        }
+    }
+}
+
+test "agent drafts reject guest and malformed requests, wrong projects and stale sources" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-agent-reject")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let dir = tmp.join("project")?
+        let other = tmp.join("other")?
+        std.sys.Fs.create_dir(dir)?
+        std.sys.Fs.create_dir(other)?
+        let source = setup_test(home, dir, false)
+        let list = wire.Request { op: "list" }
+        let project = request(list, home, false).projects[0].id
+        let sibling = setup_test(home, other, false)
+        let link = request(wire.Request { op: "grant", thread: sibling, role: "contributor", name: "Guest" }, home, false)
+        assert link.ok
+        let q = wire.Request { op: "agent_draft", project, thread: source, title: "Thread", agents: ["codex"] }
+        assert !request(q, home, true).ok
+        q.token = link.token.clone()
+        assert !request(q, home, true).ok && !request(q, home, false).ok
+        q.token = ""
+        for extra in [
+            wire.Request { body: " " }, wire.Request { body: "private" }, wire.Request { write: true },
+            wire.Request { agent: "codex" }, wire.Request { account: "legacy" }, wire.Request { claude_account: "wrong" },
+            wire.Request { codex_account: "not valid" }, wire.Request { client: "post" }, wire.Request { session: "id" },
+            wire.Request { resume_draft: true }, wire.Request { draft_version: 1 }, wire.Request { grant: 1 },
+            wire.Request { ttl: 1 }, wire.Request { name: "Guest" }, wire.Request { role: "viewer" },
+            wire.Request { line: 1 }, wire.Request { job: 1 }, wire.Request { lease: "lease" },
+            wire.Request { before: 1 }, wire.Request { after: 1 }, wire.Request { path: "/project" },
+            wire.Request { query: "query" }, wire.Request { case_sensitive: true }, wire.Request { error: "error" },
+        ] {
+            let bad = extra.clone()
+            bad.op = q.op.clone()
+            bad.project = q.project
+            bad.thread = q.thread
+            bad.title = q.title.clone()
+            bad.agents = q.agents.clone()
+            assert !request(bad, home, false).ok
+        }
+        let invalid: Vec<Vec<str>> = [[], ["review"], ["navigator"], ["unknown"], ["claude", "codex"], ["codex", "codex"]]
+        for agents in invalid {
+            q.agents = agents.clone()
+            assert !request(q, home, false).ok
+        }
+        q.agents = ["claude"]
+        q.codex_account = "wrong"
+        assert !request(q, home, false).ok
+        q.codex_account = ""
+        q.title = " "
+        assert !request(q, home, false).ok
+        q.title = "Thread"
+        q.project = 0
+        assert !request(q, home, false).ok
+        q.project = project + 999
+        q.thread = 0
+        assert !request(q, home, false).ok
+        q.project = project
+        q.thread = sibling
+        assert !request(q, home, false).ok
+        q.thread = source + 999
+        assert !request(q, home, false).ok
+        q.thread = source
+        for op in ["fork_draft", "parallel_draft"] {
+            let handoff = q.clone()
+            handoff.op = op.clone()
+            assert !request(handoff, home, false).ok
+        }
+        assert request(wire.Request { op: "archive", project, thread: source }, home, false).ok
+        assert request(q, home, false).archived
+        assert request(list, home, false).threads.len() == 1
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        assert !has_private_drafts(db)? && scalar(db, "SELECT count(*) FROM thread_logins", [])? == "0"
+    }
+}
+
+test "agent drafts can start a project and roll back both thread and login if saving fails" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-agent-rollback")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let dir = tmp.join("project")?
+        std.sys.Fs.create_dir(dir)?
+        let created = request(wire.Request { op: "project", path: dir }, home, false)
+        assert created.ok
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        let version = scalar(db, "PRAGMA user_version", [])?
+        let q = wire.Request { op: "agent_draft", project: created.project, title: "First",
+            agents: ["claude"], claude_account: "desk" }
+        let made = request(q, home, false)
+        assert made.ok && made.thread != 0 && made.draft_version == 1
+        apply(db, """
+            CREATE TRIGGER reject_agent_draft BEFORE INSERT ON desktop_drafts
+            BEGIN SELECT RAISE(ABORT,'Test failure'); END
+            """, [])?
+        q.title = "Second"
+        q.thread = made.thread
+        let failed = request(q, home, false)
+        assert !failed.ok && failed.thread == 0 && failed.error == explanation(.Conflict)
+        for table in ["threads", "desktop_drafts", "thread_logins"] {
+            assert scalar(db, "SELECT count(*) FROM $table", [])? == "1"
+        }
+        apply(db, "DROP TRIGGER reject_agent_draft", [])?
+        assert request(q, home, false).ok
+        assert scalar(db, "PRAGMA user_version", [])? == version
+    }
+}

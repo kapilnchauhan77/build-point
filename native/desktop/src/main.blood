@@ -1,6 +1,11 @@
 namespace studio
 
-priv const APP_VERSION: str = "Build Point Native 0.6.0-preview.21"
+priv const APP_VERSION: str = "Build Point Native 0.6.0-preview.22"
+
+priv fn private_window(s: State) -> bool {
+    s.page == .Share || s.page == .Join || s.page == .Accounts || s.page == .Mobile ||
+        s.page == .Checks || (s.page == .Reader && file_check_available(s))
+}
 
 priv fn windows(s: State, mut shell: ui.app.Shell<ui.app.Main, Msg>) {
     shell.window_with(ui.app.MAIN, "Build Point Native", ui.app.WindowSpec {
@@ -9,7 +14,7 @@ priv fn windows(s: State, mut shell: ui.app.Shell<ui.app.Main, Msg>) {
             min: .Some(ui.app.Size { w: 900.0, h: 605.0 }),
         },
         capacity: 4096,
-        screen_share_private: s.page == .Share || s.page == .Join || s.page == .Accounts || s.page == .Mobile || s.page == .Checks,
+        screen_share_private: private_window(s),
     })
     shell.on_close(.RequestExit)
 }
@@ -71,6 +76,7 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
     s.host = r.window_handle(ui.app.MAIN)
     if !r.next(mut s, windows, draw, dispatch) { return .Done }
     save_visit(mut s)
+    save_agent_tabs(mut s)
     if sync_source_positions(mut s) { r.invalidate_all() }
     if s.save_enter {
         s.save_enter = false
@@ -358,7 +364,10 @@ pub fn main() -> u8 {
             if std.sys.Env.arg(2).is_some() { return 2 }
             return check_peer(s, std.sys.Env.arg(1) ?? "")
         }
-        if flag.is_empty() { s.reopen = parse_visit(read_preference(s.profile, "last-thread")) }
+        if flag.is_empty() {
+            s.reopen = parse_visit(read_preference(s.profile, "last-thread"))
+            load_agent_tabs(mut s)
+        }
         s.enter_newline = read_preference(s.profile, "enter-newline") == "1\n"
         run(move s)
     }
