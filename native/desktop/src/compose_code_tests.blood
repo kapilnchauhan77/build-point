@@ -1,5 +1,25 @@
 namespace studio
 
+test "only physical diff lines color a patch and all soft wraps keep the same role" {
+    let v = ui.View.empty<Msg>(390.0, 570.0)
+    let extra = "body".repeat(30)
+    let text = "~~~diff\nFile   report\n@@ -1 +1 @@\n-before\n+a-$extra\n context\n~~~\n+ordinary\n~~~ts\n+x\n~~~"
+    let layout = compose_layout(mut v, text, 0, Composer {}, 110.0, 6)
+    let first = "~~~diff\nFile   report\n@@ -1 +1 @@\n-before\n".len()
+    let found = 0u64
+    let removed = 0u64
+    for row in layout.lines {
+        if row.part == .Removal { removed += 1; assert text[row.start..row.end] == "-before" }
+        if row.part == .Addition {
+            assert row.start >= first && row.end <= first + 3 + extra.len()
+            found += 1
+        }
+        if text[row.start..row.end] == "+ordinary" { assert row.part == .Prose }
+        if text[row.start..row.end] == "+x" { assert row.part == .Code }
+    }
+    assert removed == 1 && found > 2
+}
+
 test "draft and transcript agree on indentation, nesting and closing code fences" {
     let f = CodeFence {}
     assert draft_part("inline ``` note", 0, mut f) == .Prose

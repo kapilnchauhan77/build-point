@@ -34,15 +34,27 @@ priv enum ComposeEdit {
 }
 
 @derive(Copy, Eq)
-priv enum DraftPart { Prose, Marker, Code }
+priv enum DraftPart { Prose, Marker, Code, Addition, Removal, PatchTitle }
 
 priv fn draft_part(text: str, at: u64, mut opened: CodeFence) -> DraftPart {
     let f = code_fence(text, at)
     if opened.length == 0 {
         if f.length == 0 { return .Prose }
         opened = f
+        opened.patch = fence_hint(text[f.after..line_end(text, f.after)]) == "Diff"
     } else {
-        if !closes_fence(text, opened, f) { return .Code }
+        if !closes_fence(text, opened, f) {
+            // The part travels with each soft row, even if that fragment
+            // starts with a different character. Never change the bytes.
+            if opened.patch && at < text.len() {
+                if text.byte(at) == '+' { return .Addition }
+                if text.byte(at) == '-' { return .Removal }
+                if text[at..text.len()].starts_with("@@") || text[at..text.len()].starts_with("File   ") {
+                    return .PatchTitle
+                }
+            }
+            return .Code
+        }
         opened = CodeFence {}
     }
     .Marker
@@ -53,7 +65,10 @@ priv fn draft_face(part: DraftPart, text: str) -> u8 {
 }
 
 priv fn draft_ink(part: DraftPart) -> ui.Color {
-    match part { .Prose => rgb(TEXT), .Marker => rgb(BLUE), .Code => rgb(0xe2ebf7) }
+    match part {
+        .Prose => rgb(TEXT), .Marker | .PatchTitle => rgb(BLUE), .Code => rgb(0xe2ebf7),
+        .Addition => rgb(PRIMARY), .Removal => rgb(DANGER),
+    }
 }
 
 @derive(Copy)
@@ -481,7 +496,10 @@ priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeL
             let y = COMPOSE_Y + (i - layout.first).to_f32() * COMPOSE_LINE
             if row.part != .Prose {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(5.0, y, width + 12.0, COMPOSE_LINE),
-                    fill: rgb(CANVAS) })
+                    fill: match row.part {
+                        .Addition => rgb(0x172f27), .Removal => rgb(0x371e24), .PatchTitle => rgb(0x19283d),
+                        _ => rgb(CANVAS),
+                    } })
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(5.0, y, 2.0, COMPOSE_LINE),
                     fill: if row.part == .Marker { rgb(BLUE) } else { rgb(0x526684) } })
             }

@@ -58,6 +58,7 @@ priv struct CodeFence {
     marker: u8 = 0u8
     length: u64 = 0
     after: u64 = 0
+    patch: bool = false
 }
 
 priv fn code_fence(text: str, at: u64) -> CodeFence {
