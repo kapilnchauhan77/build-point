@@ -115,10 +115,11 @@ priv fn thread_item(s: State, mut v: ui.View<Msg>, t: wire.Thread, width: f32, p
     }
 }
 
-priv fn project_item(s: State, mut v: ui.View<Msg>, p: wire.Project, width: f32) {
+priv fn project_item(s: State, mut v: ui.View<Msg>, i: u64, width: f32) {
+    let p = s.catalog.projects[i]
     let active = p.id == s.project
     let open = expanded(s, p.id)
-    let name = label_project(s, p)
+    let name = project_label_at(s, i)
     let caption = project_caption(name)
     let text = fitted_project(mut v, name, width - 114.0, 13.5)
     v.col("project-${p.id}", ui.Box { gap: 1.0 }) { mut v =>
@@ -161,7 +162,7 @@ priv fn catalog(s: State, mut v: ui.View<Msg>, width: f32) {
         if s.catalog.projects.is_empty() {
             command_button(mut v, "first", "folder", "Open a folder", .Show(.Project), .Quiet)
         }
-        for p in s.catalog.projects { project_item(s, mut v, p, width) }
+        for i in 0..s.catalog.projects.len() { project_item(s, mut v, i, width) }
     }
 }
 

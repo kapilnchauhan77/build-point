@@ -29,13 +29,19 @@ priv fn project_parent(path: str) -> str {
     if word { move name } else { "" }
 }
 
-priv fn label_project(s: State, p: wire.Project) -> ProjectLabel {
+priv fn label_project(s: State, index: u64, parents: Vec<str>) -> ProjectLabel {
+    let p = s.catalog.projects[index]
     let name = ProjectLabel { title: p.title.clone(), id: p.id }
     if !local_project_labels(s) { return name }
-    for other in s.catalog.projects {
+    for i in 0..s.catalog.projects.len() {
+        let other = s.catalog.projects[i]
         if p.id == other.id || !std.text.eq_fold(p.title, other.title) { continue }
-        if name.detail.is_empty() { name.detail = project_parent(p.path) }
-        if name.detail.is_empty() || std.text.eq_fold(name.detail, project_parent(other.path)) {
+        if name.detail.is_empty() {
+            name.detail = if index < parents.len() { parents[index].clone() } else { project_parent(p.path) }
+        }
+        let same = if i < parents.len() { std.text.eq_fold(name.detail, parents[i]) }
+            else { std.text.eq_fold(name.detail, project_parent(other.path)) }
+        if name.detail.is_empty() || same {
             name.detail = "#${p.id}"
             break
         }
@@ -49,8 +55,45 @@ priv fn label_project(s: State, p: wire.Project) -> ProjectLabel {
     name
 }
 
+// A catalog is replaced as a unit. Keep only display labels in Navigation,
+// which is discarded on join/leave. Never cache paths or search queries here.
+priv fn cache_project_labels(mut s: State) {
+    s.nav.project_labels = []
+    if !local_project_labels(s) || !s.catalog.ok { return }
+    let parents: Vec<str> = []
+    for p in s.catalog.projects { parents.push(project_parent(p.path)) }
+    let labels: Vec<ProjectLabel> = []
+    for i in 0..s.catalog.projects.len() { labels.push(label_project(s, i, parents)) }
+    s.nav.project_labels = move labels
+}
+
+priv fn project_label_at(s: State, i: u64) -> ProjectLabel {
+    let p = s.catalog.projects[i]
+    if local_project_labels(s) && i < s.nav.project_labels.len() {
+        let name = s.nav.project_labels[i]
+        if name.id == p.id && name.title == p.title { return name.clone() }
+    }
+    label_project(s, i, [])
+}
+
+// Local catalogs are ordered by project id. Also handle missing projects
+// and lists supplied in a different order without attaching a wrong label.
+priv fn project_slot(s: State, id: u64) -> u64 {
+    let lo = 0u64
+    let hi = s.catalog.projects.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let key = s.catalog.projects[mid].id
+        if key == id { return mid }
+        if key < id { lo = mid + 1 } else { hi = mid }
+    }
+    for i in 0..s.catalog.projects.len() { if s.catalog.projects[i].id == id { return i } }
+    s.catalog.projects.len()
+}
+
 priv fn project_label(s: State, id: u64, fallback: str = "Project") -> ProjectLabel {
-    for p in s.catalog.projects { if p.id == id { return label_project(s, p) } }
+    let i = project_slot(s, id)
+    if i < s.catalog.projects.len() { return project_label_at(s, i) }
     ProjectLabel { title: fallback.clone() }
 }
 

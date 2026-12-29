@@ -125,3 +125,65 @@ test "project identity • compact palette and header retain distinct projects a
         }
     }
 }
+
+test "project identity • refreshing and reordering the catalog rebuilds exact owner labels" {
+    let s = matching_project_titles()
+    let catalog = s.catalog.clone()
+    apply_catalog(mut s, catalog.clone())
+    assert s.nav.project_labels.len() == 3 && project_caption(project_label(s, 6)) == "Ledger · east"
+    s.nav.query = "east release"
+    assert commands(s).len() == 1 && commands(s)[0].hint == "Ledger · east"
+    catalog.projects[1].path = "/fixture/project/north/ledger"
+    apply_catalog(mut s, catalog.clone())
+    assert commands(s).is_empty() && project_caption(project_label(s, 6)) == "Ledger · north"
+    catalog.projects[0].title = "West"
+    catalog.projects = [catalog.projects[2].clone(), catalog.projects[0].clone(), catalog.projects[1].clone()]
+    apply_catalog(mut s, move catalog)
+    s.nav.query = "NORTH   RELEASE"
+    assert commands(s).len() == 1 && commands(s)[0].hint == "Ledger" && commands(s)[0].thread == 9
+    assert project_caption(project_label(s, 2)) == "West" && project_caption(project_label(s, 8)) == "Atlas"
+    assert project_caption(project_label(s, 999, "Archived")) == "Archived"
+}
+
+test "project identity • owner labels are discarded on role changes, denials and leaving" {
+    let fixture = matching_project_titles()
+    for mode in 0..4 {
+        let s = matching_project_titles()
+        apply_catalog(mut s, fixture.catalog.clone())
+        assert s.nav.project_labels.len() == 3
+        if mode == 0 {
+            assert apply_snapshot(mut s, wire.Response { ok: true, project: 2, thread: 7, role: "viewer", revision: 8 })
+            assert commands(s).is_empty() && project_label(s, 2).detail.is_empty()
+        } else if mode == 1 {
+            assert receive(mut s, wire.Request { op: "read", thread: 7 }, wire.Response { denied: true }, 1)
+        } else if mode == 2 { leave(mut s) }
+        else {
+            s.remote = "peer"
+            assert commands(s).is_empty() && project_label(s, 6).detail.is_empty()
+            apply_catalog(mut s, fixture.catalog.clone())
+        }
+        assert s.nav.project_labels.is_empty()
+    }
+}
+
+test "project identity • query context preserves exact words, path terms, actions and unknown projects" {
+    let s = matching_project_titles()
+    let r = s.catalog.clone()
+    r.projects[1].path = "/fixture/east/ledger"
+    r.threads.push(wire.Thread { project: 15, id: 13, title: "Review Été" })
+    apply_catalog(mut s, move r)
+    for term in ["thread EAST che", "RELEASE   /EAST/", "Ledger EAST THREAD", "· east check"] {
+        s.nav.query = term.clone()
+        let hits = commands(s)
+        assert hits.len() == 1 && hits[0].thread == 9 && hits[0].hint == "Ledger · east"
+    }
+    s.nav.query = "pRoJect /eaSt/"
+    let folder = commands(s)
+    assert folder.len() == 1 && folder[0].text == "Ledger · east" && folder[0].thread == 0
+    s.nav.query = "ÉTé PROJECT"
+    assert commands(s).len() == 1 && commands(s)[0].hint == "Project" && commands(s)[0].thread == 13
+    s.nav.query = "été project"
+    assert commands(s).is_empty()
+    s.nav.query = "OpEn rEpOsItOrY"
+    assert commands(s).len() == 1 && commands(s)[0].text == "Open project"
+}

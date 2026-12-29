@@ -11,6 +11,7 @@ priv struct Navigation {
     cursor: u64 = 0
     collapsed: u64 = 0
     expanded: Vec<u64> = []
+    project_labels: Vec<ProjectLabel> = []
 }
 
 priv fn chat_id() -> ui.Id {
@@ -93,9 +94,17 @@ priv fn command_message(item: Choice) -> Msg {
     .Show(item.page)
 }
 
-priv fn matches_query(value: str, words: Vec<str>) -> bool {
+// Query words never contain the space that separates these fields.
+// Search borrowed titles, captions and paths without joining or copying
+// them for every thread. Keep folder paths out of actions and labels.
+priv fn query_word(value: str, word: str) -> bool {
+    !value.is_empty() && ((try std.text.find_fold_from(value, word, 0)) is .Ok(_))
+}
+
+priv fn matches_query(words: Vec<str>, title: str, tag: str, name: str = "", path: str = "") -> bool {
     for word in words {
-        if !word.is_empty() && !((try std.text.find_fold_from(value, word, 0)) is .Ok(_)) { return false }
+        if !word.is_empty() && !query_word(title, word) && !query_word(tag, word) &&
+            !query_word(name, word) && !query_word(path, word) { return false }
     }
     true
 }
@@ -105,20 +114,16 @@ priv fn commands(s: State) -> Vec<Choice> {
     if !local_project_labels(s) { return result }
     let query = s.nav.query.trim()
     let words = query.split(" ")
-    // Resolve each project once. Paths are searchable locally but never
-    // enter a Choice, its accessibility text or a thread action.
     let names: Vec<str> = []
-    for p in s.catalog.projects { names.push(project_caption(label_project(s, p))) }
+    for i in 0..s.catalog.projects.len() { names.push(project_caption(project_label_at(s, i))) }
     for t in s.catalog.threads {
-        let name = "Project"
-        let folder = ""
-        for i in 0..s.catalog.projects.len() {
-            if s.catalog.projects[i].id != t.project { continue }
-            name = names[i].clone()
-            if !query.is_empty() { folder = s.catalog.projects[i].path.clone() }
-            break
+        let i = project_slot(s, t.project)
+        if !query.is_empty() {
+            if i < names.len() {
+                if !matches_query(words, t.title, "thread", names[i], s.catalog.projects[i].path) { continue }
+            } else if !matches_query(words, t.title, "thread", "Project") { continue }
         }
-        if !query.is_empty() && !matches_query("${t.title} $name $folder thread", words) { continue }
+        let name = if i < names.len() { names[i].clone() } else { "Project" }
         result.push(Choice { icon: "message-square", text: t.title.clone(), hint: move name,
             project: t.project, thread: t.id })
         if query.is_empty() && result.len() >= 4 { break }
@@ -156,11 +161,11 @@ priv fn commands(s: State) -> Vec<Choice> {
         actions.push(Choice { text: "Thread archive", icon: "archive", page: .Archive, tags: "restore" })
     }
     for item in actions {
-        if query.is_empty() || matches_query("${item.text} ${item.tags}", words) { result.push(item.clone()) }
+        if query.is_empty() || matches_query(words, item.text, item.tags) { result.push(item.clone()) }
     }
     for i in 0..s.catalog.projects.len() {
         let p = s.catalog.projects[i]
-        if !query.is_empty() && !matches_query("${names[i]} ${p.path} project", words) { continue }
+        if !query.is_empty() && !matches_query(words, names[i], "project", "", p.path) { continue }
         result.push(Choice { icon: "folder", text: names[i].clone(), hint: "Project", project: p.id })
     }
     result
