@@ -50,10 +50,10 @@ priv fn restore_saved(mut s: State, r: wire.Response) {
 }
 
 priv fn track_draft(mut s: State, now: u64, leaving: bool = false) {
-    if guest(s) || !s.remote.is_empty() || s.thread == 0 || s.ended || s.loading_logins ||
+    if !local_draft_channel(s) || s.thread == 0 || s.loading_logins ||
         s.deferred_archive || s.submitting is .Some(_) { return }
     let i = draft_index(s, s.thread)
-    if i >= s.local_notes.len() || s.local_notes[i].conflict { return }
+    if i >= s.local_notes.len() || s.local_notes[i].project != s.project || s.local_notes[i].conflict { return }
     // The first read can arrive after a rejected paste or after an edit
     // and a deletion. A blank field is not a request to erase the stored
     // body while its only other copy is waiting for explicit recovery.
@@ -83,7 +83,7 @@ priv fn draft_request(note: DeskDraft) -> wire.Request {
 }
 
 priv fn pending_note(s: State, now: u64) -> Option<wire.Request> {
-    if guest(s) || s.ended { return .None }
+    if !local_draft_channel(s) { return .None }
     for note in s.local_notes {
         if !note.conflict && note.due != 0 && note.due <= now { return .Some(draft_request(note)) }
     }
@@ -91,10 +91,12 @@ priv fn pending_note(s: State, now: u64) -> Option<wire.Request> {
 }
 
 priv fn draft_receipt(mut s: State, q: wire.Request, r: wire.Response, now: u64) -> bool {
-    if guest(s) || !q.token.is_empty() { return false }
+    if !local_draft_channel(s) || !q.token.is_empty() { return false }
     let i = draft_index(s, q.thread)
-    if i >= s.local_notes.len() || s.local_notes[i].project != q.project { return false }
-    if r.ok && r.thread == q.thread && r.project == q.project {
+    if i >= s.local_notes.len() || s.local_notes[i].project != q.project ||
+        q.draft_version != s.local_notes[i].version || s.local_notes[i].conflict { return false }
+    if r.ok && !r.draft_changed && !r.archived && !r.denied && r.thread == q.thread &&
+        r.project == q.project && r.draft_version != 0 && r.draft_version >= q.draft_version {
         let current = q.body == s.local_notes[i].text && q.agents == s.local_notes[i].agents &&
             q.claude_account == s.local_notes[i].claude && q.codex_account == s.local_notes[i].codex
         s.local_notes[i].version = r.draft_version
@@ -154,8 +156,8 @@ priv fn saved_label(s: State) -> str {
     else { "Saving…" }
 }
 
-// Normal writes use the nonblocking core channel. Finish the last, debounced
-// edit during a clean shutdown, even if a guest channel is currently open.
+// Best effort only for a channel switch or an unexpected runner stop.
+// Ordinary quit waits for receipts on the active owner channel instead.
 // Construct a separate, strictly local command. Never reuse an SSH channel.
 priv fn flush_one(bin: str, note: DeskDraft) needs { std.sys.Process } {
     let cmd = std.sys.command(std.path.join(bin, "build-point-core"))

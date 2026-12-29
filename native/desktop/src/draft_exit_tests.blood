@@ -1,0 +1,404 @@
+namespace studio
+
+// The pump issues at most one request at a time. Hold its receipt while
+// changing the editor and closing, without starting a process or clock.
+priv fn exit_flight(mut s: State, at: u64) -> wire.Request {
+    assert s.busy.is_empty()
+    let q = next_request(mut s, at)
+    assert !q.op.is_empty()
+    s.busy = q.op.clone()
+    q
+}
+
+priv fn exit_saved(q: wire.Request, version: u64) -> wire.Response {
+    wire.Response { ok: true, project: q.project, thread: q.thread, draft_version: version }
+}
+
+priv fn exit_decide(mut s: State, choice: CloseChoice) {
+    let action = exit_choice(s, choice)
+    event(mut s, move action)
+}
+
+test "draft quit • clean owner exits immediately and a debounced edit requires its exact receipt" {
+    let s = local_start()
+    let clean = local_start()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut clean, .RequestExit, mut cmds)
+    assert cmds.pop() is .Some(.Quit) && clean.exit_draft.phase == .Leaving
+    event(mut s, .Draft("edit before the debounce"))
+    event(mut s, .RequestExit)
+    assert s.exit_draft.phase == .Saving && !s.exit_draft.visible
+    let q = exit_flight(mut s, 1)
+    assert q.op == "save_draft" && q.thread == 22 && q.project == 9 && q.draft_version == 4
+    assert q.body == "edit before the debounce" && q.agents == ["codex"] && q.codex_account == "work"
+    exit_decide(mut s, .Show)
+    assert s.exit_draft.visible
+    exit_decide(mut s, .Discard)
+    event(mut s, .RequestExit)
+    event(mut s, .Draft("late input"))
+    event(mut s, .Send)
+    assert s.exit_draft.phase == .Saving && s.pending.op.is_empty() && s.draft == q.body
+    assert !step_draft_exit(mut s, 4) && next_request(mut s, 5).op.is_empty()
+    assert receive(mut s, q, exit_saved(q, 5), 6)
+    assert step_draft_exit(mut s, 7) && s.exit_draft.phase == .Leaving && pending_note(s, std.u64.MAX).is_none()
+}
+
+test "draft quit • an earlier flight advances the version without acknowledging later bytes or recipients" {
+    let s = local_start()
+    event(mut s, .Draft("first"))
+    track_draft(mut s, 1, true)
+    let a = exit_flight(mut s, 2)
+    event(mut s, .Draft("last\nStraße · 東京"))
+    s.targets = ["review"]
+    event(mut s, .RequestExit)
+    assert !step_draft_exit(mut s, 3) && next_request(mut s, 3).op.is_empty()
+    assert receive(mut s, a, exit_saved(a, 5), 4)
+    assert !step_draft_exit(mut s, 5)
+    let b = exit_flight(mut s, 6)
+    assert b.op == "save_draft" && b.draft_version == 5 && b.body == s.draft
+    assert b.agents == ["review"] && b.codex_account.is_empty()
+    assert !draft_receipt(mut s, a, exit_saved(a, 5), 7)
+    assert s.local_notes[0].due != 0 && !step_draft_exit(mut s, 8)
+    assert receive(mut s, b, exit_saved(b, 6), 9)
+    assert step_draft_exit(mut s, 10) && s.exit_draft.phase == .Leaving && s.local_notes[0].version == 6
+}
+
+test "draft quit • clears and parked changes are confirmed separately using one bounded wait" {
+    let s = local_start()
+    event(mut s, .Draft(""))
+    s.targets = []
+    switch_to(mut s, 9, 23)
+    let clear = exit_flight(mut s, 1)
+    assert clear.op == "save_draft" && clear.thread == 22 && clear.body.is_empty() && clear.agents.is_empty()
+    event(mut s, .Draft("new thread before initial read"))
+    event(mut s, .RequestExit)
+    assert !step_draft_exit(mut s, 2)
+    let until = s.exit_draft.deadline
+    assert !receive(mut s, clear, exit_saved(clear, 5), 3)
+    assert !step_draft_exit(mut s, 4)
+    let read = exit_flight(mut s, 5)
+    assert read.op == "read" && read.resume_draft && read.thread == 23 && read.token.is_empty()
+    assert receive(mut s, read, wire.Response { ok: true, project: 9, thread: 23, draft_version: 13 }, 6)
+    assert !step_draft_exit(mut s, 7) && s.exit_draft.deadline == until
+    let next = exit_flight(mut s, 8)
+    assert next.op == "save_draft" && next.body == s.draft && next.draft_version == 13 && next.thread == 23
+    assert receive(mut s, next, exit_saved(next, 14), 9)
+    assert step_draft_exit(mut s, 10) && s.exit_draft.phase == .Leaving
+}
+
+test "draft quit • early input never overwrites a second draft or leaves a parked edit unnoticed" {
+    for parked in [false, true] {
+        let s = State { reload: false }
+        switch_to(mut s, 2, 3)
+        event(mut s, .Draft("typed before read"))
+        if parked { switch_to(mut s, 2, 9) }
+        event(mut s, .RequestExit)
+        if parked {
+            assert s.exit_draft.phase == .Parked && next_request(mut s, 1).op.is_empty()
+            exit_decide(mut s, .Keep)
+            switch_to(mut s, 2, 3)
+            assert s.draft == "typed before read"
+        } else {
+            let read = exit_flight(mut s, 1)
+            assert read.resume_draft && !read.write
+            assert receive(mut s, read, wire.Response { ok: true, project: 2, thread: 3,
+                draft_version: 6, draft_body: "stored" }, 2)
+            assert step_draft_exit(mut s, 3) && s.exit_draft.phase == .Review
+            assert s.draft == "typed before read" && s.held.len() == 1 && s.held[0].body == "stored"
+            assert next_request(mut s, 4).op.is_empty() && s.local_notes[0].text == "stored"
+            exit_decide(mut s, .Keep)
+            event(mut s, .RecoverDraft(3))
+            assert s.draft == "stored" && s.held[0].body == "typed before read"
+        }
+    }
+}
+
+test "draft quit • busy, invalid and missing receipts stop the close until a fresh explicit decision" {
+    for response in [wire.Response { error: "busy" },
+        wire.Response { ok: true, project: 9, thread: 22, draft_version: 0 },
+        wire.Response { ok: true, project: 9, thread: 22, draft_version: 3 },
+        wire.Response { ok: true, project: 8, thread: 22, draft_version: 5 },
+        wire.Response { ok: true, project: 9, thread: 21, draft_version: 5 }] {
+        let s = local_start()
+        event(mut s, .Draft("retain this"))
+        event(mut s, .RequestExit)
+        let q = exit_flight(mut s, 1)
+        assert receive(mut s, q, response.clone(), 2)
+        assert step_draft_exit(mut s, 3) && s.exit_draft.phase == .Failed
+        assert s.local_notes[0].version == 4 && s.draft == "retain this"
+        assert next_request(mut s, 50_000_000_000).op.is_empty()
+        let discard = exit_choice(s, .Discard)
+        exit_decide(mut s, .Retry)
+        event(mut s, move discard)
+        assert s.exit_draft.phase == .Saving
+        let retry = exit_flight(mut s, 4)
+        assert retry.body == q.body && retry.draft_version == 4 && retry.op == "save_draft"
+        assert receive(mut s, retry, exit_saved(retry, 5), 5)
+        assert step_draft_exit(mut s, 6) && s.exit_draft.phase == .Leaving
+    }
+}
+
+test "draft quit • timeout does not abort the channel and late success cannot dismiss a decision" {
+    let s = local_start()
+    event(mut s, .Draft("time out"))
+    event(mut s, .RequestExit)
+    assert !step_draft_exit(mut s, 10)
+    let q = exit_flight(mut s, 11)
+    assert !step_draft_exit(mut s, 9 + DRAFT_CLOSE_BUDGET)
+    assert step_draft_exit(mut s, 10 + DRAFT_CLOSE_BUDGET)
+    assert s.exit_draft.phase == .Failed && s.busy == "save_draft"
+    assert receive(mut s, q, exit_saved(q, 5), 20 + DRAFT_CLOSE_BUDGET)
+    assert !step_draft_exit(mut s, 21 + DRAFT_CLOSE_BUDGET) && s.exit_draft.phase == .Failed
+    let stale = exit_choice(s, .Discard)
+    exit_decide(mut s, .Keep)
+    event(mut s, .Draft("a fresh edit"))
+    event(mut s, .RequestExit)
+    event(mut s, move stale)
+    assert s.exit_draft.phase == .Saving && s.draft == "a fresh edit"
+    assert exit_flight(mut s, 30 + DRAFT_CLOSE_BUDGET).draft_version == 5
+}
+
+test "draft quit • a conflict or archive never becomes a blind retry, even if it predates close" {
+    for early in [false, true] {
+        let s = local_start()
+        event(mut s, .Draft("private correction"))
+        track_draft(mut s, 1, true)
+        let save = exit_flight(mut s, 2)
+        if !early { event(mut s, .RequestExit) }
+        assert receive(mut s, save, wire.Response { draft_changed: early, archived: !early }, 3)
+        if early { event(mut s, .RequestExit) } else { assert step_draft_exit(mut s, 4) }
+        assert s.exit_draft.phase == .Conflict
+        exit_decide(mut s, .Retry)
+        event(mut s, .RequestExit)
+        assert s.exit_draft.phase == .Conflict && next_request(mut s, std.u64.MAX).op.is_empty()
+        assert s.draft == "private correction" && s.local_notes[0].version == 4
+        let cmds = ui.Cmds.new<Msg>()
+        let discard = exit_choice(s, .Discard)
+        update(mut s, move discard, mut cmds)
+        assert cmds.pop() is .Some(.Quit) && s.exit_draft.phase == .Leaving
+        assert next_request(mut s, std.u64.MAX).op.is_empty()
+    }
+}
+
+test "draft quit • an in-flight send can only finish once, and the follow-up needs its own confirmation" {
+    for result in ["posted", "lost", "refused"] {
+        let s = local_start()
+        s.accounts = ["codex/work"]
+        event(mut s, .Send)
+        let post = exit_flight(mut s, 1)
+        assert post.op == "post" && post.resume_draft && post.draft_version == 4
+        event(mut s, .Draft("follow-up"))
+        event(mut s, .RequestExit)
+        assert !step_draft_exit(mut s, 2) && next_request(mut s, 3).op.is_empty()
+        if result == "posted" {
+            assert receive(mut s, post, wire.Response { ok: true, thread: 22, draft_version: 5 }, 4)
+            assert !step_draft_exit(mut s, 5)
+            let save = exit_flight(mut s, 6)
+            assert save.op == "save_draft" && save.draft_version == 5 && save.body == "follow-up"
+            assert receive(mut s, save, exit_saved(save, 6), 7)
+            assert step_draft_exit(mut s, 8) && s.exit_draft.phase == .Leaving
+        } else {
+            if result == "lost" { offline(mut s) }
+            else { assert receive(mut s, post, wire.Response { error: "busy" }, 4) }
+            assert step_draft_exit(mut s, 5) && s.exit_draft.phase == .Review
+            assert s.draft == "follow-up" && s.held.len() == 1 && s.held[0].body == "recovered"
+            assert s.held[0].client == post.client && next_request(mut s, 6).op.is_empty()
+            exit_decide(mut s, .Retry)
+            assert s.exit_draft.phase == .Review && s.pending.op.is_empty()
+            exit_decide(mut s, .Keep)
+            assert s.held[0].client == post.client && s.pending.op.is_empty()
+        }
+    }
+}
+
+test "draft quit • queued or unconfirmed sends cannot be triggered by closing, retrying or discarding" {
+    let s = local_start()
+    s.accounts = ["codex/work"]
+    event(mut s, .Send)
+    let client = s.pending.client.clone()
+    event(mut s, .RequestExit)
+    assert s.exit_draft.phase == .Queued && next_request(mut s, 10).op.is_empty()
+    exit_decide(mut s, .Retry)
+    assert next_request(mut s, 20).op.is_empty() && s.pending.client == client
+    exit_decide(mut s, .Keep)
+    let post = exit_flight(mut s, 30)
+    assert post.op == "post" && post.client == client
+    event(mut s, .RequestExit)
+    offline(mut s)
+    assert step_draft_exit(mut s, 40) && s.exit_draft.phase == .Review
+    assert s.draft == "recovered" && s.client == client
+    exit_decide(mut s, .Discard)
+    assert s.exit_draft.phase == .Leaving && next_request(mut s, 50).op.is_empty()
+}
+
+test "draft quit • a guest, ended connection or remote channel cannot receive a parked owner note" {
+    for remote in ["here", "west"] {
+        let s = local_start()
+        event(mut s, .Draft("never to guest"))
+        s.trusted = ["west"]
+        s.link = "buildpoint://$remote/${std.text.repeat("a", 64)}"
+        event(mut s, .Join)
+        assert guest(s) && s.draft.is_empty()
+        event(mut s, .RequestExit)
+        assert s.exit_draft.phase == .Local && next_request(mut s, 1).op.is_empty()
+        assert pending_note(s, std.u64.MAX).is_none()
+        exit_decide(mut s, .Keep)
+        let guest_read = next_request(mut s, 2)
+        assert guest_read.op == "read" && !guest_read.resume_draft && guest_read.body.is_empty()
+        assert !std.json.encode(guest_read).contains("never to guest")
+        event(mut s, .Leave)
+        s.ended = true
+        event(mut s, .RequestExit)
+        assert s.exit_draft.phase == .Local && next_request(mut s, 3).op.is_empty()
+        exit_decide(mut s, .Keep)
+        s.ended = false
+        event(mut s, .RequestExit)
+        let save = exit_flight(mut s, 4)
+        assert save.op == "save_draft" && save.body == "never to guest" && save.token.is_empty()
+        assert save.draft_version == 4 && save.thread == 22 && save.project == 9
+        assert !receive(mut s, save, exit_saved(save, 5), 5)
+        assert step_draft_exit(mut s, 6) && s.exit_draft.phase == .Leaving
+    }
+}
+
+test "draft quit • failed initial read, fresh retry and composition do not invent a draft version" {
+    let s = State { reload: false }
+    switch_to(mut s, 2, 3)
+    event(mut s, .Draft("waiting for version"))
+    event(mut s, .RequestExit)
+    let read = exit_flight(mut s, 1)
+    assert receive(mut s, read, wire.Response { error: "busy" }, 2)
+    assert s.exit_draft.phase == .Failed && s.local_notes.is_empty() && next_request(mut s, 3).op.is_empty()
+    exit_decide(mut s, .Retry)
+    let retry = exit_flight(mut s, 4)
+    assert retry.op == "read" && retry.resume_draft && retry.body.is_empty()
+    assert receive(mut s, retry, wire.Response { ok: true, thread: 3, project: 2, draft_version: 7 }, 5)
+    assert !step_draft_exit(mut s, 6)
+    assert draft_exit_request(s).draft_version == 7
+    exit_decide(mut s, .Keep)
+    s.editor.marked = "あ"
+    event(mut s, .RequestExit)
+    assert s.exit_draft.phase == .Review && s.editor.marked == "あ"
+    assert next_request(mut s, 7).op.is_empty() && s.draft == "waiting for version"
+}
+
+test "draft quit • dirty source confirmation and rejected saves precede draft confirmation" {
+    provide { ui.WindowHost } {
+        for mode in ["discard", "save", "refused"] {
+            let s = sample_file(true)
+            s.local_notes.push(DeskDraft { id: s.thread, project: s.project, version: 1, text: "prior" })
+            s.draft = "still unsent"
+            event(mut s, .BeginEdit(s.serial))
+            code_replace(mut s.reader.buffer, ui.FieldSelection {}, "//")
+            let cmds = ui.Cmds.new<Msg>()
+            dispatch(mut s, .RequestExit, mut cmds)
+            assert s.resume_after is .Some(.RequestExit) && s.exit_draft.phase == .Idle && file_dirty(s)
+            dispatch(mut s, .KeepEditing, mut cmds)
+            assert s.resume_after.is_none() && file_dirty(s) && s.draft == "still unsent"
+            if mode == "discard" {
+                dispatch(mut s, .RequestExit, mut cmds)
+                dispatch(mut s, .DiscardFile, mut cmds)
+                assert s.reader.buffer.doc.text() == "hello\n"
+            } else {
+                dispatch(mut s, .SaveFile(s.serial), mut cmds)
+                let task = configure(s, "browse")
+                assert saving_file(s)
+                dispatch(mut s, .RequestExit, mut cmds)
+                assert s.resume_after is .Some(.RequestExit) && s.exit_draft.phase == .Idle
+                if mode == "refused" {
+                    browse_reply(mut s, task, std.json.encode(wire.ProjectResponse { error: "conflict" }))
+                    assert s.resume_after.is_none() && file_dirty(s) && s.exit_draft.phase == .Idle
+                    assert s.draft == "still unsent" && s.reader.buffer.doc.text() == "//hello\n"
+                    continue
+                }
+                browse_reply(mut s, task, std.json.encode(wire.ProjectResponse {
+                    ok: true, writable: true, version: "c".repeat(64) }))
+                assert reader_followup(s, task, s.serial) is .Some(.ResumeAfterSave)
+                dispatch(mut s, .ResumeAfterSave, mut cmds)
+            }
+            assert !file_dirty(s) && s.resume_after.is_none() && s.exit_draft.phase == .Idle
+            assert cmds.pop() is .Some(.Send { msg: .RequestExit })
+            dispatch(mut s, .RequestExit, mut cmds)
+            assert s.exit_draft.phase == .Saving && s.pending.op.is_empty()
+            let q = exit_flight(mut s, 1)
+            assert q.op == "save_draft" && q.body == "still unsent"
+            assert receive(mut s, q, exit_saved(q, 2), 2)
+            assert step_draft_exit(mut s, 3) && s.exit_draft.phase == .Leaving
+        }
+    }
+}
+
+test "draft quit • visible keep, retry and separate discard fit a narrow window and Escape cancels" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 941.0] {
+            let s = local_start()
+            event(mut s, .Draft("keep this"))
+            event(mut s, .RequestExit)
+            exit_decide(mut s, .Show)
+            let w = ui.Scene.open<Msg>(4096, width, 605.0)
+            let shell = ui.Window.headless(.Dark)
+            let root = ui.key("desktop").child("draft-exit").child("dialog")
+            let retry = root.child("options").child("retry")
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            assert w.rect_of(close_button()).is_some()
+            assert w.rect_of(retry).is_none() && w.rect_of(root.child("discard")).is_none()
+            let q = exit_flight(mut s, 1)
+            assert receive(mut s, q, wire.Response { error: "busy" }, 2)
+            assert step_draft_exit(mut s, 3)
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let .Some(keep) = w.rect_of(close_button()) else { assert false; return }
+            let .Some(again) = w.rect_of(retry) else { assert false; return }
+            let .Some(discard) = w.rect_of(root.child("discard")) else { assert false; return }
+            assert keep.x >= 0.0 && keep.w >= 130.0 && keep.right() < again.x && again.right() <= width
+            assert keep.bottom() < discard.y && discard.bottom() <= 605.0 && discard.right() <= width
+            w.input_with(mut s, .Focus { id: retry }, check_window_test_draw, draft_scene_dispatch)
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, draft_scene_dispatch)
+            assert s.exit_draft.phase == .Saving
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            assert w.rect_of(retry).is_none() && w.rect_of(root.child("discard")).is_none()
+            w.input_with(mut s, .Key { key: .Escape }, check_window_test_draw, draft_scene_dispatch)
+            assert s.exit_draft.phase == .Idle
+            assert s.draft == "keep this" && s.pending.op.is_empty()
+        }
+    }
+}
+
+test "draft quit • clearing while login refresh is pending and stale roles require a safe channel" {
+    let s = local_start()
+    s.busy = "select_login"
+    offline(mut s)
+    assert s.loading_logins
+    event(mut s, .Draft(""))
+    s.targets = []
+    event(mut s, .RequestExit)
+    let read = exit_flight(mut s, 1)
+    assert read.op == "read" && read.resume_draft
+    assert receive(mut s, read, wire.Response { ok: true, thread: 22, project: 9,
+        draft_version: 4, draft_body: "recovered", role: "owner" }, 2)
+    assert s.draft.is_empty() && !step_draft_exit(mut s, 3)
+    let clear = exit_flight(mut s, 4)
+    assert clear.op == "save_draft" && clear.body.is_empty() && clear.agents.is_empty()
+    s.snapshot.role = "contributor"
+    assert !receive(mut s, clear, exit_saved(clear, 5), 5)
+    assert step_draft_exit(mut s, 6) && s.exit_draft.phase == .Local
+    assert s.local_notes[0].due != 0 && pending_note(s, std.u64.MAX).is_none()
+}
+
+test "draft quit • an automatic retry in flight and an idempotent save can finish without another close" {
+    let s = local_start()
+    event(mut s, .Draft("brief edit"))
+    track_draft(mut s, 1, true)
+    event(mut s, .Draft("recovered"))
+    track_draft(mut s, 2, true)
+    let first = exit_flight(mut s, 3)
+    assert receive(mut s, first, wire.Response { error: "busy" }, 4)
+    let retry = exit_flight(mut s, 8_000_000_004)
+    assert retry.op == "save_draft" && retry.body == "recovered" && retry.draft_version == 4
+    event(mut s, .RequestExit)
+    assert s.exit_draft.phase == .Saving
+    assert receive(mut s, retry, exit_saved(retry, 4), 8_000_000_005)
+    assert step_draft_exit(mut s, 8_000_000_006) && s.exit_draft.phase == .Leaving
+}

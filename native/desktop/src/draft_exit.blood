@@ -1,0 +1,156 @@
+namespace studio
+
+// Closing waits for the same versioned, owner-only saves as editing. In
+// particular, don't abort save A and try to save B with A's old version.
+@derive(Copy, Eq)
+priv enum DraftClose { Idle, Saving, Failed, Conflict, Review, Queued, Parked, Local, Leaving }
+
+@derive(Copy, Eq)
+priv enum CloseChoice { Show, Keep, Retry, Discard }
+
+@derive(Copy)
+priv struct DraftExit {
+    phase: DraftClose = .Idle
+    ticket: u64 = 0
+    deadline: u64 = 0
+    visible: bool = false
+}
+
+priv const DRAFT_CLOSE_BUDGET: u64 = 10_000_000_000
+
+priv fn local_draft_channel(s: State) -> bool {
+    !guest(s) && !s.ended && s.remote.is_empty() && (s.snapshot.role.is_empty() || s.snapshot.role == "owner")
+}
+
+// The active copy supersedes its parked copy. An early edit parked before
+// its first read has no known version, so it cannot safely be written here.
+priv fn parked_review(s: State, local: bool) -> bool {
+    for item in s.drafts {
+        if local && item.id == s.thread && item.project == s.project { continue }
+        if !item.held.is_empty() || !item.client.is_empty() { return true }
+        if !item.loading_logins && item.body.is_empty() && item.targets.is_empty() { continue }
+        let i = draft_index(s, item.id)
+        if i >= s.local_notes.len() {
+            if !item.body.is_empty() || !item.targets.is_empty() { return true }
+            continue
+        }
+        if s.local_notes[i].project != item.project || item.body != s.local_notes[i].text ||
+            item.targets != s.local_notes[i].agents ||
+            (item.targets.contains("claude") && item.claude != s.local_notes[i].claude) ||
+            (item.targets.contains("codex") && item.codex != s.local_notes[i].codex) { return true }
+    }
+    false
+}
+
+// An interrupted login change can require a second read even for a clear.
+priv fn close_needs_read(s: State) -> bool {
+    if !s.loading_logins || s.thread == 0 || s.deferred_archive { return false }
+    if !s.draft.is_empty() || !s.targets.is_empty() { return true }
+    let i = draft_index(s, s.thread)
+    i < s.local_notes.len() && (!s.local_notes[i].text.is_empty() || !s.local_notes[i].agents.is_empty())
+}
+
+priv fn draft_close_plan(mut s: State) -> DraftClose {
+    let local = local_draft_channel(s)
+    if local {
+        // Preserve the delivery identity. A close request may wait for a
+        // receipt, but can neither dispatch a new post nor retry one.
+        if s.pending.op == "post" { return .Queued }
+        if s.busy == "post" { return .Saving }
+        if s.submitting.is_some() || !s.client.is_empty() || !s.held.is_empty() ||
+            !s.editor.marked.is_empty() { return .Review }
+        let i = draft_index(s, s.thread)
+        if i < s.local_notes.len() && s.local_notes[i].project != s.project { return .Conflict }
+        if close_needs_read(s) { return .Saving }
+        if !s.draft.is_empty() || !s.targets.is_empty() {
+            if s.thread == 0 || s.deferred_archive { return .Conflict }
+            if i >= s.local_notes.len() { return .Parked }
+        }
+        track_draft(mut s, 1)
+    }
+    if parked_review(s, local) { return if local { .Parked } else { .Local } }
+    let pending = local && s.busy == "save_draft"
+    for note in s.local_notes {
+        if !note.conflict && !note.failed && note.due == 0 { continue }
+        if !local { return .Local }
+        if note.conflict { return .Conflict }
+        if note.failed && s.busy != "save_draft" { return .Failed }
+        pending = true
+    }
+    if pending { .Saving } else { .Leaving }
+}
+
+priv fn exit_open(s: State) -> bool {
+    s.exit_draft.phase != .Idle && s.exit_draft.phase != .Leaving
+}
+
+priv fn close_button() -> ui.Id {
+    ui.key("desktop").child("draft-exit").child("dialog").child("options").child("keep")
+}
+
+priv fn start_draft_exit(mut s: State, mut cmds: ui.Cmds<Msg>, retry: bool = false) {
+    if file_dirty(s) || saving_file(s) || s.resume_after.is_some() { return }
+    if retry && local_draft_channel(s) {
+        for i in 0..s.local_notes.len() {
+            if !s.local_notes[i].conflict && s.local_notes[i].due != 0 {
+                s.local_notes[i].failed = false
+            }
+        }
+    }
+    let phase = draft_close_plan(mut s)
+    let ticket = s.exit_draft.ticket + 1
+    s.exit_draft = DraftExit { ticket, phase, visible: retry || phase != .Saving }
+    if phase == .Leaving { cmds.quit(); return }
+    if s.exit_draft.visible { cmds.focus(close_button()) }
+    else {
+        // Avoid flashing a dialog during an ordinary fast local save.
+        cmds.after(std.time.Duration { ns: 200_000_000 }, .DraftExit { ticket, choice: .Show })
+    }
+}
+
+priv fn choose_draft_exit(mut s: State, ticket: u64, choice: CloseChoice, mut cmds: ui.Cmds<Msg>) {
+    if !exit_open(s) || ticket != s.exit_draft.ticket { return }
+    match choice {
+        .Show => {
+            s.exit_draft.visible = true
+            cmds.focus(close_button())
+        },
+        .Keep => {
+            s.exit_draft = DraftExit { ticket }
+            if s.ended { return }
+            if s.nav.search { cmds.focus(search_id()) }
+            else if s.page == .Reader { cmds.focus(code_id(reader_parent(s))) }
+            else { focus_entry(s, mut cmds) }
+        },
+        .Retry => if s.exit_draft.phase == .Failed { start_draft_exit(mut s, mut cmds, true) },
+        .Discard => if s.exit_draft.visible && s.exit_draft.phase != .Saving &&
+            !file_dirty(s) && !saving_file(s) && s.resume_after.is_none() {
+            s.exit_draft.phase = .Leaving
+            cmds.quit()
+        },
+    }
+}
+
+// Advance once per application turn, including reconnect waits. No sleep,
+// synchronous I/O or per-note timeout. Retry is always a fresh decision.
+priv fn step_draft_exit(mut s: State, now: u64) -> bool {
+    if s.exit_draft.phase != .Saving { return false }
+    if s.exit_draft.deadline == 0 { s.exit_draft.deadline = now + DRAFT_CLOSE_BUDGET }
+    if !s.busy.is_empty() && now < s.exit_draft.deadline { return false }
+    let phase = draft_close_plan(mut s)
+    if phase == .Saving && now < s.exit_draft.deadline { return false }
+    if phase == .Saving { phase = if s.busy == "post" { .Review } else { .Failed } }
+    s.exit_draft.phase = phase
+    s.exit_draft.visible = true
+    true
+}
+
+// Called only when the previous flight has been consumed. No queued user
+// action is released by closing, nor is private data sent on a guest channel.
+priv fn draft_exit_request(s: State) -> wire.Request {
+    if s.exit_draft.phase != .Saving || !local_draft_channel(s) || !s.busy.is_empty() { return wire.Request {} }
+    if close_needs_read(s) {
+        return wire.Request { op: "read", thread: s.thread, resume_draft: true }
+    }
+    pending_note(s, std.u64.MAX) ?? wire.Request {}
+}

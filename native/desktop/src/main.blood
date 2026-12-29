@@ -50,7 +50,11 @@ priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
         if s.copied { s.copied = false; r.invalidate_all() }
         s.copy_until = 0
     }
-    track_draft(mut s, stamp)
+    if step_draft_exit(mut s, stamp) {
+        if s.exit_draft.phase == .Leaving { return .Done }
+        r.invalidate_all()
+    }
+    if s.exit_draft.phase == .Idle { track_draft(mut s, stamp) }
     if stamp >= s.calendar.next {
         let wall = std.sys.Clock.wall()
         s.calendar = Calendar { wall, offset: std.sys.Clock.zone_offset(wall) ?? 0, next: stamp + 30_000_000_000 }
@@ -226,6 +230,7 @@ priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
 priv fn advance(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
                 mut core: std.sys.IoChild, mut f: Flight, address: str) -> Flow
     needs { ui.WindowHost, Machine } {
+    if s.exit_draft.phase != .Idle { return turn(mut r, mut s, mut core, mut f, address) }
     if s.page == .Checks && s.check.phase == .Preparing {
         return drive_check(mut r, mut s, mut core, mut f, address)
     }
@@ -295,8 +300,15 @@ priv fn run(move s: State) -> u8 needs { ui.WindowHost, Machine } {
     loop {
         let now = std.sys.Clock.now()
         if reconnect_at > now {
+            if step_draft_exit(mut s, now) {
+                if s.exit_draft.phase == .Leaving { save_source_on_close(mut s); return 0 }
+                r.invalidate_all()
+            }
             r.set_idle_wait_ms(150)
-            if !r.next(mut s, windows, draw, dispatch) { flush_notes(mut s); return 0 }
+            if !r.next(mut s, windows, draw, dispatch) {
+                if s.exit_draft.phase == .Idle { flush_notes(mut s) }
+                return 0
+            }
             if r.open_error_count() > 0 { return 2 }
             continue
         }
@@ -314,7 +326,11 @@ priv fn run(move s: State) -> u8 needs { ui.WindowHost, Machine } {
                 else { advance(mut r, mut s, mut child, mut f, address) }
         }
         child.abort()
-        if flow == .Done { save_source_on_close(mut s); flush_notes(mut s); return 0 }
+        if flow == .Done {
+            save_source_on_close(mut s)
+            if s.exit_draft.phase == .Idle { flush_notes(mut s) }
+            return 0
+        }
         if flow == .Switch { flush_notes(mut s) }
         if flow == .Error { return 2 }
         if flow == .Reconnect {

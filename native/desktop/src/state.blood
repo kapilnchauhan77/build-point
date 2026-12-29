@@ -8,6 +8,7 @@ priv enum Msg {
     Check { serial: u64, action: CheckAction }
     ReviewFileCheck { serial: u64 }
     RequestExit, KeepEditing, DiscardFile, ResumeAfterSave
+    DraftExit { ticket: u64, choice: CloseChoice }
     BeginEdit { serial: u64 }, SaveFile { serial: u64 }
     ForgetPositions { visit: Visit, stamp: u64 }
     ResumeFile { serial: u64 }, SwitchFile { serial: u64, target: u64 }
@@ -60,6 +61,7 @@ priv enum Msg {
 
 priv struct State {
     resume_after: Option<Msg> = .None
+    exit_draft: DraftExit = DraftExit {}
     deferred_archive: bool = false
     files: Explorer = Explorer {}
     file_stamp: u64 = 0
@@ -574,6 +576,11 @@ priv fn job_control(mut s: State, id: u64, op: str) {
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .DraftExit { ticket, choice } {
+        choose_draft_exit(mut s, ticket, choice, mut cmds)
+        return
+    }
+    if s.exit_draft.phase != .Idle { return }
     if msg is .Send && (draft_finding(s) || context_open(s)) { return }
     if msg is .FindDraft | .FindThread | .FocusComposer | .ExpandDraft | .Drawer | .Palette {
         s.editor.typing = DraftTyping {}
@@ -581,7 +588,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.context.kind != .Closed && !(msg is .Context | .Compose | .CloseNotice | .ScrollHistory) {
         close_context(mut s)
     }
-    if msg is .RequestExit && !file_dirty(s) && !saving_file(s) { cmds.quit(); return }
+    if msg is .RequestExit { start_draft_exit(mut s, mut cmds); return }
     if s.ended {
         let retry = msg is .Show { page } && page == .Join && s.join_failure != .None
         if retry || msg is .ReturnLocal {
@@ -598,7 +605,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Code { .. } => {},
         .Check { serial, action } => check_action(mut s, serial, move action, mut cmds),
         .ReviewFileCheck { serial } => review_file_check(mut s, serial, mut cmds),
-        .RequestExit => {},
+        .RequestExit | .DraftExit => {},
         .BeginEdit { serial } => begin_edit(mut s, serial, mut cmds),
         .SaveFile { serial } => save_file(mut s, serial),
         .ForgetPositions { visit, stamp } => forget_positions(mut s, visit, stamp),

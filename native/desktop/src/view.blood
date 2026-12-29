@@ -246,6 +246,10 @@ priv fn workspace(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) n
 
 priv fn draw(_win: ui.app.Main, s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
     let canvas = fill(mut v, CANVAS)
+    if s.ended && exit_open(s) {
+        v.stack("desktop", ui.Box { h: .Fill, style: canvas }) { mut v => draft_close_dialog(s, mut v) }
+        return
+    }
     if s.ended {
         v.col("ended", ui.Box { h: .Fill, style: canvas, gap: 16.0, justify: .Center, align: .Center }) { mut v =>
             logo(mut v)
@@ -264,10 +268,12 @@ priv fn draw(_win: ui.app.Main, s: State, mut v: ui.View<Msg>) needs { ui.Window
             }
             workspace(s, mut v, available, rail == 0.0)
         }
-        if s.resume_after.is_some() { confirm_edits(s, mut v) }
+        if exit_open(s) { draft_close_dialog(s, mut v) }
+        else if s.resume_after.is_some() { confirm_edits(s, mut v) }
         else if drawer { side_drawer(s, mut v) }
         else if s.nav.search && !guest(s) { palette(s, mut v) }
     }
+    if exit_open(s) { return }
     if s.resume_after.is_some() {
         v.key(.Escape, ui.Mods {}, .KeepEditing)
         v.key(.Char('s'), primary_mod(), .SaveFile(s.serial))

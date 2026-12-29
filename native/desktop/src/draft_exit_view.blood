@@ -1,0 +1,49 @@
+namespace studio
+
+priv fn draft_close_copy(phase: DraftClose) -> (str, str) {
+    match phase {
+        .Saving => ("Saving drafts…", "Waiting for your local workspace to confirm the latest changes."),
+        .Conflict => ("Draft changed elsewhere", "Keep this window open and copy your edits. The other version is protected."),
+        .Queued => ("A message is queued", "Keep editing to continue the send. Quitting drops any unsaved edits and the queued message."),
+        .Review => ("Review before quitting", "Keep editing to check unsent text or a saved message. Quitting can lose unsaved edits."),
+        .Parked => ("Check your other drafts", "Reopen the edited thread to review or copy its text before quitting."),
+        .Local => ("Check your local drafts", "Return to your local workspace to confirm your edits before quitting."),
+        _ => ("Save not confirmed", "Try saving again or keep this window open to copy your edits."),
+    }
+}
+
+priv fn exit_choice(s: State, choice: CloseChoice) -> Msg {
+    .DraftExit { ticket: s.exit_draft.ticket, choice }
+}
+
+priv fn draft_close_dialog(s: State, mut v: ui.View<Msg>) {
+    if !s.exit_draft.visible {
+        v.key(.Escape, ui.Mods {}, exit_choice(s, .Keep))
+        return
+    }
+    let width = std.num.min(420.0, v.width() - 32.0)
+    let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x060709, 0.70)), overlay: true })
+    let panel = v.style(ui.Style { bg: .Some(rgb(PANEL)), border: .Some(rgb(EDGE)), border_w: 1.0,
+        radius: 14.0, shadow_blur: 26.0, shadow_dy: 5.0, shadow_alpha: 0.30 })
+    let phase = s.exit_draft.phase
+    let (heading, body) = draft_close_copy(phase)
+    v.col("draft-exit", ui.Box { h: .Fill, style: shade, align: .Center, justify: .Center }) { mut v =>
+        // The full-window overlay excludes shortcuts declared outside it.
+        v.key(.Escape, ui.Mods {}, exit_choice(s, .Keep))
+        v.col("dialog", ui.Box { w: .Fixed(width), h: .Fixed(220.0), style: panel,
+            gap: 10.0, pad: ui.Insets.all(18.0) }) { mut v =>
+            title(mut v, "title", heading, 19.0)
+            v.describe_live_polite()
+            let style = typeface(mut v, 13.5, MUTED, ui.FACE_REGULAR)
+            v.text_box("body", body, .Fill, .Fill, style)
+            v.row("options", ui.Box { h: .Fixed(36.0), gap: 10.0 }) { mut v =>
+                action(mut v, "keep", "Keep editing", .Fill, exit_choice(s, .Keep), .Primary, 36.0)
+                if phase == .Failed {
+                    action(mut v, "retry", "Retry save", .Fill, exit_choice(s, .Retry), .Active, 36.0)
+                }
+            }
+            if phase == .Saving { v.spacer("waiting", .Fill, .Fixed(36.0)) }
+            else { action(mut v, "discard", "Quit without saving", .Fill, exit_choice(s, .Discard), .Danger, 36.0) }
+        }
+    }
+}

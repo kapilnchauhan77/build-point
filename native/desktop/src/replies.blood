@@ -3,6 +3,7 @@ namespace studio
 // The GUI has one in-flight RPC and one reserved user action. Background
 // refresh can never replace a pending send, or populate a newly selected room.
 priv fn next_request(mut s: State, now: u64) -> wire.Request {
+    if s.exit_draft.phase != .Idle { return draft_exit_request(s) }
     if s.ended { return wire.Request {} }
     if s.pending.op != "" {
         let q = s.pending.clone()
@@ -165,6 +166,13 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
     s.live = true
     if q.op == "save_draft" { return draft_receipt(mut s, q, r, now) }
     if q.token != s.token || (q.op == "read" && q.thread != s.thread) { return false }
+    if s.exit_draft.phase == .Saving && q.op == "read" && q.resume_draft && local_draft_channel(s) &&
+        s.loading_logins && (!r.ok || r.thread != s.thread || r.project != s.project ||
+            r.denied || r.archived || (!r.role.is_empty() && r.role != "owner")) {
+        s.exit_draft.phase = if r.archived || r.denied { .Conflict } else { .Failed }
+        s.exit_draft.visible = true
+        if r.ok { return true }
+    }
     s.next_poll = now + 600_000_000
     if !r.ok {
         if r.denied { s.nav.project_labels = []; forget_file_visits(mut s) }

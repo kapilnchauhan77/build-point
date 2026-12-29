@@ -162,6 +162,10 @@ priv fn compose_replace(mut s: State, span: ui.FieldSelection, value: str, when:
 }
 
 priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    if s.exit_draft.phase != .Idle || msg is .DraftExit {
+        if msg is .DraftExit { update(mut s, move msg, mut cmds) }
+        return
+    }
     if saving_file(s) {
         if msg is .RequestExit { s.resume_after = .Some(.RequestExit) }
         return
