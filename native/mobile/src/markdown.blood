@@ -2,7 +2,7 @@ namespace mobile
 
 // A small, non-recursive reading format. All bytes from a message go through
 // html(), including fence labels and code. Never resolve links, parse HTML or
-// put an author-supplied language in a class name. Reviews use raw text.
+// put an author-supplied language in a class name. Outgoing review text stays literal.
 priv fn marker_width(text: str, at: u64) -> u64 {
     let end = at + 1
     while end < text.len() && text.byte(end) == text.byte(at) { end += 1 }

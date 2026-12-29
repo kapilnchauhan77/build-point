@@ -79,7 +79,7 @@ test "Mobile formatting has bounded markup and a complete escaped fallback" {
 
 test "Mobile question review separates the linked reply from the literal outgoing question" {
     let owner = Owner { thread: 9, project: 2, write: true, claude: "blue & one", codex: "sage" }
-    let answer = "猫 <img src=x> & مرحبا\n</div></aside><form><script>oops</script>"
+    let answer = "**猫** <img src=x> & مرحبا\n</div></aside><form><script>oops</script>"
     for agent in ["codex", "claude"] {
         let view = wire.Response { ok: true, project: 2, thread: 9, role: "owner", title: "Vine & Moss",
             lines: [wire.Line { id: 90, kind: "user", body: "Earlier private reply" },
@@ -94,8 +94,12 @@ test "Mobile question review separates the linked reply from the literal outgoin
             assert page.contains("class=\"review-dock\"") && page.contains("Paired owner · Thread #9")
             assert page.contains("Vine &amp; Moss") && page.contains("Following up on reply #91.")
             let context = page.split_once("<aside class=\"reply-context\"")?.after.split_once("</aside>")?
-            assert context.before.contains("tabindex=\"0\"") && context.before.contains(html(answer))
-            assert !context.before.contains("**words**") && !context.after.contains(html(answer))
+            assert context.before.contains("tabindex=\"0\"") && context.before.contains(reading_text(answer))
+            assert context.before.contains("<strong>${display_agent(agent)}</strong>")
+            assert context.before.contains("<strong>猫</strong> &lt;img src=x&gt; &amp; مرحبا")
+            assert context.before.contains("&lt;/aside&gt;&lt;form&gt;&lt;script&gt;")
+            assert !context.before.contains("**words**") && !context.after.contains("猫")
+            assert !context.after.contains("<strong>words</strong>")
             for forbidden in ["<img", "<script", "<form", "<input", "<button", "<a ", "<style"] {
                 assert !context.before.contains(forbidden)
             }
@@ -240,4 +244,29 @@ test "Mobile review excludes stale, ambiguous and unlinked reply content" {
     let unlinked = confirmation(view, "csrf", owner, pending)
     assert unlinked.contains("/mobile/confirm") && !unlinked.contains("reply-context")
     assert !unlinked.contains("長い行") && !unlinked.contains("Following up on")
+}
+
+test "Phone review formats only the selected reference and never links or formats a send" {
+    let owner = Owner { project: 3, thread: 8, codex: "green" }
+    let body = "Check **this** \n`literal` <input name='body'>"
+    let answer = "## Code\n- [help](https://example.invalid/)\n~~~<svg>\n</code></pre><button>\n~~~"
+    let view = wire.Response { ok: true, project: 3, thread: 8, role: "owner", lines: [
+        wire.Line { id: 1, kind: "assistant", author: "codex", body: answer },
+        wire.Line { id: 2, kind: "assistant", author: "codex", body: "Different answer" }] }
+    let pending = Pending { id: "once", reply: 1, request: wire.Request {
+        op: "post_read_only", thread: 8, agents: ["codex"], codex_account: "green", body: body.clone() } }
+    let page = confirmation(view, "csrf", owner, pending)
+    let context = page.split_once("<aside ")?.after.split_once("</aside>")?
+    assert context.before.contains("<h3>Code</h3>") && context.before.contains("<pre dir=")
+    assert context.before.contains("[help](https://example.invalid/)")
+    assert context.before.contains("&lt;svg&gt;") && context.before.contains("&lt;/pre&gt;&lt;button&gt;")
+    for tag in ["<a ", "<svg", "<button", "<form", "<input", "<script", "<style", "<iframe"] {
+        assert !context.before.contains(tag)
+    }
+    assert !page.contains("Different answer") && !context.after.contains("example.invalid")
+    assert context.after.contains(">${html(body)}</div>") && !context.after.contains("<code>")
+    assert !page.contains("name=\"line\"") && !page.contains("name=\"body\"")
+    assert !page.contains("name=\"write\"") && !page.contains("autofocus")
+    let send = context.after.split_once("action=\"/mobile/confirm\"")?.after.split_once("</form>")?.before
+    assert send.contains("name=\"confirm\"") && !send.contains("literal") && !send.contains("green")
 }

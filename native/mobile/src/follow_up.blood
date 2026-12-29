@@ -186,8 +186,8 @@ priv fn review_reply(view: wire.Response, id: u64, name: str) -> str {
         if line.id != id { continue }
         return """
             <aside class="reply-context" tabindex="0" aria-label="$name reply #$id, for reference only">
-            <h2>Following up on reply #${id}.</h2>
-            <div dir="auto">${html(line.body)}</div></aside>
+            <h2 class="by"><strong>$name</strong><span>Following up on reply #${id}.</span></h2>
+            ${reading_text(line.body)}</aside>
             """
     }
     ""
@@ -202,6 +202,7 @@ priv fn question_review(view: wire.Response, csrf: str, scope: Owner, pending: P
     let name = display_agent(q.agents[0])
     let account = assignment(q.agents[0], q.claude_account, q.codex_account, false)
     frame("""
+        <div class="question-check">
         ${bar(csrf)}
         <section class="topic"><small>Paired owner · Thread #${view.thread}</small>
         <h1 dir="auto">${html(view.title)}</h1>
@@ -223,7 +224,7 @@ priv fn question_review(view: wire.Response, csrf: str, scope: Owner, pending: P
         <form method="post" action="/mobile/confirm" class="question-actions">$token
         <button class="button" name="confirm" value="1" type="submit"
             aria-describedby="recipient sharing">Send read-only question</button></form></div>
+        </section></div>
         <p class="expiry">Review lasts up to 2 minutes while paired.</p>
-        </section>
         """, false, 0, true)
 }

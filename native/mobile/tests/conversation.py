@@ -93,6 +93,12 @@ class Browser:
                               "const x = r.left + r.width/2, y = r.top + r.height/2;"
                               "return node.contains(document.elementFromPoint(x,y)) ? {x,y} : null })()")
         check(point, f"obscured control {selector}")
+        self.tap_point(point)
+
+    def bounds(self, selector):
+        return self.evaluate(f"document.querySelector({json.dumps(selector)}).getBoundingClientRect().toJSON()")
+
+    def tap_point(self, point):
         self.call("Input.dispatchTouchEvent", type="touchStart", touchPoints=[point])
         self.call("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
 
@@ -259,8 +265,12 @@ def direct_question(browser, shots, latest, core, thread, reply, paired):
     core("select_login", project=core("read", thread=thread)["project"], thread=thread,
          agent="claude", account="new-desktop-login")
     reply("codex", "desk", "An unrelated question", "Newer answer", "during-draft")
-    for width, height in ((320, 568), (360, 740), (390, 462), (568, 320), (640, 320), (844, 390), (390, 844)):
+    sizes = ((320, 568), (360, 740), (390, 462), (568, 320), (640, 320), (844, 390), (390, 844))
+    targets = {}
+    answer = see("document.querySelector('article[aria-current] .prose').innerHTML")
+    for width, height in sizes:
         browser.size(width, height)
+        targets[width, height] = browser.bounds(".follow button")
         check(see("document.documentElement.scrollWidth <= innerWidth && "
                   "document.querySelector('#account').scrollWidth <= document.querySelector('#account').clientWidth && "
                   "document.querySelector('.follow button').getBoundingClientRect().bottom <= innerHeight && "
@@ -280,6 +290,7 @@ def direct_question(browser, shots, latest, core, thread, reply, paired):
     browser.key("Tab", 9)
     check(see("document.activeElement.matches('.follow button')"), "Tab did not reach review")
     old_target = see("document.activeElement.getBoundingClientRect().top")
+    title_top = browser.bounds(".topic h1")["top"]
     browser.navigate(keyboard=True)
     check(see("document.querySelector('.review .text').textContent") == body and
           f"reply #{latest}." in see("document.body.textContent") and
@@ -287,8 +298,27 @@ def direct_question(browser, shots, latest, core, thread, reply, paired):
           see("!document.querySelector('input[name=write],meta[http-equiv]')"), "review changed target or permissions")
     check(see("document.querySelector('button[name=confirm]').getBoundingClientRect().bottom") <= old_target,
           "the next tap on Review could send the question")
-    for width, height in ((320, 568), (390, 462), (568, 320), (844, 390), (390, 844)):
+    check(abs(browser.bounds(".topic h1")["top"] - title_top) < 6, "review moved away from the thread")
+    check(see("document.querySelector('.reply-context .prose').innerHTML") == answer and
+          see("document.querySelector('.reply-context strong').textContent") == "Claude" and
+          not see("document.body.textContent.includes('Newer answer')"), "reply changed during approval")
+    check(see("!document.querySelector('.reply-context :is(a,form,button,input,script,iframe,svg,img,style)') && "
+              "!document.querySelector('input:is([name=body],[name=account],[name=line])')"),
+          "active content or untrusted fields on review")
+    review_load = browser.loaded
+    for width, height in sizes:
         browser.size(width, height)
+        # Repeat the previous tap at its original coordinates. The browser must
+        # keep the review open in every orientation until a deliberate Send.
+        old = targets[width, height]
+        confirm = browser.bounds("button[name=confirm]")
+        gap = max(old["top"] - confirm["bottom"], old["left"] - confirm["right"])
+        check(gap >= 0, f"Send overlaps Review at {width} by {height}")
+        if width == 390 and height == 844:
+            check(gap < 32, "Send is unnecessarily far from the original touch target")
+        browser.tap_point(dict(x=old["left"] + old["width"]/2, y=old["top"] + old["height"]/2))
+        browser.call("Page.getFrameTree")
+        check(browser.loaded == review_load, "second tap navigated away from the review")
         check(see("""(() => {
             if (document.documentElement.scrollWidth > innerWidth) return false;
             const account = document.querySelector('.selection span');
@@ -298,10 +328,8 @@ def direct_question(browser, shots, latest, core, thread, reply, paired):
             for (const s of ['.revisit button', '.discard button', 'button[name=confirm]']) {
                 const e = document.querySelector(s), r = e.getBoundingClientRect();
                 if (r.height < 44 || r.left < 0 || r.right > innerWidth) return false;
-                if (innerHeight >= 450 || innerWidth >= 800) {
-                    if (r.top < 0 || r.bottom > innerHeight ||
-                        !e.contains(document.elementFromPoint(r.left+r.width/2, r.top+r.height/2))) return false;
-                }
+                if (r.top < 0 || r.bottom > innerHeight ||
+                    !e.contains(document.elementFromPoint(r.left+r.width/2, r.top+r.height/2))) return false;
             }
             return true;
         })()"""), f"review clipped its recipient or actions at {width} by {height}")
@@ -413,6 +441,10 @@ def exercise(browser, shots, first, latest, core, thread):
     check(see("document.querySelector('.review .text').textContent") == draft, "review text changed")
     check(see("!document.querySelector('input[name=write],meta[http-equiv]')"), "unexpected permissions")
     check(not core("claim")["job"]["id"], "review started a job")
+    check(see("!!document.querySelector('.reply-context pre code') && "
+              "!!document.querySelector('.reply-context ul li strong') && "
+              "!document.querySelector('.review .text :is(code,strong)')"),
+          "reply formatting was lost or applied to the outgoing question")
     browser.snapshot(shots, "review-430")
     browser.navigate(".revisit button")
     check(see("document.querySelector('#message').value") == draft, "edit lost draft")
@@ -425,6 +457,26 @@ def exercise(browser, shots, first, latest, core, thread):
     check(revised == draft[:start] + "Please " + draft[end:], "editing lost text or inserted at the wrong position")
     browser.navigate(".follow button")
     check(see("document.querySelector('.review .text').textContent") == revised, "revised text changed")
+    # A long outgoing question must scroll past the complete text to Send.
+    # The previous Review tap must remain safe after scrolling, too.
+    browser.navigate(".revisit button")
+    browser.expect_autofocus()
+    check(see("document.querySelector('#message').value") == revised, "edit lost the revision")
+    more = "Check **Δ** and `<value>` 猫.\n" * 40
+    browser.call("Input.insertText", text=more)
+    revised = see("document.querySelector('#message').value")
+    check(more in revised, "long question truncated")
+    old = browser.bounds(".follow button")
+    browser.navigate(".follow button")
+    check(see("document.querySelector('.review .text').textContent") == revised, "long question changed")
+    check(browser.bounds("button[name=confirm]")["top"] >= browser.bounds(".review .text")["bottom"],
+          "Send covers the outgoing text")
+    check(browser.bounds("button[name=confirm]")["top"] > 932, "long question was clipped")
+    see("document.querySelector('button[name=confirm]').scrollIntoView({block:'end',behavior:'instant'})")
+    check(browser.bounds("button[name=confirm]")["bottom"] <= old["top"], "scrolled Send covers Review")
+    browser.tap_point(dict(x=old["left"] + old["width"]/2, y=old["top"] + old["height"]/2))
+    check(not core("claim")["job"]["id"], "repeated tap confirmed a long question")
+    browser.snapshot(shots, "review-long-430")
     browser.navigate("button[name=confirm]")
     job = core("claim")["job"]
     check(job["thread"] == thread and job["agent"] == "codex" and not job["write"] and
