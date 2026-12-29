@@ -1,0 +1,79 @@
+namespace studio
+
+// The native field is one line. Display pasted layout characters explicitly,
+// while selection and replacement still use offsets in the original document.
+// Escape literal backslashes too, so JSON with a literal \n remains distinct.
+priv fn visible_literal(text: str) -> str {
+    let shown = ""
+    let pos = 0u64
+    while pos < text.len() {
+        let d = std.text.decode_char(text, pos)
+        pos += d.len
+        if d.c == '\n' { shown.push("\\n") }
+        else if d.c == '\r' { shown.push("\\r") }
+        else if d.c == '\t' { shown.push("\\t") }
+        else if d.c == 0x2028 { shown.push("\\L") }
+        else if d.c == 0x2029 { shown.push("\\P") }
+        else if d.c == 0x85 { shown.push("\\N") }
+        else if d.c == 0x5c { shown.push("\\\\") }
+        else { shown.push_char(d.c) }
+    }
+    shown
+}
+
+priv fn raw_literal(shown: str) -> str {
+    if !shown.contains("\\") { return shown.clone() }
+    let text = ""
+    let pos = 0u64
+    while pos < shown.len() {
+        let d = std.text.decode_char(shown, pos)
+        pos += d.len
+        if d.c == 0x5c && pos < shown.len() {
+            let next = std.text.decode_char(shown, pos)
+            if next.c == 'n' { text.push("\n") }
+            else if next.c == 'r' { text.push("\r") }
+            else if next.c == 't' { text.push("\t") }
+            else if next.c == 'L' { text.push("\u{2028}") }
+            else if next.c == 'P' { text.push("\u{2029}") }
+            else if next.c == 'N' { text.push("\u{85}") }
+            else if next.c == 0x5c { text.push_char(next.c) }
+            else { text.push_char(d.c); continue }
+            pos += next.len
+        } else { text.push_char(d.c) }
+    }
+    text
+}
+
+// Blood's field callback receives a single-line version of a paste. Recover
+// the original only for a paste into the focused Find field and only when its
+// flattened value still agrees. A clipboard that changed meanwhile is ignored.
+priv fn find_input(host: u64, change: ui.FieldChange, limit: u64) -> ui.FieldChange needs { ui.WindowHost } {
+    let input = change.clone()
+    if input.text.is_empty() || input.text.len() > limit { return input }
+    if host != 0 && input.operation is .Paste && input.text.contains(" ") {
+        if ui.engine.host_clipboard_read(host) is .Some(raw) && raw.len() <= limit * 2 &&
+            ui.field_single_line(raw) == input.text {
+            input.text = visible_literal(raw)
+            return input
+        }
+    }
+    input.text = visible_literal(change.text)
+    input
+}
+
+priv fn change_thread_search(mut s: State, change: ui.FieldChange) {
+    if !s.lookup.open || s.page != .Chat || s.ended { return }
+    let n = s.lookup.input.value.len()
+    let removed = std.num.min(n, change.selection.end() - change.selection.start())
+    if n - removed > 2048 || change.text.len() > 2048 - (n - removed) {
+        s.lookup.oversize = true
+        s.lookup.matches.clear()
+        s.lookup.earlier = false
+        if s.passage.search { s.passage = Passage {} }
+        return
+    }
+    if s.lookup.input.apply_change(change) is .Changed {
+        let text = raw_literal(s.lookup.input.value)
+        search_thread(mut s, move text)
+    }
+}

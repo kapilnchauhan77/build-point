@@ -106,7 +106,7 @@ priv fn header_actions(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) {
+priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) needs { ui.WindowHost } {
     if s.page == .Chat && s.thread != 0 && s.lookup.open && !s.expanded_draft {
         lookup_header(s, mut v, available)
         return

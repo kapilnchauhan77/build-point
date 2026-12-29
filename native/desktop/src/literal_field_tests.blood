@@ -1,0 +1,55 @@
+namespace studio
+
+test "Find distinguishes real breaks from backslash text and preserves every original offset" {
+    let data = "one\r\ntwo\tthree · ოთხი\\n 👩🏾‍💻\u{2028}\u{85}\u{2029}\\"
+    assert raw_literal(visible_literal(data)) == data
+    assert visible_literal("a\nb") == "a\\nb"
+    assert visible_literal("a\\nb") == "a\\\\nb"
+    assert raw_literal("a\\q") == "a\\q" && raw_literal("\\") == "\\"
+    let s = history_sample(3)
+    s.snapshot.lines[0].body = "Proof R18 Approved in a different room."
+    s.snapshot.lines[1].body = "Proof R18\\nApproved in a different room."
+    s.snapshot.lines[2].body = "Á · Proof R18\nApproved by Léa"
+    event(mut s, .FindThread)
+    let value = "Proof R18\nApproved"
+    event(mut s, .SearchEdit { thread: 1, change: ui.FieldChange { operation: .Paste,
+        selection: ui.FieldSelection {}, text: visible_literal(value) } })
+    assert s.lookup.matches.len() == 1 && s.passage.id == s.snapshot.lines[2].id
+    assert s.snapshot.lines[2].body[s.passage.range.start()..s.passage.range.end()] == value
+    assert s.lookup.text == value && s.lookup.input.value == "Proof R18\\nApproved"
+    event(mut s, .SearchEdit { thread: 8, change: ui.FieldChange { operation: .Paste,
+        selection: ui.FieldSelection {}, text: "wrong thread" } })
+    assert s.lookup.text == value
+    event(mut s, .SearchText("Proof R18\\nApproved"))
+    assert s.lookup.matches.len() == 1 && s.passage.id == s.snapshot.lines[1].id
+    event(mut s, .FindThread)
+    assert !s.lookup.open && s.lookup.input.value.is_empty()
+}
+
+test "A multiline selection can be replaced and undone without editing its surrounding text" {
+    let s = State { project: 2, thread: 3, expanded_draft: true }
+    let prefix = "A · "
+    let pick = "A\t18\nB\t22"
+    let before = "$prefix$pick\nA 18 B 22"
+    compose_edit(mut s, 3, .Insert(before.clone()))
+    s.editor.range = ui.FieldSelection { anchor: prefix.len(), caret: prefix.len() + pick.len() }
+    event(mut s, draft_cmd(3, .Open))
+    assert s.editor.find.hits.len() == 1 && s.editor.find.matched_bytes == pick.len()
+    let .Some(hit) = draft_hit(s.editor.find) else { assert false; return }
+    assert s.draft[hit.start()..hit.end()] == pick
+    event(mut s, draft_cmd(3, .Replace))
+    replacement_text(mut s, "updated")
+    event(mut s, draft_correction(s))
+    assert s.draft == "A · updated\nA 18 B 22"
+    event(mut s, draft_correction(s, true))
+    assert s.draft == before && s.pending.op.is_empty()
+}
+
+test "Code Find selects CRLF and tabs intact even if the same data appears as one line" {
+    let b = code_open("A B C\r\nA\tB\r\nC\r\n", "data.tsv", 42)
+    b.range = ui.FieldSelection { anchor: 7, caret: 13 }
+    code_start_find(mut b)
+    assert raw_literal(b.query.value) == "A\tB\r\nC"
+    assert b.range.start() == 7 && b.range.end() == 13
+    assert !b.missing
+}

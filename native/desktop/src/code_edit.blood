@@ -128,7 +128,7 @@ priv fn code_find(mut b: CodeBuffer, back: bool, again: bool) {
     b.missing = false
     if b.query.value.is_empty() { return }
     let text = b.doc.text()
-    let needle = b.query.value
+    let needle = raw_literal(b.query.value)
     let start = if again { b.range.end() } else { b.range.start() }
     let result = if back { code_match(text, needle, 0, b.range.start(), true) }
         else { code_match(text, needle, start, text.len(), false) }
@@ -147,7 +147,7 @@ priv fn code_start_find(mut b: CodeBuffer) {
     b.locating = false
     if !b.finding && !b.range.empty() && b.range.end() - b.range.start() <= 512 {
         let selected = b.doc.text()[b.range.start()..b.range.end()]
-        if !selected.contains("\n") && !selected.contains("\t") { b.query.set(selected) }
+        b.query.set(visible_literal(selected))
     }
     b.finding = true
     b.query.select_all()

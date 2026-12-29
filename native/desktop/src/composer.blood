@@ -139,6 +139,20 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
         s.resume_after = .Some(move msg)
         return
     }
+    if msg is .SearchEdit { thread, change } {
+        if thread == s.thread && s.lookup.open && s.page == .Chat && !s.ended {
+            let input = find_input(s.host, change, 2048)
+            change_thread_search(mut s, input)
+        }
+        return
+    }
+    if msg is .FindDraft { thread, action } && action is .Query { change } {
+        if thread == s.thread && draft_finding(s) {
+            let input = find_input(s.host, change, wire.PROMPT_LIMIT)
+            draft_find_action(mut s, thread, .Query(move input), mut cmds)
+        }
+        return
+    }
     if msg is .Code { serial, edit } {
         if review_page(s) || s.page == .Checks {
             review_dispatch(mut s, serial, edit.clone(), mut cmds)

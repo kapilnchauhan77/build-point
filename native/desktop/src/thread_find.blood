@@ -6,6 +6,8 @@ namespace studio
 priv struct ThreadFind {
     open: bool = false
     text: str = ""
+    input: ui.TextField = ui.TextField {}
+    oversize: bool = false
     cursor: u64 = 0
     matches: Vec<Passage> = []
     earlier: bool = false
@@ -41,7 +43,13 @@ priv fn point_to_hit(mut s: State, cursor: u64) {
 priv fn search_thread(mut s: State, move text: str) {
     if s.page != .Chat || !s.lookup.open { return }
     let hits = find_hits(s.snapshot.lines, text)
-    s.lookup = ThreadFind { open: true, text: move text, limited: hits.len() == RESULT_LIMIT, matches: move hits }
+    if raw_literal(s.lookup.input.value) != text { s.lookup.input.set(visible_literal(text)) }
+    s.lookup.text = move text
+    s.lookup.oversize = false
+    s.lookup.earlier = false
+    s.lookup.cursor = 0
+    s.lookup.limited = hits.len() == RESULT_LIMIT
+    s.lookup.matches = move hits
     if s.lookup.matches.is_empty() {
         if s.passage.search { s.passage = Passage {} }
     } else { point_to_hit(mut s, 0) }
@@ -56,7 +64,7 @@ priv fn select_hit(mut s: State, next: bool) {
 }
 
 priv fn search_previous(mut s: State) {
-    if !s.lookup.open || s.lookup.text.is_empty() || s.lookup.text.len() > 256 ||
+    if !s.lookup.open || s.lookup.oversize || s.lookup.text.is_empty() || s.lookup.text.len() > 256 ||
         s.snapshot.before == 0 || locked(s) || !s.live { return }
     s.lookup.earlier = true
     s.pending = wire.Request { op: "read", thread: s.thread, token: s.token.clone(), before: s.snapshot.before }
@@ -68,7 +76,10 @@ priv fn found_previous(mut s: State, boundary: u64) {
     let index = for i in 0..hits.len() {
         if hits[i].id < boundary { break i }
     } else { hits.len() }
-    s.lookup = ThreadFind { open: true, text: move text, limited: hits.len() == RESULT_LIMIT, matches: move hits }
+    s.lookup.cursor = 0
+    s.lookup.earlier = false
+    s.lookup.limited = hits.len() == RESULT_LIMIT
+    s.lookup.matches = move hits
     if index < s.lookup.matches.len() {
         point_to_hit(mut s, index)
     } else if s.snapshot.before != 0 && s.snapshot.before < boundary {
@@ -84,6 +95,7 @@ priv fn close_lookup(mut s: State) {
 
 priv fn result_position(s: State) -> str {
     let n = s.lookup.matches.len()
+    if s.lookup.oversize { return "Use a shorter phrase" }
     if s.lookup.earlier { return "Searching…" }
     if s.lookup.text.is_empty() { return "" }
     if s.lookup.text.len() > 256 { return "Use a shorter phrase" }
@@ -96,7 +108,7 @@ priv fn lookup_field() -> ui.Id {
     ui.key("desktop").child("window").child("main").child("find-header").child("lookup").child("text")
 }
 
-priv fn lookup_header(s: State, mut v: ui.View<Msg>, width: f32) {
+priv fn lookup_header(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
     v.row("find-header", ui.Box { h: .Fixed(54.0), gap: 12.0, align: .Center,
         pad: ui.Insets.xy(if width < 500.0 { 8.0 } else { 16.0 }, 0.0) }) { mut v =>
         if width >= 680.0 {
@@ -108,7 +120,7 @@ priv fn lookup_header(s: State, mut v: ui.View<Msg>, width: f32) {
     }
 }
 
-priv fn lookup_bar(s: State, mut v: ui.View<Msg>, width: f32) {
+priv fn lookup_bar(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
     let style = card(mut v)
     let compact = width < 580.0
     v.row("lookup", ui.Box { w: .Fill, h: .Fixed(40.0), style, gap: if compact { 3.0 } else { 7.0 }, align: .Center,
@@ -116,8 +128,12 @@ priv fn lookup_bar(s: State, mut v: ui.View<Msg>, width: f32) {
         icon(mut v, "glass", "search", 16.0)
         let face = v.style(ui.Style { color: .Some(rgb(TEXT)), bg: .Some(rgb(PANEL)), caret_ink: .Some(rgb(PRIMARY)),
             font: ui.Font.sized(14.5, ui.FACE_REGULAR), pad: ui.Insets.xy(3.0, 8.0) })
-        v.field("text", "Find in this thread…", s.lookup.text, ui.FieldSpec { style: face, h: .Fixed(36.0) },
-            |move text| .SearchText(move text))
+        let field = s.lookup.input
+        let q = ui.TextField { value: field.value.clone(), selection: field.selection, rev: field.rev }
+        let room = std.num.max(45.0, width - if compact { 240.0 } else { 475.0 })
+        q.layout(s.host, ui.FieldFont { size: 14.5, face: ui.FACE_REGULAR }, room)
+        v.text_field("text", "Find in this thread…", q, ui.FieldSpec { style: face, h: .Fixed(36.0) },
+            |move change| .SearchEdit { thread: s.thread, change: move change })
         v.on_key(.Enter, ui.Mods {}, .Hit(true))
         v.on_key(.Enter, ui.Mods { shift: true }, .Hit(false))
         v.on_key(.Escape, ui.Mods {}, .FindThread)
@@ -128,7 +144,7 @@ priv fn lookup_bar(s: State, mut v: ui.View<Msg>, width: f32) {
             label(mut v, "n", status, 12.5, MUTED)
             v.describe_live_polite()
         }
-        if s.snapshot.before != 0 && !s.lookup.text.is_empty() && !s.lookup.earlier {
+        if s.snapshot.before != 0 && !s.lookup.oversize && !s.lookup.text.is_empty() && !s.lookup.earlier {
             if compact { icon_button(mut v, "earlier", "history", "Search older", .SearchOlder, .Quiet, 28.0) }
             else { command_button(mut v, "earlier", "history", "Search older", .SearchOlder, .Quiet, .Hug, 30.0) }
         }
@@ -138,7 +154,8 @@ priv fn lookup_bar(s: State, mut v: ui.View<Msg>, width: f32) {
             icon_button(mut v, "prev", "chevron-up", "Previous match", .Hit(false), .Quiet, 28.0)
             icon_button(mut v, "next", "chevron-down", "Next match", .Hit(true), .Quiet, 28.0)
         }
-        if !guest(s) && !s.lookup.earlier {
+        if !guest(s) && !s.lookup.earlier && !s.lookup.oversize &&
+            (s.lookup.text.is_empty() || wire.valid_literal(s.lookup.text)) {
             if compact || (s.snapshot.before != 0 && width < 930.0) {
                 icon_button(mut v, "all", "message-square", "All threads", .SearchMessages(s.lookup.text.clone()), .Quiet, 28.0)
             } else {

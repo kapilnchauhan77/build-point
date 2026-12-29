@@ -19,6 +19,7 @@ priv enum Msg {
     Split { serial: u64, action: SplitAction },
     QuotePair { selection: PairSelection },
     FindThread, SearchText { text: str }, Hit { next: bool }, SearchOlder, StopSearch,
+    SearchEdit { thread: u64, change: ui.FieldChange }
     Highlight { mark: Passage }, ClearMark, EndMark, QuoteMark, CopyMark,
     ExpandDraft, ToggleEnter, InsertFence, FindDraft { thread: u64, action: DraftFindAction },
     Sidebar, Drawer, Palette, ClosePalette, Query { text: str }, Cursor { down: bool }, Choose { index: u64 },
@@ -619,6 +620,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         },
         .SearchText { text } => search_thread(mut s, move text),
+        .SearchEdit { thread, change } => if s.thread == thread { change_thread_search(mut s, change) },
         .SearchOlder => search_previous(mut s),
         .StopSearch => s.lookup.earlier = false,
         .Hit { next } => select_hit(mut s, next),
