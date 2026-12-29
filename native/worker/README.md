@@ -36,6 +36,15 @@ service. Put the executable on the app's PATH outside the project directory.
 Each combination of thread, agent and account keeps its own provider session.
 If an existing session cannot be resumed, the job fails.
 
+The worker records a provider's session identifier when the first complete
+identity event arrives and the worker still holds that job. If you cancel a
+first turn after that point, an explicit follow-up uses that same identifier.
+If you cancel before the provider returns an ID, the next message starts a
+fresh session. Providers can reject an early ID if they never saved the
+conversation. The worker reports that failure and leaves retry up to you.
+Claude Code must support streaming JSON with verbose output. The worker
+parses the stream locally and only publishes the final response.
+
 To check for installed CLI tools, run `build-point-worker --providers` and
 send one JSON line on standard input. Use `{"path":""}` for global discovery
 or supply the absolute project directory to exclude local executables and

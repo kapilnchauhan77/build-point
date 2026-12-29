@@ -28,6 +28,8 @@ Use a disposable project to try this preview. Keep backups of important work. Th
 
 ## Write a prompt and read code
 
+Long drafts grow as you type. To correct one occurrence, expand the prompt and use **Find**. Move to the occurrence you want and choose **Replace**. Type the replacement or leave it empty to delete the match. Click the action or press Tab then Enter. Check the highlighted change and use **Undo** or **Redo**. The editor stays open and nothing is sent.
+
 Open a thread and focus the prompt. Enter sends by default. Shift+Enter adds a line. To write longer requests, click **Enter to send** below the prompt. Enter now adds a line and Ctrl+Enter sends. Click the shortcut again to switch back. This preference persists for the local owner. In **Expand**, Enter always adds a line. Use Command in place of Ctrl on macOS. Check the recipients in **Preview** before sending.
 
 Everyone in a shared thread can see what you send, even when no agent is selected. As the owner, choose **Private thread** or press Ctrl+Shift+N to start a separate thread in the same project. Enter a name and choose any agents again. If you have an unsent draft, the new thread gets a copy. The original stays unsent in the shared composer. No guests, message history or running jobs carry over.
@@ -48,12 +50,17 @@ Select text in both files and choose **Add both**. The expanded draft shows two 
 
 To ask another agent about specific lines, select them in the reader or a completed check. Choose **New thread**, name the thread and pick agents. **Create with draft** keeps your original prompt intact. Review the selected text and add your instructions before sending.
 
+In **Files → Changes**, choose **Review together** to compare related changes in one read-only document. A file filter limits the review to matching paths. Select lines across files and choose **Add to draft** to include the filenames and signed changes. Use **Full diff** on a file to inspect all of its changes or preview an undo. **Thread** returns directly to the original draft. The back arrow returns to the file list.
+
+After running a local check, choose **Review rerun** to confirm the command and folder again. The next result includes the previous output for comparison. Choose **See previous** to search or quote the earlier result. See [local checks](native/check/README.md) for when results are cleared.
+
 | Shortcut on Linux | Action |
 | --- | --- |
 | Ctrl+L, Ctrl+E, Ctrl+P | Focus the prompt, toggle the expanded editor, preview the message |
 | Ctrl+[ in chat | Return to the previous local thread |
 | Ctrl+Shift+R in chat | Prepare a parallel thread with read-only agents |
 | Ctrl+F | Find in the current thread, expanded draft or code reader |
+| Ctrl+H in an expanded draft | Replace the current match or selected phrase. Use Command+Option+F on macOS |
 | Ctrl+/ | Open the context menu in a local prompt |
 | Ctrl+Shift+K | Search messages across all local threads |
 | Ctrl+J, Ctrl+Shift+F | Browse files or search the project |
@@ -63,7 +70,10 @@ To ask another agent about specific lines, select them in the reader or a comple
 | Ctrl+Shift+N | Start a private thread from a shared prompt, selected source or selected check output |
 | Ctrl+Shift+P in a project file | Pick a second file or close the snapshot |
 | Ctrl+Shift+I with two selections | Add both cited excerpts to the draft |
-| Ctrl+Shift+J after a check | Review Git changes or go back to the check result |
+| Ctrl+Shift+L in project files | Return directly to the thread and focus the draft |
+| Ctrl+Shift+D in Changes | Review the matching files together |
+| Ctrl+Shift+J | Switch from project files to Checks, or from a completed check to Changes |
+| Ctrl+R on a completed check | Review the same command for another run |
 | Ctrl+Shift+W | Toggle line wrapping in the reader or file editor |
 | Ctrl+Shift+U | Preview undoing a single unstaged change in a diff |
 | Ctrl+S | Save a file after choosing **Edit** |

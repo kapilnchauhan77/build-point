@@ -15,9 +15,13 @@ Choose agents and review the draft before sending. Check for secrets.
 Choose **Review changes** to see Git changes and open a diff. **Back to
 check** restores the completed result with its search and selection.
 Ctrl+Shift+J switches between the two views. Use Command on macOS.
-Returning does not run the command again. The last completed result stays
-in this window's memory. Clearing it, editing the command, switching
-threads, losing project access or closing the window removes it.
+Returning does not run the command again. Choose **Review rerun** or press
+Ctrl+R on a finished check to review the command and directory again. You
+still need to choose **Run check**. A new run shows the previous output
+tail above the current result. Choose **See previous** and **See latest**
+to search or quote either one. Both results stay in this window's memory.
+Clearing the check, changing the command or timeout, switching threads,
+losing project access or closing the window removes them.
 
 The build includes the private sibling executable build-point-check.
 It has no core operation, remote transport, guest endpoint, worker job
