@@ -17,7 +17,7 @@ test "source pair • two local positions alternate on fresh opens and Chat stil
     let from = s.serial
     let dest = s.recent_file.serial
     event(mut s, .SwitchFile { serial: from, target: dest })
-    assert s.page == .Files && s.files.recall && s.alternate_file.serial == from
+    assert s.page == .Files && s.files.recall && s.recent_file.serial == from
     visit_reply(mut s, "row\tstyle\n2\tété\n3\tplain\n", false)
     assert s.reader.buffer.range.anchor == 17 && s.reader.buffer.range.caret == 12
     assert s.reader.buffer.manual && !s.reader.wrapping && s.reader.top == 10 && s.reader.buffer.read_only
@@ -120,4 +120,19 @@ test "source pair • the switch button and shortcut fit beside the title, Check
             assert s.files.recall && s.page == .Files && s.pending.op.is_empty()
         }
     }
+}
+
+test "source pair • cancelling the fresh read keeps the displayed source as the resume target" {
+    let s = two_source_sample()
+    let from = s.serial
+    let dest = s.recent_file.serial
+    event(mut s, .SwitchFile { serial: from, target: dest })
+    let task = configure(s, "browse")
+    assert s.files.recall && s.files.queued.path == "src/long-style-reference.tsv"
+    event(mut s, .Back)
+    browse_reply(mut s, task, std.json.encode(wire.ProjectResponse { ok: true, text: "late reply" }))
+    assert s.page == .Chat && can_return_file(s) && !s.files.recall
+    assert s.recent_file.serial == from && s.alternate_file.serial == dest
+    event(mut s, .ResumeFile(from))
+    assert s.files.recall && s.files.queued.path == "test/service.test.ts"
 }

@@ -221,11 +221,19 @@ priv fn browse_reply(mut s: State, task: Task, raw: str) {
     let recall = s.files.recall
     stop_browse(mut s)
     if recall {
-        if !file_visit_valid(s) || q.op != "open" || q.path != s.recent_file.path {
+        if !file_visit_valid(s) || q.op != "open" {
             forget_file_visits(mut s)
             return
         }
         if !data.ok { forget_file_visits(mut s) }
+        else if q.path != s.recent_file.path {
+            if q.path != s.alternate_file.path || !file_visit_scope(s, s.alternate_file) {
+                forget_file_visits(mut s)
+                return
+            }
+            let mark = std.mem.replace(mut s.alternate_file, FileVisit {})
+            remember_file_visit(mut s, move mark)
+        }
     }
     if !data.ok { s.resume_after = .None; s.notice = data.error.clone(); return }
     if q.op == "diff" && q.hunk > 0 { apply_undo_preview(mut s, q, move data); return }

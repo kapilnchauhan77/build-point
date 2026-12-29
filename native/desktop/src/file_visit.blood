@@ -91,8 +91,8 @@ priv fn reopen_source(mut s: State, serial: u64) {
     request_visit(mut s)
 }
 
-priv fn request_visit(mut s: State) {
-    let path = s.recent_file.path.clone()
+priv fn request_visit(mut s: State, alternate: bool = false) {
+    let path = if alternate { s.alternate_file.path.clone() } else { s.recent_file.path.clone() }
     request_file(mut s, wire.ProjectRequest { op: "open", project: s.project, path: move path })
     if s.files.queued.op == "open" {
         s.files.recall = true
@@ -176,11 +176,10 @@ priv fn switch_source(mut s: State, serial: u64, target: u64) {
     if s.serial != serial || !source_switch_ready(s) { return }
     let .Some(mark) = other_file(s) else { return }
     if mark.serial != target { return }
-    // Leaving Reader captures its latest clean position. Promote the target
-    // before the usual fresh helper read, retaining the source for return.
+    // Leaving Reader moves the displayed position to recent_file. A
+    // cancelled request must still return to the last file actually seen.
     show(mut s, .Files)
-    remember_file_visit(mut s, move mark)
-    request_visit(mut s)
+    if s.alternate_file.serial == target && s.alternate_file.path == mark.path { request_visit(mut s, true) }
 }
 
 priv fn switch_file_button(s: State, mut v: ui.View<Msg>, mark: FileVisit, width: f32) {
