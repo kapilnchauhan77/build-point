@@ -127,6 +127,7 @@ priv fn review_allowed(s: State, serial: u64) -> bool {
 
 priv fn review_block(s: State) -> str {
     let r = s.review
+    if s.page == .Preview && s.editor.issue != .None { return "Edit the draft or choose Keep text." }
     if locked(s) { return if s.busy == "post" || s.pending.op == "post" { "Sending…" } else { "Please wait…" } }
     if !review_allowed(s, s.serial) || r.show_links { return "Reopen the text to review it." }
     if r.buffer.finding || r.buffer.locating { return "Close search to continue." }

@@ -1,0 +1,47 @@
+namespace studio
+
+// Sending an unchanged draft after a rejected paste or cut can publish text
+// the author meant to remove. Keep this state with the editor in this window,
+// independent of transient notices, clipboard content and provider refreshes.
+@derive(Copy, Eq)
+priv enum DraftIssue { None, NoText, Limit, Invalid, Cut }
+
+priv fn edit_reason(issue: DraftIssue) -> str {
+    match issue {
+        .None => "",
+        .NoText => PASTE_HINT,
+        .Limit => "No text inserted. The message would exceed 64 KiB.",
+        .Invalid => "The clipboard contains non-text data.",
+        .Cut => "Cut failed. The selected text is still in your draft.",
+    }
+}
+
+priv fn reject_edit(mut s: State, issue: DraftIssue) {
+    s.editor.issue = issue
+    s.editor.revision += 1
+    s.notice = edit_reason(issue)
+}
+
+priv fn accept_edit(mut s: State) {
+    if s.editor.issue == .None { return }
+    if s.notice == edit_reason(s.editor.issue) { s.notice = "" }
+    s.editor.issue = .None
+}
+
+priv fn draft_warning(s: State) -> bool {
+    s.editor.issue != .None && (s.page == .Chat || s.page == .Preview) &&
+        (s.notice.is_empty() || s.notice == edit_reason(s.editor.issue))
+}
+
+priv fn keep_text(s: State) -> Msg {
+    .KeepText { project: s.project, thread: s.thread, serial: s.serial, revision: s.editor.revision }
+}
+
+priv fn warning_line(s: State, width: f32) -> str {
+    let brief = match s.editor.issue {
+        .NoText => "No text pasted.", .Limit => "Over 64 KiB.", .Cut => "Cut failed.",
+        .Invalid => "Invalid text.", .None => return "",
+    }
+    if width < 470.0 { return "$brief Send paused." }
+    "Send paused. ${edit_reason(s.editor.issue)}"
+}

@@ -63,7 +63,7 @@ priv fn draft_sizing(s: State, mut v: ui.View<Msg>, width: f32) -> ComposeLayout
     let long = s.draft.len() >= 4096 || std.bytes.count_byte(s.draft, 10u8) >= 24
     let metrics = if long { ComposeMetrics { size: 14.0, line: 20.0, inset: 6.0 } } else { ComposeMetrics {} }
     let height = v.height()
-    let notice_space = if !s.notice.is_empty() { 47.0 } else { 0.0 }
+    let notice_space = if !s.notice.is_empty() || draft_warning(s) { 47.0 } else { 0.0 }
     let held_space = if s.held.is_empty() { 0.0 } else { 41.0 }
     let login_space = if compact_logins(s, width) { 30.0 } else { 0.0 }
     let agent_space = if width < 412.0 { 40.0 } else { 0.0 }

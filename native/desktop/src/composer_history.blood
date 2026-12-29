@@ -2,7 +2,7 @@ namespace studio
 
 // A run uses the same pause and length limits as the source editor.
 // Document stores the changed bytes and exact grapheme boundaries. Keep
-// only the splice count and initial selection direction for each step.
+// only the splice count and selection flags for each step.
 priv const DRAFT_STEPS: u64 = 64
 priv const DRAFT_RUN: u64 = 64
 priv const DRAFT_PAUSE_NS: u64 = 750_000_000
@@ -15,6 +15,7 @@ priv fn draft_document(move text: str) -> ui.doc.Document {
 priv struct DraftStep {
     count: u8 = 1
     backward: bool
+    matched: bool = false
 }
 
 priv struct DraftHistory {
@@ -26,11 +27,17 @@ priv struct DraftHistory {
 priv struct DraftTyping {
     when: u64 = 0
     end: u64 = 0
+    matched_backward: Option<bool> = .None
 }
 
-priv fn record_draft_step(mut log: DraftHistory, join: bool, available: u64, backward: bool) {
+priv fn record_draft_step(mut log: DraftHistory, join: bool, available: u64, backward: bool,
+                          matched_backward: Option<bool>) {
     log.steps.truncate(log.cursor)
-    if join && log.cursor > 0 && log.steps[log.cursor - 1].count.to_u64() < DRAFT_RUN {
+    // An unchanged first key has no document splice. Its first real
+    // continuation starts its own step even if earlier history exists.
+    if join && matched_backward is .Some(reversed) {
+        log.steps.push(DraftStep { backward: reversed, matched: true })
+    } else if join && log.cursor > 0 && log.steps[log.cursor - 1].count.to_u64() < DRAFT_RUN {
         log.steps[log.cursor - 1].count += 1
     } else { log.steps.push(DraftStep { backward }) }
     // The document can evict individual splices at its 1 MiB byte limit.
@@ -63,9 +70,12 @@ priv fn replay_draft(mut s: State, redo: bool) {
         // The last undo delta reverses the first keystroke or paste. Its
         // restored byte span covers the actual selection, even when the
         // replacement joined a neighboring grapheme. Keep a caret on redo.
-        if !redo && delta.deleted_len > 0 && delta.inserted_len > 0 {
-            if step.backward { s.editor.range.caret = delta.at }
-            else { s.editor.range.anchor = delta.at }
+        // When the first key matched, the restored grapheme is just
+        // before the splice. Read its boundary after undoing the suffix.
+        if !redo && delta.deleted_len > 0 && (delta.inserted_len > 0 || step.matched) {
+            let start = if step.matched { std.text.prev_grapheme(s.draft, delta.at) } else { delta.at }
+            if step.backward { s.editor.range.caret = start }
+            else { s.editor.range.anchor = start }
         }
     }
     s.editor.history.cursor = if redo { n + 1 } else { n - 1 }

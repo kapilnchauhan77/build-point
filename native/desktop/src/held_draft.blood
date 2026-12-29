@@ -4,6 +4,7 @@ namespace studio
 // batch as Return. Keep the exact receipt identity until the request resolves.
 // Neither this snapshot nor the recoverable draft list contains a guest token.
 priv struct HeldDraft {
+    issue: DraftIssue = .None
     body: str
     client: str
     targets: Vec<str>
@@ -13,7 +14,7 @@ priv struct HeldDraft {
 
 priv fn hold_draft(s: State) -> HeldDraft {
     HeldDraft {
-        body: s.draft.clone(), client: s.client.clone(), targets: s.targets.clone(),
+        body: s.draft.clone(), issue: s.editor.issue, client: s.client.clone(), targets: s.targets.clone(),
         claude: s.claude.clone(), codex: s.codex.clone(),
     }
 }
@@ -27,7 +28,7 @@ priv fn recover_delivery(mut s: State) {
     let pending = std.mem.replace(mut s.submitting, .None)
     let .Some(item) = move pending else { return }
     if s.draft.is_empty() && item.targets == s.targets && same_logins(s, item) {
-        s.editor = Composer {}
+        s.editor = Composer { issue: item.issue }
         s.draft = move item.body
         s.client = move item.client
     } else {
@@ -43,7 +44,7 @@ priv fn review_held(mut s: State) {
     if !s.draft.is_empty() { s.held.push(hold_draft(s)) }
     let changed = !same_logins(s, item)
     let review = !item.client.is_empty()
-    s.editor = Composer {}
+    s.editor = Composer { issue: item.issue }
     s.draft = move item.body
     s.targets = move item.targets
     s.client = if changed { "" } else { item.client.clone() }

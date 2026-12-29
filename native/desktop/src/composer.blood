@@ -16,6 +16,7 @@ priv struct ComposeMetrics {
 }
 
 priv struct Composer {
+    issue: DraftIssue = .None
     doc: ui.doc.Document = draft_document("")
     history: DraftHistory = DraftHistory {}
     typing: DraftTyping = DraftTyping {}
@@ -107,6 +108,7 @@ priv fn compose_range(s: State) -> ui.FieldSelection {
 }
 
 priv fn compose_sync(mut s: State, delta: ui.doc.EditDelta) {
+    accept_edit(mut s)
     if s.loading_logins { s.early_input = true }
     s.draft = s.editor.doc.to_str()
     let next = ui.doc.boundary(s.draft, delta.at + delta.inserted_len, .After)
@@ -118,27 +120,33 @@ priv fn compose_replace(mut s: State, span: ui.FieldSelection, value: str, when:
     let prior = s.editor.typing
     s.editor.typing = DraftTyping {}
     if value.len() > 2 * wire.PROMPT_LIMIT {
-        s.notice = "No text inserted. The message would exceed 64 KiB."
+        reject_edit(mut s, .Limit)
         return
     }
-    if value.contains("\0") { s.notice = "The clipboard contains non-text data."; return }
+    if value.contains("\0") { reject_edit(mut s, .Invalid); return }
     let text = value.replace("\r\n", "\n").replace("\r", "\n")
     if s.draft.len() - (span.end() - span.start()) + text.len() > wire.PROMPT_LIMIT {
-        s.notice = "No text inserted. The message would exceed 64 KiB."
+        reject_edit(mut s, .Limit)
         return
     }
+    let single = when > 0 && !text.is_empty() && text != "\n" && text != "\t" && text.next_grapheme(0) == text.len()
     if s.draft[span.start()..span.end()] == text {
+        if !text.is_empty() { accept_edit(mut s) }
+        // Keep a matching first key provisional. Typing the selected 3
+        // in P3 changes no bytes, but a quick 0 still replaces that 3.
+        if single {
+            s.editor.typing = DraftTyping { when, end: span.end(), matched_backward: .Some(span.anchor > span.caret) }
+        }
         s.editor.range = ui.FieldSelection { anchor: span.end(), caret: span.end() }
         return
     }
     let selection = ui.doc.Selection { anchor: span.anchor, caret: span.caret }
-    let single = when > 0 && !text.is_empty() && text != "\n" && text != "\t" && text.next_grapheme(0) == text.len()
     let join = single && span.empty() && span.caret == prior.end && prior.when > 0 &&
         when >= prior.when && when - prior.when <= DRAFT_PAUSE_NS
     let rev = s.editor.doc.rev()
     let .Some(delta) = s.editor.doc.apply(rev, .Replace { selection, text: move text }) else { return }
     let available = s.editor.doc.undo_len()
-    record_draft_step(mut s.editor.history, join, available, span.anchor > span.caret)
+    record_draft_step(mut s.editor.history, join, available, span.anchor > span.caret, prior.matched_backward)
     compose_sync(mut s, delta)
     // A typed selection replacement starts its own run. If an insertion
     // joined a following cluster, the caret may have advanced past it.
@@ -211,7 +219,8 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui
             if edit is .Cut { close_context(mut s) }
             if sel.empty() { return }
             let ok = ui.engine.host_clipboard_write(s.host, s.draft[sel.start()..sel.end()])
-            if !ok { s.notice = "Clipboard unavailable." }
+            if !ok && edit is .Cut { reject_edit(mut s, .Cut) }
+            else if !ok { s.notice = "Clipboard unavailable." }
             else if edit is .Cut { compose_edit(mut s, thread, .Delete { span: sel }) }
             return
         }
@@ -244,12 +253,11 @@ priv fn compose_edit(mut s: State, thread: u64, move edit: ComposeEdit) {
     }
     // No offer, a non-text offer, or an empty native paste all leave
     // the selection, private draft and undo history intact.
-    if edit is .NoText { s.notice = PASTE_HINT; return }
-    if s.notice == PASTE_HINT && edit is .Type | .Insert | .Delete | .Undo | .Redo { s.notice = "" }
+    if edit is .NoText { reject_edit(mut s, .NoText); return }
     if !(edit is .Blur) { s.passage = Passage {} }
     let sel = compose_range(s)
     if s.editor.doc.text() != s.draft {
-        s.editor = Composer { doc: draft_document(s.draft.clone()), range: sel }
+        s.editor = Composer { doc: draft_document(s.draft.clone()), issue: s.editor.issue, revision: s.editor.revision, range: sel }
     }
     if edit is .Release { s.editor.dragging = false; return }
     if edit is .Scroll { top, wheel } {

@@ -45,6 +45,7 @@ priv enum Msg {
     CreateProject, CreateThread, Invite, NewInvite, FocusInvite, InvitePage { page: u64 }, Join, Leave, Send, CopyLink, CopyCode,
     Revoke { id: u64 }, Share { id: u64, project: u64 },
     Retry { id: u64 }, Cancel { id: u64 }, Refresh, Wake, Back, CloseNotice,
+    KeepText { project: u64, thread: u64, serial: u64, revision: u64 }
     ScrollHistory { anchor: HistoryAnchor }, CopyPart { id: u64, start: u64, end: u64 }, Latest, Detail { id: u64 }, CopyText { id: u64 }, LaunchBrowser, CaptureBrowser,
     Tool { op: str }, EditInput { value: str }, PickSkill { name: str }, PickPlugin { name: str },
     Event { name: str }, Peer { name: str }, UseAlias { value: str },
@@ -498,6 +499,7 @@ priv fn join(mut s: State) {
 
 priv fn post(mut s: State) {
     if draft_finding(s) || !can_post(s) || s.draft.trim().is_empty() || !s.editor.marked.is_empty() { return }
+    if s.editor.issue != .None { s.notice = edit_reason(s.editor.issue); return }
     if !check_tools(mut s) { return }
     if s.draft.len() > wire.PROMPT_LIMIT {
         s.notice = "Message exceeds the 64 KiB limit."
@@ -749,6 +751,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Link { text } => s.link = move text,
         .CloseNotice => s.notice = "",
+        .KeepText { project, thread, serial, revision } => {
+            if project != s.project || thread != s.thread || serial != s.serial ||
+                revision != s.editor.revision || !draft_warning(s) { return }
+            accept_edit(mut s)
+            if s.page == .Chat { cmds.focus(compose_id(thread)) }
+        },
         .Back => if !locked(s) {
             if s.page == .Files && has_reference(s) {
                 split_action(mut s, s.reference.buffer.serial, .Restore, mut cmds)

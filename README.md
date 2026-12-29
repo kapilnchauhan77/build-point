@@ -34,7 +34,9 @@ Open a thread and focus the prompt. Enter sends by default. Shift+Enter adds a l
 
 To undo a phrase, press Ctrl+Z. Ctrl+Shift+Z brings it back. Adjacent typing, including spaces, forms one step for up to 64 characters. A pause longer than 750 ms, moving the cursor, pasting or starting a new line starts a separate edit. If you replace a selection by typing or pasting, Undo reselects the original text in the same direction. You can immediately type a different replacement.
 
-Long drafts use slightly smaller text and tighter spacing after 4,096 bytes or 24 line breaks. Lines can reflow when crossing this threshold. Choose **Expand** or press Ctrl+E to focus on the draft. If you see **No text pasted**, copy the selection as plain text. On Wayland, `wl-copy --type 'text/plain;charset=utf-8'` tells the clipboard to treat its input as text. A failed paste leaves the selection in place.
+Long drafts use slightly smaller text and tighter spacing at 4,096 bytes or 24 line breaks. Lines can reflow when crossing this threshold. Choose **Expand** or press Ctrl+E to focus on the draft.
+
+If a paste fails, the selection stays in place and sending pauses in this window. Copy as plain text and retry, edit the draft, or choose **Keep text** after checking what remains. **Keep text** re-enables sending without posting anything. On Wayland, `wl-copy --type 'text/plain;charset=utf-8'` tells the clipboard to treat its input as text.
 
 Everyone in a shared thread can see what you send, even when no agent is selected. As the owner, choose **Private thread** or press Ctrl+Shift+N to start a separate thread in the same project. Enter a name and choose any agents again. If you have an unsent draft, the new thread gets a copy. The original stays unsent in the shared composer. No guests, message history or running jobs carry over.
 
@@ -52,7 +54,7 @@ If you already have a line number, press Ctrl+J and type `src/main.py:96` in **F
 
 To check a fix in a trusted writable project, choose **Checks** above the file. Review and run your command. Click the filename by **Project checks** to reopen the same lines. **Back to check** restores the output and its selection. Each new run still needs approval.
 
-When space allows, two earlier short runs appear side by side above the current result. Choose **Recent checks** or press Ctrl+Shift+H for the history in this thread. Quoting a selection keeps the original line endings and leaves out the labels between runs. Read the output for secrets before sharing it.
+When space allows, two earlier short runs appear side by side above the current result. Choose **Recent checks** or press Ctrl+Shift+H for the history in this thread. Quote a selection within a single result. The draft keeps the selected lines, normalizes line breaks to LF and leaves out the labels between runs. Check the output for secrets before sharing it.
 
 Paste a phrase into **Find** to search across line breaks and tabs in a thread, expanded draft or file. The search field shows line breaks as `\n` and tabs as `\t`. Pasting the two literal characters `\n` instead searches for those characters. Search across all threads takes a single line.
 

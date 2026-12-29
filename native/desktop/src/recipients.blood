@@ -75,9 +75,10 @@ priv fn audience_label(s: State) -> str {
 
 priv fn send_button(s: State, mut v: ui.View<Msg>) {
     let sending = s.pending.op == "post" || s.busy == "post"
-    let disabled = draft_finding(s) || context_open(s) || s.draft.trim().is_empty() || sending ||
+    let disabled = s.editor.issue != .None || draft_finding(s) || context_open(s) || s.draft.trim().is_empty() || sending ||
         s.draft.len() > wire.PROMPT_LIMIT || !account_issue(s).is_empty()
-    let name = if sending { "Sending…" } else if s.targets.is_empty() { "Post note" }
+    let name = if s.editor.issue != .None { "Edit your draft or keep the original text to send" }
+        else if sending { "Sending…" } else if s.targets.is_empty() { "Post note" }
         else { "Send to ${recipient_names(s)}" }
     let style = if disabled { fill(mut v, EDGE, 10.0) } else { button_style(mut v, .Primary, false, 10.0) }
     v.row("send", ui.Box { w: .Fixed(35.0), h: .Fixed(35.0), style, align: .Center, justify: .Center }) { mut v =>
@@ -111,6 +112,10 @@ priv fn login_strip(s: State, mut v: ui.View<Msg>, aliases: f32) {
 }
 
 priv fn enter_choice(s: State, mut v: ui.View<Msg>, room: f32) {
+    if s.editor.issue != .None {
+        if room >= 94.0 { label(mut v, "paused", "Send paused", 12.0, WARNING, ui.FACE_MEDIUM) }
+        return
+    }
     let keys = if s.expanded_draft || s.enter_newline { shortcut("Enter") } else { "Enter" }
     if s.expanded_draft {
         label(mut v, "key", if room >= 232.0 { "$keys to send    Esc to return" } else { "$keys to send" }, 12.0, SUBTLE)

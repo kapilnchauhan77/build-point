@@ -189,3 +189,74 @@ test "undo reselects the actual cluster replaced but keeps a plain caret for del
     compose_edit(mut s, 3, .Undo)
     assert s.draft == "Aé!" && compose_range(s).empty() && compose_range(s).caret == 4
 }
+
+test "typing a matching first grapheme restores the whole original selection on undo" {
+    for original in ["3", ".", "é", "👩🏽‍🎨"] {
+        for backward in [false, true] {
+            let s = State { thread: 3 }
+            let body = "P$original!"
+            let end = body.len() - 1
+            let selection = if backward { ui.FieldSelection { anchor: end, caret: 1 } }
+                else { ui.FieldSelection { anchor: 1, caret: end } }
+            compose_edit(mut s, 3, .Insert(body.clone()))
+            s.editor.range = selection
+            let rev = s.editor.doc.rev()
+            type_draft(mut s, original, 1)
+            assert s.draft == body && compose_range(s).empty() && compose_range(s).caret == end
+            assert s.editor.doc.rev() == rev && s.editor.history.cursor == 1
+            type_draft(mut s, "0", 2)
+            assert s.draft == "P${original}0!" && s.editor.history.cursor == 2
+            compose_edit(mut s, 3, .Undo)
+            assert s.draft == body && compose_range(s).anchor == selection.anchor && compose_range(s).caret == selection.caret
+            compose_edit(mut s, 3, .Redo)
+            assert s.draft == "P${original}0!" && compose_range(s).empty() && compose_range(s).caret == end + 1
+            compose_edit(mut s, 3, .Undo)
+            type_draft(mut s, "4", 3)
+            compose_edit(mut s, 3, .Redo)
+            assert s.draft == "P4!" && s.editor.doc.redo_len() == 0 && s.pending.op.is_empty()
+            compose_edit(mut s, 3, .Undo)
+            assert s.draft == body
+            compose_edit(mut s, 3, .Undo)
+            assert s.draft.is_empty()
+        }
+    }
+}
+
+test "a matching key alone leaves redo intact and never joins an older step" {
+    let s = State { thread: 3 }
+    type_draft(mut s, "P3", 1)
+    let selection = ui.FieldSelection { anchor: 2, caret: 1 }
+    s.editor.range = selection
+    type_draft(mut s, "300", 2)
+    compose_edit(mut s, 3, .Undo)
+    assert s.draft == "P3" && compose_range(s).anchor == 2 && compose_range(s).caret == 1
+    type_draft(mut s, "3", 3)
+    assert s.editor.history.cursor == 1 && s.editor.doc.redo_len() == 2
+    compose_edit(mut s, 3, .Redo)
+    assert s.draft == "P300" && compose_range(s).empty() && compose_range(s).caret == 4
+    compose_edit(mut s, 3, .Undo)
+    type_draft(mut s, "3", 4)
+    compose_edit(mut s, 3, .Undo)
+    assert s.draft.is_empty() && s.editor.history.cursor == 0
+}
+
+test "pauses, movement, blur and paste end a pending matching-key correction" {
+    for mode in ["pause", "move", "blur", "paste", "initial paste"] {
+        let s = State { thread: 3 }
+        compose_edit(mut s, 3, .Insert("P3"))
+        s.editor.range = ui.FieldSelection { anchor: 1, caret: 2 }
+        if mode == "initial paste" { compose_edit(mut s, 3, .Insert("3")) }
+        else { type_draft(mut s, "3", 1) }
+        if mode == "blur" { compose_edit(mut s, 3, .Blur) }
+        if mode == "move" {
+            compose_edit(mut s, 3, .Move { selection: compose_range(s), trailing: false, preferred: -1.0, dragging: false })
+        }
+        if mode == "paste" { compose_edit(mut s, 3, .Insert("0")) }
+        else { type_draft(mut s, "0", if mode == "pause" { 2 + DRAFT_PAUSE_NS } else { 2u64 }) }
+        assert s.draft == "P30"
+        compose_edit(mut s, 3, .Undo)
+        assert s.draft == "P3" && compose_range(s).empty() && compose_range(s).caret == 2
+        compose_edit(mut s, 3, .Undo)
+        assert s.draft.is_empty()
+    }
+}

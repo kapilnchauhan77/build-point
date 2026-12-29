@@ -83,7 +83,7 @@ priv fn draft_find_action(mut s: State, thread: u64, move action: DraftFindActio
             if !draft_finding(s) {
                 let sel = compose_range(s)
                 if s.editor.doc.text() != s.draft {
-                    s.editor = Composer { doc: draft_document(s.draft.clone()), range: sel }
+                    s.editor = Composer { doc: draft_document(s.draft.clone()), issue: s.editor.issue, revision: s.editor.revision, range: sel }
                 }
                 let find = DraftFind { open: true }
                 if !sel.empty() && sel.end() - sel.start() <= 512 {

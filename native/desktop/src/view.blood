@@ -177,18 +177,22 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) needs {
 }
 
 priv fn notice(s: State, mut v: ui.View<Msg>, width: f32) {
-    if s.notice.is_empty() { return }
+    let paused = draft_warning(s)
+    if !paused && s.notice.is_empty() { return }
     let bar = fill(mut v, PANEL, 8.0)
     let success = s.notice == "Browser opened."
     let ink = if success { PRIMARY } else { WARNING }
     v.row("notice", ui.Box { style: bar, pad: ui.Insets.xy(10.0, 5.0), gap: 8.0, align: .Center }) { mut v =>
         icon(mut v, "type", if success { "check" } else { "info" }, 16.0, ink)
-        let note = fitted(mut v, s.notice, width - 96.0, 13.0, ui.FACE_MEDIUM)
+        let message = if paused { warning_line(s, width) } else { s.notice.clone() }
+        let note = fitted(mut v, message, width - if paused { 144.0 } else { 96.0 }, 13.0, ui.FACE_MEDIUM)
         label(mut v, "body", note, 13.0, ink, ui.FACE_MEDIUM)
-        v.describe(0u8, s.notice)
+        v.describe(0u8, if paused { warning_line(s, 1000.0) } else { s.notice.clone() })
         v.describe_live_polite()
         gap(mut v, "gap")
-        icon_button(mut v, "dismiss", "x", "Dismiss message", .CloseNotice, .Quiet, 26.0)
+        if paused {
+            command_button(mut v, "keep-text", "", "Keep text", keep_text(s), .Plain, .Hug, 26.0, true)
+        } else { icon_button(mut v, "dismiss", "x", "Dismiss message", .CloseNotice, .Quiet, 26.0) }
     }
 }
 

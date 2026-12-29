@@ -214,7 +214,7 @@ priv fn review_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
     let delivery = s.page == .Preview || (!guest(s) && s.review.kind == "guest")
     // Fixed chrome keeps Back and the explicit confirmation outside the
     // virtualized document, including at the minimum window size.
-    let height = v.height() - 98.0 - 42.0 - if s.notice.is_empty() { 0.0 } else { 47.0 }
+    let height = v.height() - 98.0 - 42.0 - if s.notice.is_empty() && !draft_warning(s) { 0.0 } else { 47.0 }
     let lines = if delivery { review_route(s, width) } else { [] }
     if review_compact(width) { height -= 42.0 }
     if delivery { height -= review_delivery_height(s, width) }
