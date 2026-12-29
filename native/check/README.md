@@ -14,6 +14,15 @@ the file icon. Build Point reads the latest version from disk and restores
 your selection if the file still matches. Use **Back to check** to resume
 the result and its own selection.
 
+With space below a project file, the editor shows an excerpt of the
+latest result in this thread. A diagnostic such as `FAIL` takes priority
+over the summary count. File locations and common failure labels get
+visual emphasis without changing the text you copy. Only the command's
+exit status determines the result. The last result can predate your edits.
+Save the file and press Ctrl+R to review a rerun. Read the directory and
+arguments before choosing **Run check**. A guest cannot review or run a
+local check.
+
 Press Escape to cancel. Leaving the page also requests cancellation.
 The result supports search, selection and copying. In a thread, **Add to
 draft** appends the selection to a private draft for review. **New thread**
@@ -52,6 +61,10 @@ labels. The caption stays outside the text you copy or send to a draft.
 When you switch threads in the same local project and window, an empty
 check offers **Review last command** or Ctrl+R. This keeps the previous
 command text and time limit in memory, including any arguments you typed.
+**Project** shows up to three outcomes for that exact command and time
+limit, oldest first. Only these status marks and the command settings
+carry over. The editor in the other thread shows the command in place
+of the previous thread’s output.
 Keep secrets out of command arguments. **Forget** removes this shortcut.
 Changing projects, losing write access and closing the window also clear
 it. Output stays in the original view until you switch threads. Approval

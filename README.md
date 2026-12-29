@@ -38,7 +38,7 @@ Long drafts use slightly smaller text and tighter spacing at 4,096 bytes or 24 l
 
 If a paste fails, the selection stays in place and sending pauses in this window. Copy as plain text and retry, edit the draft, or choose **Keep text** after checking what remains. **Keep text** re-enables sending without posting anything. On Wayland, `wl-copy --type 'text/plain;charset=utf-8'` tells the clipboard to treat its input as text.
 
-If the saved draft arrives after you start typing or try to paste, choose **Review saved draft** to open it. Until then, the old recipients stay off the new prompt. An interrupted send also waits for review if you have started another message. If a login changed, choose agents again. When a paste or cut fails, check the original text before copying it to a private or parallel thread.
+If the saved draft arrives after you start typing or try to paste, choose **Review saved draft** to open it. Until then, the old recipients stay off the new prompt. An interrupted send also waits for review if you have started another message. Finish composing any text and let the saved logins load before you restore a draft. If a recipient’s login changed, check whether the message arrived and choose agents again. Retrying the same message with unchanged recipients keeps its delivery ID even if another provider's login changed.
 
 Everyone in a shared thread can see what you send, even when no agent is selected. As the owner, choose **Private thread** or press Ctrl+Shift+N to start a separate thread in the same project. Enter a name and choose any agents again. If you have an unsent draft, the new thread gets a copy. The original stays unsent in the shared composer. No guests, message history or running jobs carry over.
 
@@ -52,9 +52,11 @@ Select text in a reply or open a code block in the reader. **Add to draft** carr
 
 If you already have a line number, press Ctrl+J and type `src/main.py:96` in **Files**. Press Enter to open the matching file. A single line opens near the center of the editor so you can see the surrounding code. Add a column with `:96:5` or select a range with `:96-105`. Long ranges open at their start. If several files match, pick the one you mean. In an open file, choose **Go to line** in the footer or press Ctrl+G.
 
-**Writing with a file open?** Choose **Thread** in a project file to return to your draft. Click the filename near the thread title to go back to the selection. A narrow window shows a file icon. Ctrl+Shift+L switches both ways. The window keeps one position for this thread. Build Point reads the file again each time. If the content changed, it opens at the start for review. Save or discard unsaved edits before switching.
+**Writing with a file open?** Choose **Thread** in a project file to return to your draft. Click the filename near the thread title to go back to the selection. A narrow window shows a file icon. Ctrl+Shift+L switches both ways.
 
-To check a fix in a trusted writable project, choose **Checks** above the file. Review and run your command. Click the filename by **Project checks** to reopen the same lines. **Back to check** restores the output and its selection. Each new run still needs approval.
+**Moving between a test and its implementation?** Open both files in turn in one thread. Click the other filename in the header or press Ctrl+Shift+O to switch between them. The window remembers two positions. Each switch reads the file again. A changed file opens at the start for review. Save edits before switching. Switching threads clears the positions.
+
+To check a fix in a trusted writable project, choose **Checks** above the file. Review and run your command. Click the filename by **Project checks** to reopen the same lines. Look below the source for the last result. It describes an earlier run and can be out of date. **Back to check** restores the output and its selection. After saving a fix, press Ctrl+R to review the command again. Each new run still needs approval.
 
 When space allows, two earlier short runs appear side by side above the current result. Choose **Recent checks** or press Ctrl+Shift+H for the history in this thread. Quote a selection within a single result. The draft keeps the selected lines, normalizes line breaks to LF and leaves out the labels between runs. Check the output for secrets before sharing it.
 
@@ -66,7 +68,7 @@ In a split view, adding a selection from the pinned file to your draft makes Ctr
 
 For CSV and TSV files, choose **Grid** to line up columns. Select a cell or drag across a range. **Source** shows the same selection with its original delimiters. Copy preserves the source bytes. **Add to draft** includes the path and physical line numbers and uses the draft’s line endings. [Grid limits](native/project/README.md#reading-tables) explain when a file opens only as text.
 
-To follow a call, select a name in a saved source file and choose **Find uses**. Build Point searches for the exact text with the same capitalization. The first result from another file on the first page is highlighted when available. Press Enter to see it alongside your original selection. Press Escape once for the result list and again for the original file. This is a text search, so comments and unrelated names can match.
+In syntax-highlighted source, place the cursor on a name or select it to highlight matching identifiers in view. This can include names in another scope. Choose **Find uses** to search for the exact text across project files. This wider search can include comments and unrelated names. The first result from another file on the first page is highlighted when available. Press Enter to see it alongside your original selection. Press Escape once for the result list and again for the original file.
 
 To compare a function with its tests, open the source in read-only mode and choose **Split**. Pick a second file. Search, scroll or select text independently in either pane. **Swap** exchanges the two read-only files. **Change** replaces the current file. The snapshot stays fixed until you close it or leave Files. Reload a file to see changes on disk. On narrow tiles, the panes stack and Ctrl+B opens the sidebar as a drawer.
 
@@ -98,7 +100,8 @@ After running a local check, choose **Review rerun** to confirm the command and 
 | Ctrl+Shift+D in Changes | Review the matching files together |
 | Ctrl+Shift+J | Switch from project files to Checks, or from a completed check to Changes |
 | Ctrl+Shift+H in Checks | Show or hide recent checks for this thread |
-| Ctrl+R on a completed check or an empty check in the same project | Review the last command and give fresh approval before running |
+| Ctrl+Shift+O in a project file | Switch to the previous file in the current local thread |
+| Ctrl+R in a saved file, completed check or empty check in the same project | Review the last command and give fresh approval before running |
 | Ctrl+Shift+W | Toggle line wrapping in the reader or file editor |
 | Ctrl+Shift+U | Preview undoing a single unstaged change in a diff |
 | Ctrl+S | Save a file after choosing **Edit** |
