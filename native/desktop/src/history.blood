@@ -9,6 +9,7 @@ priv struct HistoryAnchor {
     hidden: f32 = 0.0
     row_height: f32 = 0.0
     find_byte: u64 = 0
+    find_end: u64 = 0
 }
 
 priv const HISTORY_LOAD_H: f32 = 42.0
@@ -19,6 +20,7 @@ priv struct HistoryWindow {
     height: f32
     load: bool
     rows: Vec<HistoryRow>
+    focus: f32 = 0.0
 }
 
 // IDs are increasing, but other threads may have claimed intervening IDs.
@@ -42,6 +44,7 @@ priv fn history_window(s: State, width: f32, height: f32, above: f32 = 0.0, metr
     let first = end
     let h = 0.0
     let context = 0.0
+    let trailing: f32 = 0.0
     let rows: Vec<HistoryRow> = []
     while first > 0 && h < height + above {
         first -= 1
@@ -51,10 +54,20 @@ priv fn history_window(s: State, width: f32, height: f32, above: f32 = 0.0, metr
             // A width change can reflow a long reply. Keep the same fraction
             // of this message visible, with exact points at unchanged height.
             let scale = if s.history.row_height > 0.0 { row.height / s.history.row_height } else { 1.0 }
-            let hidden = if s.history.find_byte != 0 { match_hidden(row, s.history.find_byte - 1) }
-                else { s.history.hidden * scale }
-            context = std.num.max(0.0, -hidden)
-            h -= std.num.min(std.num.max(0.0, hidden), row.height - 0.01)
+            let mid = if s.history.find_end != 0 && s.history.find_byte != 0 {
+                thread_match_middle(row, s.history.find_byte - 1, s.history.find_end)
+            } else { 0.0 }
+            if mid > 0.0 {
+                // Realize enough rows on *both* sides. The surrounding
+                // layout, rather than a guessed composer height, clips them.
+                trailing = row.height - mid
+                h = mid
+            } else {
+                let hidden = if s.history.find_byte != 0 { match_hidden(row, s.history.find_byte - 1) }
+                    else { s.history.hidden * scale }
+                context = std.num.max(0.0, -hidden)
+                h -= std.num.min(std.num.max(0.0, hidden), row.height - 0.01)
+            }
         }
         rows.push(move row)
     }
@@ -63,8 +76,9 @@ priv fn history_window(s: State, width: f32, height: f32, above: f32 = 0.0, metr
     if load { h += HISTORY_LOAD_H }
     // If a larger window reveals the beginning, fill any remaining space
     // below the anchor. The list's minimum height still ends at the anchor.
-    let filled = h
-    while end < n && (filled < height || context > 0.0) {
+    let focus = if trailing > 0.0 { h } else { 0.0 }
+    let filled = h + trailing
+    while end < n && (filled < height + focus || context > 0.0) {
         let row = history_row(s, s.snapshot.lines[end], width, metrics)
         filled += row.height
         // An exact match near the end of a short message needs some of
@@ -75,7 +89,15 @@ priv fn history_window(s: State, width: f32, height: f32, above: f32 = 0.0, metr
         rows.push(move row)
         end += 1
     }
-    HistoryWindow { first, height: h, load, rows: move rows }
+    HistoryWindow { first, height: if focus > 0.0 { filled } else { h }, load, rows: move rows, focus }
+}
+
+// The layout centers a symmetric box on the hit, then attaches the list to
+// its nearer edge. If the box is smaller than the actual viewport it fills
+// that viewport instead, pinning the list to the start or end without gaps.
+priv fn history_bottom(w: HistoryWindow, view: f32) -> f32 {
+    let bottom = if w.focus > 0.0 { std.num.min(w.height, w.focus + view * 0.5) } else { w.height }
+    std.num.max(view, bottom)
 }
 
 // The viewport from InputEvent.rect is the actual available height. Use
@@ -83,7 +105,7 @@ priv fn history_window(s: State, width: f32, height: f32, above: f32 = 0.0, metr
 priv fn history_shift(s: State, width: f32, view: f32, dy: f32, metrics: TextWidths = TextWidths {}) -> HistoryAnchor {
     if !std.f32.is_finite(dy) || dy == 0.0 || view <= 0.0 { return s.history }
     let w = history_window(s, width, view, std.num.max(0.0, -dy), metrics)
-    let target = std.num.max(view, std.num.max(view, w.height) + dy)
+    let target = std.num.max(view, history_bottom(w, view) + dy)
     if w.load { target -= HISTORY_LOAD_H }
     for i in w.first..s.snapshot.lines.len() {
         let h = if i - w.first < w.rows.len() { w.rows[i - w.first].height }
@@ -103,10 +125,12 @@ priv fn transcript(s: State, mut v: ui.View<Msg>, width: f32) {
     let viewport = v.height()
     let metrics = text_widths(mut v)
     let key = "transcript-${s.thread}"
-    v.stack(key, ui.Box.fill()) { mut v =>
-        let clip = v.style(ui.Style { clip_children: true })
-        v.row("viewport", ui.Box { h: .Fill, align: .End, style: clip }) { mut v =>
-            let w = history_window(s, width, viewport, 0.0, metrics)
+    let w = history_window(s, width, viewport, 0.0, metrics)
+    let clip = v.style(ui.Style { clip_children: true })
+    let balance = 2.0 * std.num.min(w.focus, w.height - w.focus)
+    let align: ui.Align = if w.focus > 0.0 && w.focus <= w.height - w.focus { .Start } else { .End }
+    v.row(key, ui.Box { h: .Fill, align: .Center, style: clip }) { mut v =>
+        v.row("viewport", ui.Box { h: .Fill, min_h: balance, align }) { mut v =>
             let extra = if s.snapshot.before != 0 { 1u64 } else { 0u64 }
             let first = if w.load { 0u64 } else { w.first + extra }
             let at = ui.ListAt {

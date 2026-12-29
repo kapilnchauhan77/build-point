@@ -21,6 +21,7 @@ priv fn use_passage(mut s: State, quote: bool) {
     let end = mark.range.end()
     for line in s.snapshot.lines {
         if line.id != mark.id { continue }
+        if end > line.body.len() || !line.body.is_char_boundary(start) || !line.body.is_char_boundary(end) { return }
         let text = slice_text(line.body, start, end)
         if text.is_empty() { return }
         if !quote { s.copy_now = move text; return }
@@ -130,7 +131,7 @@ priv fn transcript_input(s: State, width: f32, viewport: f32, metrics: TextWidth
             if e.kind is .Move && !drag { return .Pass }
             let clicks = match e.kind { .Down { clicks, .. } => clicks, _ => 0u32 }
             let w = history_window(s, width, viewport, 0.0, metrics)
-            let top = std.num.min(0.0, e.rect.h - w.height) + if w.load { HISTORY_LOAD_H } else { 0.0 }
+            let top = e.rect.h - history_bottom(w, e.rect.h) + if w.load { HISTORY_LOAD_H } else { 0.0 }
             for n in 0..w.rows.len() {
                 let line = s.snapshot.lines[w.first + n]
                 let row = w.rows[n]

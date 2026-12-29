@@ -64,6 +64,7 @@ priv struct Paragraph {
 priv struct HistoryRow {
     height: f32
     parts: Vec<Paragraph> = []
+    excerpt: bool = false
     truncated: bool = false
     width: f32 = 0.0
 }
@@ -257,6 +258,11 @@ priv fn history_row(s: State, line: wire.Line, width: f32, metrics: TextWidths =
         let truncated = p.truncated
         row.parts.push(move p)
         if truncated { row.truncated = true; break }
+    }
+    let span = thread_result_span(s, line)
+    if !span.empty() && span.end() <= line.body.len() && line.body.is_char_boundary(span.start()) &&
+        line.body.is_char_boundary(span.end()) && thread_match_middle(row, span.start(), span.end()) == 0.0 {
+        return thread_excerpt(line.body, span, width, metrics)
     }
     if row.truncated { row.height += 36.0 }
     row

@@ -82,7 +82,8 @@ priv fn point_to_hit(mut s: State, cursor: u64) {
     if cursor >= s.lookup.matches.len() { return }
     s.lookup.cursor = cursor
     s.passage = s.lookup.matches[cursor]
-    s.history = HistoryAnchor { id: s.passage.id, find_byte: 1 + s.passage.range.start() }
+    s.history = HistoryAnchor { id: s.passage.id, find_byte: 1 + s.passage.range.start(),
+        find_end: s.passage.range.end() }
 }
 
 priv fn search_thread(mut s: State, move text: str) {
@@ -143,6 +144,30 @@ priv fn close_lookup(mut s: State) {
     if s.passage.search { s.passage = Passage {} }
 }
 
+// The search ring is ranked, not chronological. Its first item can be
+// followed in the message by several less-preferred prefixes. Number
+// retained occurrences in reading order without sorting or mutating it.
+priv fn thread_ordinal(lookup: ThreadFind, cursor: u64) -> u64 {
+    if cursor >= lookup.matches.len() { return 0 }
+    let current = lookup.matches[cursor]
+    let order = 1u64
+    for hit in lookup.matches {
+        if hit.id < current.id || (hit.id == current.id && hit.range.start() < current.range.start()) {
+            order += 1
+        }
+    }
+    order
+}
+
+priv fn thread_ranked(lookup: ThreadFind) -> bool {
+    for i in 1..lookup.matches.len() {
+        let a = lookup.matches[i-1]
+        let b = lookup.matches[i]
+        if a.id == b.id && a.range.start() < b.range.start() { return true }
+    }
+    false
+}
+
 priv fn result_position(s: State) -> str {
     let n = s.lookup.matches.len()
     if s.lookup.oversize { return "Use a shorter phrase" }
@@ -150,8 +175,9 @@ priv fn result_position(s: State) -> str {
     if s.lookup.text.is_empty() { return "" }
     if s.lookup.text.len() > 256 { return "Use a shorter phrase" }
     if n == 0 { return if s.snapshot.before == 0 && !s.previous { "No matches" } else { "No matches here" } }
-    if s.lookup.limited { "${s.lookup.cursor + 1} of $n+" }
-    else { "${s.lookup.cursor + 1} of $n" }
+    let at = thread_ordinal(s.lookup, s.lookup.cursor)
+    let count = if s.lookup.limited { "$at of $n+" } else { "$at of $n" }
+    if s.lookup.limited || s.snapshot.before != 0 || s.previous { "$count loaded" } else { move count }
 }
 
 priv fn lookup_field() -> ui.Id {
@@ -161,52 +187,89 @@ priv fn lookup_field() -> ui.Id {
 priv fn lookup_header(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
     v.row("find-header", ui.Box { h: .Fixed(54.0), gap: 12.0, align: .Center,
         pad: ui.Insets.xy(if width < 500.0 { 8.0 } else { 16.0 }, 0.0) }) { mut v =>
+        let space = width - if width < 500.0 { 16.0 } else { 32.0 }
         if width >= 680.0 {
             let cap = std.num.min(245.0, width - 546.0)
             let name = fitted(mut v, heading(s), cap, 14.0, ui.FACE_SEMIBOLD)
             label(mut v, "where", name, 14.0, TEXT, ui.FACE_SEMIBOLD)
+            space -= 12.0 + v.measure_text(name, ui.Font.sized(14.0, ui.FACE_SEMIBOLD))
         }
-        lookup_bar(s, mut v, width)
+        lookup_bar(s, mut v, width, space)
     }
 }
 
-priv fn lookup_bar(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
+priv fn lookup_button_width(mut v: ui.View<Msg>, name: str, icon_only: bool) -> f32 {
+    if icon_only { 28.0 } else { 44.0 + v.measure_text(name, ui.Font.sized(12.5, ui.FACE_MEDIUM)) }
+}
+
+priv fn lookup_bar(s: State, mut v: ui.View<Msg>, width: f32, space: f32) needs { ui.WindowHost } {
     let style = card(mut v)
     let compact = width < 580.0
     v.row("lookup", ui.Box { w: .Fill, h: .Fixed(40.0), style, gap: if compact { 3.0 } else { 7.0 }, align: .Center,
                             pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        icon(mut v, "glass", "search", 16.0)
+        if width >= 465.0 { icon(mut v, "glass", "search", 16.0) }
         let face = v.style(ui.Style { color: .Some(rgb(TEXT)), bg: .Some(rgb(PANEL)), caret_ink: .Some(rgb(PRIMARY)),
             font: ui.Font.sized(14.5, ui.FACE_REGULAR), pad: ui.Insets.xy(3.0, 8.0) })
         let field = s.lookup.input
         let q = ui.TextField { value: field.value.clone(), selection: field.selection, rev: field.rev }
-        let room = std.num.max(45.0, width - if compact { 240.0 } else { 475.0 })
-        q.layout(s.host, ui.FieldFont { size: 14.5, face: ui.FACE_REGULAR }, room)
+        let count = result_position(s)
+        let status = if compact && count == "Use a shorter phrase" { "Too long" }
+            else if compact && count == "No matches here" { "None here" } else { count.clone() }
+        let arrows = !s.lookup.earlier && s.lookup.matches.len() > 1
+        let hint = if arrows && thread_ranked(s.lookup) { "1 = oldest · exact first" } else { "1 = oldest" }
+        let earlier = s.snapshot.before != 0 && !s.lookup.oversize && !s.lookup.text.is_empty() && !s.lookup.earlier
+        let across = !guest(s) && !s.lookup.earlier && !s.lookup.oversize &&
+            (s.lookup.text.is_empty() || wire.valid_literal(s.lookup.text))
+        let minimal = compact || (s.snapshot.before != 0 && width < 930.0)
+        // Reveal the caret inside the actual space left by the counter and actions.
+        // The bar includes two pads, search icon, close button and field insets.
+        let gap: f32 = if compact { 3.0 } else { 7.0 }
+        let room = space - 50.0 - gap
+        if width >= 465.0 { room -= 16.0 + gap }
+        if !status.is_empty() {
+            let face = if arrows { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+            let extent = v.measure_text(status, ui.Font.sized(12.5, face))
+            if arrows { extent = std.num.max(extent, v.measure_text(hint, ui.Font.sized(11.0, ui.FACE_REGULAR))) }
+            room -= gap + extent
+        }
+        if arrows { room -= 56.0 + 2.0 * gap }
+        if earlier { room -= gap + lookup_button_width(mut v, "Search older", compact) }
+        if across { room -= gap + lookup_button_width(mut v, "All threads", minimal) }
+        if s.lookup.earlier { room -= gap + lookup_button_width(mut v, "Stop", false) }
+        q.layout(s.host, ui.FieldFont { size: 14.5, face: ui.FACE_REGULAR }, std.num.max(8.0, room))
         v.text_field("text", "Find in this thread…", q, ui.FieldSpec { style: face, h: .Fixed(36.0) },
             |move change| .SearchEdit { thread: s.thread, change: move change })
         v.on_key(.Enter, ui.Mods {}, .Hit(true))
         v.on_key(.Enter, ui.Mods { shift: true }, .Hit(false))
         v.on_key(.Escape, ui.Mods {}, .FindThread)
-        let count = result_position(s)
-        if !count.is_empty() {
-            let status = if compact && count == "Use a shorter phrase" { "Too long" }
-                else if compact && count == "No matches here" { "No matches" } else { count.clone() }
-            label(mut v, "n", status, 12.5, MUTED)
-            v.describe_live_polite()
+        if !status.is_empty() {
+            if arrows {
+                v.col("position", ui.Box { w: .Hug, align: .Center }) { mut v =>
+                    label(mut v, "n", status, 12.5, TEXT, ui.FACE_MEDIUM)
+                    v.describe(0u8, "Match $status. One is the oldest loaded match. Complete terms first in each message.")
+                    v.describe_live_polite()
+                    label(mut v, "order", hint, 11.0, MUTED)
+                }
+            } else {
+                label(mut v, "n", status, 12.5, MUTED)
+                v.describe_live_polite()
+            }
         }
-        if s.snapshot.before != 0 && !s.lookup.oversize && !s.lookup.text.is_empty() && !s.lookup.earlier {
+        if earlier {
             if compact { icon_button(mut v, "earlier", "history", "Search older", .SearchOlder, .Quiet, 28.0) }
             else { command_button(mut v, "earlier", "history", "Search older", .SearchOlder, .Quiet, .Hug, 30.0) }
         }
         if s.lookup.earlier {
             command_button(mut v, "stop", "square", "Stop", .StopSearch, .Plain, .Hug, 30.0)
         } else if s.lookup.matches.len() > 1 {
-            icon_button(mut v, "prev", "chevron-up", "Previous match", .Hit(false), .Quiet, 28.0)
-            icon_button(mut v, "next", "chevron-down", "Next match", .Hit(true), .Quiet, 28.0)
+            let n = s.lookup.matches.len()
+            let prev = thread_ordinal(s.lookup, (s.lookup.cursor + n - 1) % n)
+            let next = thread_ordinal(s.lookup, (s.lookup.cursor + 1) % n)
+            icon_button(mut v, "prev", "chevron-up", "Previous match · $prev of $n", .Hit(false), .Quiet, 28.0)
+            icon_button(mut v, "next", "chevron-down", "Next match · $next of $n", .Hit(true), .Quiet, 28.0)
         }
-        if !guest(s) && !s.lookup.earlier && !s.lookup.oversize &&
-            (s.lookup.text.is_empty() || wire.valid_literal(s.lookup.text)) {
-            if compact || (s.snapshot.before != 0 && width < 930.0) {
+        if across {
+            if minimal {
                 icon_button(mut v, "all", "message-square", "All threads", .SearchMessages(s.lookup.text.clone()), .Quiet, 28.0)
             } else {
                 command_button(mut v, "all", "message-square", "All threads", .SearchMessages(s.lookup.text.clone()),

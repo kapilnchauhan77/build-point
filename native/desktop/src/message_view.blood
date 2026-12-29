@@ -157,7 +157,8 @@ priv fn history_message(s: State, mut v: ui.View<Msg>, line: wire.Line, prepared
             }
             if prepared.truncated {
                 let title = if line.kind == "user" && !guest(s) { "Read full prompt" } else { "Read full message" }
-                command_button(mut v, "more", "maximize-2", title, .Detail(line.id), .Active, .Hug, 32.0)
+                let action = if prepared.excerpt { "Excerpt · $title" } else { move title }
+                command_button(mut v, "more", "maximize-2", action, .Detail(line.id), .Active, .Hug, 32.0)
             }
         }
     }

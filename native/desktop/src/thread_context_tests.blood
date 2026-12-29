@@ -1,0 +1,163 @@
+namespace studio
+
+test "thread chronology • preferred hits keep their search order and show original reading positions" {
+    let s = history_sample(2)
+    s.snapshot.lines[0].body = "Q3"
+    s.snapshot.lines[1].body = "Q3, q3, Q34, XQ3, Q3_old"
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("Q3"))
+    assert result_position(s) == "3 of 6" && thread_ranked(s.lookup)
+    for ordinal in [3u64, 2, 6, 5, 4, 1] {
+        assert thread_ordinal(s.lookup, s.lookup.cursor) == ordinal && s.history.id == s.passage.id
+        event(mut s, .CopyMark)
+        if ordinal == 3 { assert s.copy_now == "q3" } else { assert s.copy_now == "Q3" }
+        event(mut s, .Hit(true))
+    }
+    assert result_position(s) == "3 of 6"
+    event(mut s, .Hit(false))
+    assert result_position(s) == "1 of 6"
+    s.snapshot.before = 2
+    assert result_position(s) == "1 of 6 loaded"
+    let prefixes = "Q34 ".repeat(RESULT_LIMIT)
+    s.snapshot.lines[1].body = "Q3 $prefixes"
+    event(mut s, .SearchText("Q3"))
+    assert result_position(s) == "1 of 512+ loaded"
+    event(mut s, .Hit(true))
+    assert result_position(s) == "512 of 512+ loaded"
+    found_previous(mut s, 4)
+    assert result_position(s) == "1 of 1 loaded" && s.passage.id == 2
+    event(mut s, .SearchText("absent"))
+    assert result_position(s) == "No matches here" && s.passage.id == 0
+}
+
+test "thread chronology • native layout balances the active message, clamps both ends and scrolls without drift" {
+    let s = history_sample(40)
+    s.snapshot.lines[0].body = "first edge"
+    s.snapshot.lines[19].body = "active hit"
+    s.snapshot.lines[39].body = "last edge"
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("active hit"))
+    let w = ui.Scene.new<Msg>(390.0, 320.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    let row = history_rect(w, 40)
+    assert row.y + MSG_HEAD + 11.0 == 160.0
+    assert history_rect(w, 38).bottom() == row.y && history_rect(w, 42).y == row.bottom()
+    w.input_with(mut s, .Wheel { x: 100.0, y: 150.0, dy: 4.5, precise: true }, history_draw, history_receive)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    assert history_rect(w, 40).y == row.y - 4.5 && s.passage.id == 40
+    event(mut s, .SearchText("edge"))
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    assert history_rect(w, 80).bottom() == 320.0 && result_position(s) == "2 of 2"
+    event(mut s, .Hit(true))
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+    assert history_rect(w, 2).y == 0.0 && result_position(s) == "1 of 2"
+}
+
+test "thread chronology • multiline markup, expanded tabs and long clipped replies retain original byte ranges" {
+    let before = "A row with café\n".repeat(240)
+    let dense = "a".repeat(40000)
+    for body in ["**Straße**\nnext", "```rs\n\tStraße\n```", "${before}Straße\nafter",
+        "${dense} Straße and more", "```py\n${before}${before}Straße\n```"] {
+        let s = history_sample(1)
+        s.snapshot.lines[0].body = body.clone()
+        event(mut s, .FindThread)
+        event(mut s, .SearchText("STRASSE"))
+        let span = s.passage.range
+        let row = history_row(s, s.snapshot.lines[0], 358.0)
+        let middle = thread_match_middle(row, span.start(), span.end())
+        assert middle > MSG_HEAD && middle < row.height - MSG_AFTER
+        if body.len() > 3000 {
+            assert row.excerpt && row.parts.len() == 1 && row.parts[0].source.end - row.parts[0].source.start <= 1543
+        }
+        event(mut s, .CopyMark)
+        assert s.copy_now == "Straße" && s.snapshot.lines[0].body == body && s.pending.op.is_empty()
+    }
+}
+
+test "thread chronology • Find input, keyboard traversal and centered context fit narrow and wide windows" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 680.0, 941.0, 1280.0] {
+            let s = history_sample(40)
+            s.snapshot.before = 2
+            s.snapshot.role = "owner"
+            s.snapshot.lines[19].body = "Q3 here, Q34 later"
+            compose_edit(mut s, 1, .Insert("preserve\nmy\ndraft"))
+            event(mut s, .FindThread)
+            event(mut s, .SearchText("Q3"))
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let root = ui.key("desktop").child("window").child("main").child("find-header").child("lookup")
+            let .Some(field) = w.rect_of(lookup_field()) else { assert false; return }
+            let .Some(order) = w.rect_of(root.child("position").child("order")) else { assert false; return }
+            let .Some(close) = w.rect_of(root.child("close")) else { assert false; return }
+            assert field.w > 55.0 && field.right() <= order.x && order.right() < close.x && close.right() <= width
+            let id = chat_id().child("transcript-1")
+            let .Some(area) = w.rect_of(id) else { assert false; return }
+            let .Some(row) = w.rect_of(id.child("viewport").child("rows").child("message").index(40)) else {
+                assert false
+                return
+            }
+            let mid = row.y + MSG_HEAD + 11.0 - (area.y + area.h * 0.5)
+            assert area.h > 120.0 && mid >= -1.0 && mid <= 1.0
+            assert result_position(s) == "1 of 2 loaded"
+            w.input_with(mut s, .Focus { id: lookup_field() }, check_window_test_draw, composer_test_on)
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+            assert result_position(s) == "2 of 2 loaded"
+            w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { shift: true } }, check_window_test_draw, composer_test_on)
+            assert result_position(s) == "1 of 2 loaded" && s.passage.range.start() == 0
+            assert s.draft == "preserve\nmy\ndraft" && s.pending.op.is_empty()
+        }
+    }
+}
+
+test "thread chronology • pointer selection follows wrapped multiline matches and retains exact clipboard bytes" {
+    let s = history_sample(40)
+    let before = "A long visible paragraph. ".repeat(90)
+    let after = " Next line with context.".repeat(80)
+    s.snapshot.lines[19].body = "${before}\nStraße\nrelease\n${after}"
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("STRASSE\nrelease"))
+    assert s.passage.id == 40 && s.passage.range.start() == before.len()+1
+    event(mut s, .CopyMark)
+    assert s.copy_now == "Straße\nrelease"
+    for width in [358.0f32, 583.0, 920.0] {
+        let e = ui.InputEvent { kind: .Down { button: .Left, clicks: 3 }, x: 53.0, y: 139.0,
+            rect: ui.Rect.new(0.0, 0.0, width, 300.0), mods: ui.Mods {}, time_ns: 2 }
+        let .Send(msg) = transcript_input(s, width, 700.0, TextWidths {}, move e) else { assert false; return }
+        event(mut s, msg.clone())
+        assert !s.passage.search && s.passage.id == 40
+        event(mut s, .CopyMark)
+        assert s.copy_now == "Straße"
+        event(mut s, .Hit(true))
+        assert s.passage.search && s.passage.range.end() == before.len()+1+"Straße\nrelease".len()
+    }
+}
+
+test "thread chronology • loaded page boundaries and hidden Markdown stay attached to the right source" {
+    let s = history_sample(4)
+    s.snapshot.before = 2
+    s.snapshot.lines[0].body = "**bold**"
+    s.snapshot.lines[2].body = "a hidden **marker**"
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("**"))
+    assert result_position(s) == "4 of 4 loaded"
+    found_previous(mut s, 4)
+    assert result_position(s) == "2 of 4 loaded" && s.passage.id == 2
+    let row = history_row(s, s.snapshot.lines[0], 358.0)
+    assert row.excerpt && row.parts.len() == 1
+    assert thread_match_middle(row, s.passage.range.start(), s.passage.range.end()) > 0.0
+    event(mut s, .CopyMark)
+    assert s.copy_now == "**"
+    s.snapshot.lines[0].body = ""
+    s.copy_now = ""
+    let stale = history_row(s, s.snapshot.lines[0], 358.0)
+    assert !stale.excerpt
+    event(mut s, .CopyMark)
+    assert s.copy_now.is_empty()
+}

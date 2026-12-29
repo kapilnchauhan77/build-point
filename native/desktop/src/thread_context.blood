@@ -1,0 +1,71 @@
+namespace studio
+
+// Measure actual wrapped runs, not Markdown markers, estimated line counts
+// or byte offsets. One literal can cross styled spans and paragraphs.
+priv fn thread_match_middle(row: HistoryRow, start: u64, end: u64) -> f32 {
+    let top = MSG_HEAD
+    let first: f32 = 0.0
+    let last: f32 = 0.0
+    for p in row.parts {
+        if p.source.start >= end { break }
+        if p.source.end > start {
+            let inset = top + p.source.space + if p.source.kind == .Code { CODE_TITLE + CODE_PAD } else { 0.0 }
+            for run in p.runs {
+                if run.start >= end { break }
+                if run.end <= start { continue }
+                if first == 0.0 { first = inset + run.y }
+                last = inset + run.y + p.line_h
+            }
+        }
+        top += paragraph_height(p)
+    }
+    (first + last) * 0.5
+}
+
+// Retain the same excerpt while dragging a selection or scrolling off the
+// initial anchor. A manual selection is not itself a search result.
+priv fn thread_result_span(s: State, line: wire.Line) -> ui.FieldSelection {
+    if s.lookup.open {
+        if !s.lookup.oversize && s.lookup.cursor < s.lookup.matches.len() {
+            let hit = s.lookup.matches[s.lookup.cursor]
+            if hit.id == line.id { return hit.range }
+        }
+    } else if s.history.id == line.id && s.history.find_byte > 0 && s.history.find_end >= s.history.find_byte {
+        return ui.FieldSelection { anchor: s.history.find_byte - 1, caret: s.history.find_end }
+    }
+    ui.FieldSelection {}
+}
+
+// For a hit outside the bounded Markdown preview (or entirely in hidden
+// markup), reveal the original source near it. Do not manufacture a code
+// block: Copy code and Expand must never target part of a real fence.
+priv fn thread_excerpt(text: str, span: ui.FieldSelection, width: f32, metrics: TextWidths) -> HistoryRow {
+    let start = span.start()
+    let end = span.end()
+    let lines = 0u64
+    while start > 0 && span.start() - start < 768 {
+        let prev = std.text.prev_grapheme(text, start)
+        if span.start() - prev > 768 { break }
+        if text.byte(start-1) == '\n' { lines += 1; if lines > 20 { break } }
+        start = prev
+    }
+    lines = 0
+    while end < text.len() && end - span.end() < 768 {
+        let next = std.text.next_grapheme(text, end)
+        if next - span.end() > 768 { break }
+        if text.byte(next-1) == '\n' { lines += 1; if lines > 20 { break } }
+        end = next
+    }
+    let p = Paragraph { source: Block { kind: .Prose, start, end }, line_h: FENCE_LINE_HEIGHT }
+    let at = start
+    while at < end {
+        let eol = std.num.min(end, line_end(text, at))
+        let raw = text[at..without_cr(text, at, eol)].clone()
+        let display = raw.replace("\t", "    ")
+        let pieces: Vec<Piece> = [Piece { start: 0, end: display.len(), face: ui.FACE_MONO, pt: 13.5 }]
+        layout_line(mut p, display, pieces, metrics, width - MSG_INDENT - 4.0, raw, at)
+        at = eol + 1
+    }
+    let h = MSG_HEAD + p.height + 36.0 + MSG_AFTER
+    HistoryRow { height: h, width, truncated: true, excerpt: true, parts: [move p] }
+}
