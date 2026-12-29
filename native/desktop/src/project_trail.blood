@@ -1,0 +1,71 @@
+namespace studio
+
+// This is only a short sequence of outcomes of the owner's last command.
+// A mark cannot contain a title, path, output, argument, thread ID or grant.
+@derive(Copy, Eq)
+priv enum RunMark { Passed, Failed, Timeout, Limit }
+
+priv fn run_mark(status: str) -> Option<RunMark> {
+    match status {
+        "passed" => .Some(.Passed), "failed" => .Some(.Failed),
+        "timed_out" => .Some(.Timeout), "limit" => .Some(.Limit),
+        _ => .None,
+    }
+}
+
+priv fn mark_word(mark: RunMark) -> str {
+    match mark {
+        .Passed => "Passed", .Failed => "Failed", .Timeout => "Timed out", .Limit => "Output limit",
+    }
+}
+
+priv fn mark_ink(mark: RunMark) -> u32 {
+    match mark { .Passed => PRIMARY, .Failed => DANGER, _ => WARNING }
+}
+
+priv fn mark_name(mark: RunMark) -> str {
+    match mark { .Passed => "circle-check", .Failed => "x", _ => "circle-alert" }
+}
+
+priv fn same_project_command(s: State, c: LocalCheck) -> bool {
+    command_scope(s) && check_scope(s, c) && c.command == s.recent_command.text &&
+        c.timeout_ms == s.recent_command.timeout_ms
+}
+
+priv fn outcomes(s: State) -> Vec<RunMark> {
+    let marks: Vec<RunMark> = []
+    let .Some(mark) = run_mark(s.check.status) else { return marks }
+    if same_project_command(s, s.check) {
+        let list = s.recent_command.marks
+        let start = if list.len() > 2 { list.len() - 2 } else { 0u64 }
+        for i in start..list.len() { marks.push(list[i]) }
+    }
+    marks.push(mark)
+    marks
+}
+
+priv fn describe_marks(marks: Vec<RunMark>) -> str {
+    let descriptions: Vec<str> = []
+    for mark in marks { descriptions.push(mark_word(mark)) }
+    "Project · Same command, oldest first · ${std.text.join(descriptions, ", ")}"
+}
+
+priv fn mark_strip(mut v: ui.View<Msg>, marks: Vec<RunMark>, words: bool) {
+    v.row("project-marks", ui.Box { h: .Fixed(27.0), align: .Center, gap: 5.0 }) { mut v =>
+        label(mut v, "caption", "Project", 12.5, MUTED, ui.FACE_MEDIUM)
+        v.describe(0u8, describe_marks(marks))
+        for i in 0..marks.len() {
+            let mark = marks[i]
+            if i > 0 { icon(mut v, "next-$i", "chevron-right", 12.0, SUBTLE) }
+            if words { label(mut v, "mark-$i", mark_word(mark), 12.5, mark_ink(mark), ui.FACE_SEMIBOLD) }
+            else { icon(mut v, "mark-$i", mark_name(mark), 16.0, mark_ink(mark)) }
+        }
+    }
+}
+
+priv fn show_trail(s: State) -> bool {
+    let c = s.check
+    c.phase == .Finished && c.shown + 1 == c.runs.len() && !c.runs.is_empty() &&
+        c.runs[c.shown].number != 0 && s.recent_command.marks.len() >= 2 &&
+        check_current(s, s.serial) && same_project_command(s, c)
+}

@@ -1,0 +1,79 @@
+namespace studio
+
+test "project marks summarize only the same approved command without moving output to another thread" {
+    let s = history_fixture(1)
+    assert s.recent_command.marks == [RunMark.Failed]
+    let sensitive = s.check.runs[0].output.clone()
+    assert sensitive.contains("Café") && !show_trail(s)
+    event(mut s, .Open { id: 11, project: 1 })
+    event(mut s, .Show(.Checks))
+    assert offer_command(s) && !show_trail(s) && !has_checks(s)
+    event(mut s, check_cmd(s, .ReviewLast))
+    let p = check_sample_plan(mut s)
+    assert !check_authorize(s, mut p, 401)
+    assert !s.review.buffer.doc.to_str().contains("Café")
+    event(mut s, check_cmd(s, .Run))
+    assert check_authorize(s, mut p, 501)
+    check_finish(mut s, wire.CheckResponse { state: "passed", output: "Fixed\n" })
+    assert s.recent_command.marks == [RunMark.Failed, RunMark.Passed] && show_trail(s)
+    assert s.check.runs.len() == 1 && s.check.history.entries.len() == 1
+    assert !describe_marks(s.recent_command.marks).contains("Café") && s.check.runs[0].output == "Fixed\n"
+    assert s.copy_now.is_empty() && s.draft.is_empty() && s.pending.op.is_empty()
+    event(mut s, check_cmd(s, .Clear))
+    assert s.recent_command.marks.is_empty() && !show_trail(s)
+}
+
+test "project marks stay bounded and reset on different arguments, scope or timeout" {
+    let s = history_fixture(8)
+    assert s.recent_command.marks == [RunMark.Passed, RunMark.Failed, RunMark.Passed]
+    assert show_trail(s)
+    event(mut s, check_cmd(s, .Inspect(0)))
+    assert !show_trail(s)
+    event(mut s, check_cmd(s, .Inspect(5)))
+    assert show_trail(s)
+    for mode in ["command", "timeout"] {
+        let before = history_fixture(1)
+        event(mut before, check_cmd(before, .Edit))
+        if mode == "command" { event(mut before, check_cmd(before, .Text("make quick"))) }
+        else { event(mut before, check_cmd(before, .Timeout)) }
+        check_finish(mut before, wire.CheckResponse { state: "passed", output: "ok" })
+        assert before.recent_command.marks == [RunMark.Passed] && !show_trail(before)
+    }
+    for i in 0..6 {
+        let hidden = history_fixture(2)
+        if i == 0 { hidden.me = "new" }
+        if i == 1 { hidden.token = "guest" }
+        if i == 2 { hidden.remote = "remote" }
+        if i == 3 { hidden.catalog.projects[0].write = false }
+        if i == 4 { hidden.catalog.projects[0].path = "/no" }
+        if i == 5 { event(mut hidden, .Open { project: 2, id: 13 }) }
+        assert !show_trail(hidden) && !command_scope(hidden)
+    }
+}
+
+test "project marks skip attempts without an outcome and do not enter copy or review" {
+    let s = history_fixture(2)
+    event(mut s, check_cmd(s, .Repeat))
+    check_finish(mut s, wire.CheckResponse { state: "expired", error: "Expired" })
+    assert !show_trail(s) && s.recent_command.marks == [RunMark.Failed, RunMark.Passed]
+    assert run_mark("cancelled").is_none() && run_mark("unconfirmed").is_none()
+    assert run_mark("timed_out") == .Some(RunMark.Timeout) && run_mark("limit") == .Some(RunMark.Limit)
+}
+
+test "project marks and current-thread controls fit narrow and full-width results" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 560.0, 680.0, 941.0, 1140.0] {
+            let s = history_fixture(3)
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let row = review_parent(s).child("history")
+            let .Some(button) = w.rect_of(row.child("open")) else { assert false; return }
+            let .Some(symbol) = w.rect_of(row.child("project-marks").child("mark-2")) else { assert false; return }
+            assert button.right() < symbol.x && symbol.right() <= width
+            if w.rect_of(row.child("command")) is .Some(label) {
+                assert symbol.right() <= label.x && label.right() <= width
+            }
+        }
+    }
+}

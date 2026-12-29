@@ -8,11 +8,18 @@ priv fn history_button(s: State, mut v: ui.View<Msg>, width: f32) {
     v.row("history", ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0 }) { mut v =>
         command_button(mut v, "open", "history", "Recent checks · $n", check_cmd(s, .History),
             .Plain, .Hug, 32.0, true)
-        if width >= 650.0 { label(mut v, "key", shortcut("Shift+H"), 12.0, SUBTLE, ui.FACE_MEDIUM) }
+        let trail = width >= 350.0 && show_trail(s)
+        let keys = width >= 650.0 && (!trail || width >= 790.0)
+        if keys { label(mut v, "key", shortcut("Shift+H"), 12.0, SUBTLE, ui.FACE_MEDIUM) }
         if scoped { label(mut v, "scope", "This thread", 12.5, MUTED) }
         gap(mut v, "space")
-        let reserve: f32 = if width >= 650.0 { 276.0 } else { 184.0 }
+        let reserve: f32 = if keys { 276.0 } else { 184.0 }
         if scoped { reserve += 84.0 }
+        if trail {
+            let words = width >= 885.0
+            mark_strip(mut v, s.recent_command.marks, words)
+            reserve += if words { 355.0 } else { 166.0 }
+        }
         let room = width - reserve - (if c.phase == .Input { 40.0 } else { 0.0 })
         if c.phase == .Input && offer_command(s) {
             action(mut v, "last", "Review last", .Fixed(98.0), check_cmd(s, .ReviewLast), .Quiet, 30.0)

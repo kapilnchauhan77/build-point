@@ -1,13 +1,14 @@
 namespace studio
 
-// One explicitly run command in the local owner's window. The helper ticket,
-// output, selected text, results and any unconfirmed input stay thread-local.
+// One explicitly run command in the local owner's window with up to three
+// status marks. No ticket, output, selection or unconfirmed input crosses.
 priv struct ProjectCommand {
     project: u64 = 0
     owner: str = ""
     folder: str = ""
     text: str = ""
     timeout_ms: u64 = 120_000
+    marks: Vec<RunMark> = []
 }
 
 priv fn command_scope(s: State) -> bool {
@@ -20,7 +21,8 @@ priv fn keep_command(mut s: State) {
     let c = s.check
     if !check_current(s, s.serial) || c.phase != .Finished || c.command.trim().is_empty() ||
         c.command.len() > 2048 || c.runs.is_empty() || c.runs[c.runs.len() - 1].number == 0 { return }
-    s.recent_command = ProjectCommand { project: c.project, owner: c.owner.clone(),
+    let marks = outcomes(s)
+    s.recent_command = ProjectCommand { project: c.project, owner: c.owner.clone(), marks: move marks,
         folder: c.folder.clone(), text: c.command.clone(), timeout_ms: c.timeout_ms }
 }
 
