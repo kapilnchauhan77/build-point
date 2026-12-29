@@ -9,6 +9,9 @@ priv fn check_shortcuts(s: State, mut v: ui.View<Msg>) {
     } else if s.check.phase == .Running || s.check.phase == .Starting {
         v.key(.Escape, ui.Mods {}, check_cmd(s, .Cancel))
     } else { v.key(.Escape, ui.Mods {}, .Back) }
+    if s.check.phase == .Finished && check_current(s, s.serial) {
+        v.key(.Char('j'), ui.Mods { cmd: true, shift: true }, check_cmd(s, .Changes))
+    }
     if !check_text(s, s.serial) { return }
     if s.check.phase == .Finished && check_forkable(s) && !b.range.empty() {
         v.key(.Char('n'), ui.Mods { cmd: true, shift: true }, check_cmd(s, .Fork))
@@ -131,12 +134,19 @@ priv fn check_outcome(state: str) -> str {
 priv fn check_result(s: State, mut v: ui.View<Msg>, width: f32, height: f32) needs { ui.WindowHost } {
     let c = s.check
     let tone = if c.status == "passed" { PRIMARY } else if c.status == "failed" { DANGER } else { WARNING }
-    v.row("status", ui.Box { h: .Fixed(36.0), align: .Center, gap: 12.0 }) { mut v =>
-        label(mut v, "outcome", check_outcome(c.status), 18.0, tone, ui.FACE_SEMIBOLD)
+    v.row("status", ui.Box { h: .Fixed(36.0), align: .Center, gap: 7.0 }) { mut v =>
+        let outcome = check_outcome(c.status)
+        let compact = width < 540.0
+        let size = if compact { 15.0 } else { 18.0 }
+        label(mut v, "outcome", outcome, size, tone, ui.FACE_SEMIBOLD)
         v.describe_live_polite()
-        if c.elapsed_ms > 0 { help(mut v, "time", check_time(c.elapsed_ms)) }
+        if c.elapsed_ms > 0 && width >= 630.0 { help(mut v, "time", check_time(c.elapsed_ms)) }
         gap(mut v, "gap")
-        action(mut v, "edit", "Edit command", .Fixed(139.0), check_cmd(s, .Edit), .Plain)
+        if compact { icon_button(mut v, "edit", "pencil", "Edit command", check_cmd(s, .Edit), .Plain) }
+        else { action(mut v, "edit", "Edit command", .Fixed(128.0), check_cmd(s, .Edit), .Plain) }
+        command_button(mut v, "changes", "git-branch", if width < 445.0 { "Changes" } else { "Review changes" },
+            check_cmd(s, .Changes), .Plain, .Hug, 34.0, true)
+        icon_button(mut v, "clear", "trash-2", "Clear check and command", check_cmd(s, .Clear))
     }
     let room = height - 46.0
     if !c.note.is_empty() {
@@ -154,7 +164,9 @@ priv fn check_result(s: State, mut v: ui.View<Msg>, width: f32, height: f32) nee
         let detail = if selected && c.truncated { "$count bytes  ·  truncated" }
             else if selected { "$count bytes selected" }
             else if c.truncated { "Output tail  ·  truncated" } else { "Check output" }
-        label(mut v, "name", detail, 13.0, if c.truncated { WARNING } else { MUTED })
+        if selected && width < 505.0 {
+            if c.truncated { icon(mut v, "limit", "triangle-alert", 15.0, WARNING); v.describe(0u8, detail) }
+        } else { label(mut v, "name", detail, 13.0, if c.truncated { WARNING } else { MUTED }) }
         gap(mut v, "gap")
         if selected && width < 750.0 {
             icon_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
@@ -167,7 +179,8 @@ priv fn check_result(s: State, mut v: ui.View<Msg>, width: f32, height: f32) nee
                 check_cmd(s, .Copy), .Plain, .Hug, 32.0)
         }
         if selected && check_forkable(s) {
-            command_button(mut v, "fork", "square-pen", "New thread", check_cmd(s, .Fork), .Plain, .Hug, 32.0, true)
+            if width < 390.0 { icon_button(mut v, "fork", "square-pen", "New thread", check_cmd(s, .Fork), .Plain) }
+            else { command_button(mut v, "fork", "square-pen", "New thread", check_cmd(s, .Fork), .Plain, .Hug, 32.0, true) }
         }
         if check_thread(s) && selected {
             command_button(mut v, "add", "quote", "Add to draft", check_cmd(s, .Quote), .Primary, .Hug, 32.0)
@@ -177,7 +190,7 @@ priv fn check_result(s: State, mut v: ui.View<Msg>, width: f32, height: f32) nee
     let hint = if !check_thread(s) { "Select output to start a new thread. Check for secrets before sharing." }
         else if selected { "Check for secrets. Adding a selection to your draft does not send it." }
         else { "Select output to add it to your draft. Check for secrets before sharing." }
-    help(mut v, "hint", hint)
+    help(mut v, "hint", if width < 500.0 { "Check for secrets before sharing output." } else { hint })
 }
 
 priv fn check_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {

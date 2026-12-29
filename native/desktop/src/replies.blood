@@ -35,6 +35,8 @@ priv fn apply_catalog(mut s: State, move r: wire.Response) {
     let preferred = s.reopen
     s.reopen = Visit {}
     s.catalog = move r
+    if s.saved_check.is_some() && !can_resume_check(s) { forget_check(mut s) }
+    if s.page == .Checks && !check_current(s, s.serial) { forget_check(mut s) }
     s.probe = true
     if s.thread != 0 {
         let active = for row in s.catalog.threads {

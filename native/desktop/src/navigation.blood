@@ -24,6 +24,7 @@ priv fn search_id() -> ui.Id {
 priv fn focus_entry(s: State, mut cmds: ui.Cmds<Msg>) {
     if s.page == .Checks {
         if s.check.phase == .Input { cmds.focus(check_input_id(s)) }
+        else if check_text(s, s.serial) { review_focus(s, mut cmds) }
         return
     }
     if s.page == .Share {
@@ -246,6 +247,9 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
         v.key(.Char('f'), mods, .SearchMessages(s.messages.query.clone()))
     }
     if s.project != 0 { v.key(.Char('j'), mods, .Show(.Files)) }
+    if file_scope(s) && can_resume_check(s) {
+        v.key(.Char('j'), ui.Mods { cmd: true, shift: true }, .Show(.Checks))
+    }
     if s.project != 0 { v.key(.Char('f'), ui.Mods { cmd: true, shift: true }, .SearchProject) }
     if s.page == .Files {
         v.key(.Down, ui.Mods {}, .Browse(.Move(true)))

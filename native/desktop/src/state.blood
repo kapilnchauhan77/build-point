@@ -64,6 +64,7 @@ priv struct State {
     review: TextReview = TextReview {}
     handoff: Handoff = Handoff {}
     check: LocalCheck = LocalCheck {}
+    saved_check: Option<CheckResult> = .None
     serial: u64 = 0
     local_notes: Vec<DeskDraft> = []
     copy_until: u64 = 0
@@ -247,8 +248,8 @@ priv fn show(mut s: State, page: Page) {
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
         s.handoff = Handoff {}
-        if review_page(s) || s.page == .Checks { s.review = TextReview {} }
-        if s.page == .Checks { s.check = LocalCheck {} }
+        if review_page(s) { s.review = TextReview {} }
+        if s.page == .Checks { leave_check(mut s) }
         close_context(mut s)
         if s.page == .Messages || (s.messages.busy && s.page == .Chat) { forget_messages(mut s) }
         if s.page == .Reader && s.deferred_archive { select_thread(mut s, s.project, 0) }
@@ -283,7 +284,7 @@ priv fn show(mut s: State, page: Page) {
         s.writable = false
         s.notice = ""
         s.page = page
-        if page == .Checks { open_check(mut s) }
+        if page == .Checks { resume_check(mut s) }
         if page == .Files && s.files.project != s.project { start_files(mut s, false) }
         else if page == .Files && s.files.refresh { load_files(mut s, s.files.start) }
         s.fleet = wire.Response {}
@@ -349,6 +350,7 @@ priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
         s.visit_pending = false
         s.reference = Reader {}
+        forget_check(mut s)
         s.handoff = Handoff {}
         s.review = TextReview {}
         close_context(mut s)
@@ -395,6 +397,7 @@ priv fn switch_to(mut s: State, project: u64, thread_id: u64, visit: bool = true
 // Another owner may archive a thread while this window is composing a
 // message, naming a new project, or waiting for a background read.
 priv fn close_archived(mut s: State) {
+    forget_check(mut s)
     if s.page == .Reader && s.reader.project != 0 {
         s.deferred_archive = true
         return

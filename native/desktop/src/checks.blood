@@ -7,12 +7,13 @@ namespace studio
 priv enum CheckPhase { Input, Preparing, Ready, Starting, Running, Stopping, Finished }
 
 priv enum CheckAction {
-    Text { value: str }, Timeout, Preview, Edit, Run, Cancel, Copy, Quote, Fork, Hint, Focus
+    Text { value: str }, Timeout, Preview, Edit, Run, Cancel, Copy, Quote, Fork, Hint, Focus, Changes, Clear
 }
 
 priv struct LocalCheck {
     project: u64 = 0
     thread: u64 = 0
+    owner: str = ""
     folder: str = ""
     command: str = ""
     timeout_ms: u64 = 120_000
@@ -36,9 +37,13 @@ priv fn check_writable(s: State) -> bool {
     false
 }
 
+priv fn check_scope(s: State, c: LocalCheck) -> bool {
+    c.project == s.project && c.thread == s.thread && c.owner == s.me && !s.deferred_archive &&
+        check_writable(s) && c.folder == current_folder(s)
+}
+
 priv fn check_current(s: State, serial: u64) -> bool {
-    s.page == .Checks && serial != 0 && s.serial == serial && check_writable(s) &&
-        s.check.project == s.project && s.check.thread == s.thread && s.check.folder == current_folder(s)
+    s.page == .Checks && serial != 0 && s.serial == serial && check_scope(s, s.check)
 }
 
 priv fn check_text(s: State, serial: u64) -> bool {
@@ -54,8 +59,45 @@ priv fn check_cmd(s: State, move action: CheckAction) -> Msg {
 
 priv fn open_check(mut s: State) {
     s.serial += 1
-    s.check = LocalCheck { project: s.project, thread: s.thread, folder: current_folder(s) }
+    s.check = LocalCheck { project: s.project, thread: s.thread, owner: s.me.clone(), folder: current_folder(s) }
     s.review = TextReview {}
+}
+
+// Only finished output can leave this page. Move the bounded document with
+// its selection, scroll anchor and search state. No command ticket lives here.
+priv struct CheckResult { check: LocalCheck, review: TextReview }
+
+priv fn can_resume_check(s: State) -> bool {
+    let .Some(saved) = s.saved_check else { return false }
+    saved.check.phase == .Finished && check_scope(s, saved.check)
+}
+
+priv fn forget_check(mut s: State) {
+    s.saved_check = .None
+    s.check = LocalCheck {}
+    if s.page == .Checks { s.review = TextReview {} }
+}
+
+priv fn leave_check(mut s: State) {
+    if s.check.phase != .Finished || !check_current(s, s.serial) {
+        forget_check(mut s)
+        return
+    }
+    s.review.buffer.drag = .Idle
+    s.saved_check = .Some(CheckResult {
+        check: std.mem.replace(mut s.check, LocalCheck {}),
+        review: std.mem.replace(mut s.review, TextReview {}),
+    })
+}
+
+priv fn resume_check(mut s: State) {
+    if !can_resume_check(s) { s.saved_check = .None; open_check(mut s); return }
+    if std.mem.take(mut s.saved_check) is .Some(saved) {
+        s.serial += 1
+        s.check = move saved.check
+        s.review = move saved.review
+        s.review.buffer.serial = s.serial
+    }
 }
 
 priv fn edit_check(mut s: State, mut cmds: ui.Cmds<Msg>) {
@@ -129,6 +171,15 @@ priv fn check_action(mut s: State, serial: u64, move action: CheckAction, mut cm
         },
         .Edit => if phase == .Ready || phase == .Finished || phase == .Preparing {
             edit_check(mut s, mut cmds)
+        },
+        .Changes => if phase == .Finished && !locked(s) {
+            show(mut s, .Files)
+            file_action(mut s, .Switch(true), mut cmds)
+        },
+        .Clear => if phase == .Finished {
+            open_check(mut s)
+            s.notice = ""
+            cmds.focus(check_input_id(s))
         },
         .Run => if check_can_run(s) {
             s.check.phase = .Starting

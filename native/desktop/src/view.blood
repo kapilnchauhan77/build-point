@@ -51,11 +51,19 @@ priv fn heading_area(s: State, mut v: ui.View<Msg>, available: f32) {
     v.describe_heading()
 }
 
+priv fn checks_width(s: State) -> f32 {
+    if (s.page == .Files || s.page == .Tasks || file_scope(s)) && can_resume_check(s) { return 151.0 }
+    if (s.page == .Files || s.page == .Tasks) && check_owner(s) { return 105.0 }
+    0.0
+}
+
 priv fn header_actions(s: State, mut v: ui.View<Msg>) {
     let small = v.width() < 632.0
     if s.page != .Chat {
-        if (s.page == .Files || s.page == .Tasks) && check_owner(s) {
-            command_button(mut v, "checks", "list-checks", "Checks", .Show(.Checks), .Quiet, .Hug, 32.0)
+        if checks_width(s) > 0.0 {
+            let saved = can_resume_check(s)
+            command_button(mut v, "checks", "list-checks", if saved { "Back to check" } else { "Checks" },
+                .Show(.Checks), if saved { .Plain } else { .Quiet }, .Hug, 32.0, saved)
         }
         if !small { command_button(mut v, "back", "x", "Close", .Back, .Quiet, .Hug, 32.0) }
     } else if guest(s) {
@@ -97,7 +105,7 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) {
     let body = available - 40.0
     let reading = s.page == .Chat && !s.expanded_draft && s.thread != 0 && (s.history.id != 0 || s.previous)
     if reading { body -= if available > 658.0 { 102.0 } else { 41.0 } }
-    if (s.page == .Files || s.page == .Tasks) && check_owner(s) { body -= 105.0 }
+    body -= checks_width(s)
     if s.page != .Chat { body -= 157.0 }
     else if s.thread != 0 || guest(s) { body -= 270.0 }
     else if s.project != 0 { body -= 147.0 }
@@ -110,7 +118,7 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) {
         body = available - 73.0
         if s.page != .Chat {
             body -= 38.0
-            if (s.page == .Files || s.page == .Tasks) && check_owner(s) { body -= 102.0 }
+            body -= checks_width(s)
         } else {
             body -= if guest(s) { 190.0 } else if s.thread == 0 { 230.0 }
                 else if available < 435.0 { 150.0 } else { 228.0 }

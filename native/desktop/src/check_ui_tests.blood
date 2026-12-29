@@ -173,3 +173,134 @@ test "Check GUI accepts the entire bounded output tail including more than 65536
     event(mut s, check_cmd(s, .Copy))
     assert s.copy_now.len() == 131_072 && s.copy_now.ends_with("end")
 }
+
+priv fn check_output_sample() -> State {
+    let s = check_sample()
+    s.catalog.threads = [wire.Thread { project: 1, id: 3 }]
+    s.draft = "Unsent note"
+    let text = "ok\n".repeat(12)
+    text.push("café failed\nmore\n")
+    check_finish(mut s, wire.CheckResponse { project: 1, state: "failed", elapsed_ms: 234,
+        code: 1, output: move text, truncated: true, error: "Exit 1" })
+    let .Some(span) = code_address(s.review.buffer, "13-13") else { assert false; return s }
+    s.review.buffer.range = span
+    code_start_find(mut s.review.buffer)
+    s.review.buffer.first = 6
+    s.review.buffer.manual = true
+    s.review.top = 18
+    s
+}
+
+test "Check GUI round trip through status and a diff keeps exact output, search, scroll and selection" {
+    let s = check_output_sample()
+    let old = s.serial
+    let original = s.review.buffer.doc.to_str()
+    let command = s.check.command.clone()
+    event(mut s, check_cmd(s, .Changes))
+    assert s.page == .Files && can_resume_check(s) && s.files.changes && s.files.queued.op == "status"
+    assert s.review.buffer.doc.len() == 0 && s.check.command.is_empty()
+    let files = wire.ProjectResponse { ok: true, git: true, files: [wire.ProjectFile { path: "src/main.py" }] }
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(files))
+    event(mut s, .Browse(.Activate))
+    assert s.files.queued.op == "diff"
+    let diff = wire.ProjectResponse { ok: true, lines: [wire.ProjectLine { kind: "add", new: 2, text: "pass" }] }
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(diff))
+    assert s.page == .Reader && s.reader.diff && s.reader.buffer.doc.text() == "+pass"
+    event(mut s, .Show(.Checks))
+    assert s.serial > old && check_text(s, s.serial) && !s.saved_check.is_some() && !check_can_run(s)
+    assert s.check.phase == .Finished && s.check.command == command && s.review.buffer.doc.text() == original
+    assert s.check.truncated && s.check.note == "Exit 1" && s.check.elapsed_ms == 234 && s.check.status == "failed"
+    assert s.review.top == 18 && s.review.buffer.first == 6 && s.review.buffer.manual
+    assert s.review.buffer.finding && s.review.buffer.query.value == "café failed"
+    event(mut s, .Check { serial: old, action: .Clear })
+    event(mut s, check_cmd(s, .Copy))
+    assert s.copy_now == "café failed" && s.pending.op.is_empty() && s.draft == "Unsent note"
+    event(mut s, .Back)
+    assert s.page == .Chat && can_resume_check(s)
+    event(mut s, .Show(.Checks))
+    event(mut s, check_cmd(s, .Run))
+    assert s.check.phase == .Finished && s.review.buffer.doc.text() == original
+    event(mut s, check_cmd(s, .Edit))
+    assert s.check.phase == .Input && s.check.command == command && !s.saved_check.is_some()
+}
+
+test "Check GUI never stores a live consent or executes on reopening and can clear a silent result" {
+    let s = check_sample()
+    let plan = check_sample_plan(mut s)
+    event(mut s, check_cmd(s, .Changes))
+    assert s.page == .Checks && s.check.phase == .Ready
+    event(mut s, .Show(.Files))
+    assert !can_resume_check(s) && !s.saved_check.is_some()
+    event(mut s, .Show(.Checks))
+    event(mut s, .Check { serial: plan.serial, action: .Run })
+    assert s.check.phase == .Input && s.check.command.is_empty() && !check_authorize(s, mut plan, 500)
+    event(mut s, check_cmd(s, .Text("true")))
+    check_finish(mut s, wire.CheckResponse { project: 1, state: "passed", ok: true })
+    event(mut s, check_cmd(s, .Changes))
+    let status = configure(s, "browse")
+    event(mut s, .Show(.Checks))
+    browse_failed(mut s, status)
+    assert s.page == .Checks && s.check.phase == .Finished && s.check.command == "true" && s.notice.is_empty()
+    assert !check_text(s, s.serial) && !check_can_run(s)
+    event(mut s, check_cmd(s, .Clear))
+    assert s.check.phase == .Input && s.check.command.is_empty() && !s.saved_check.is_some()
+}
+
+test "Check GUI discards output on context changes and rejects guests, remote users and revoked access" {
+    let s = check_output_sample()
+    event(mut s, .Back)
+    assert can_resume_check(s)
+    s.token = "guest"
+    event(mut s, .Show(.Checks))
+    assert !can_resume_check(s) && s.page == .Chat
+    s.token = ""
+    s.remote = "other"
+    assert !can_resume_check(s)
+    s.remote = ""
+    s.me = "someone-else"
+    assert !can_resume_check(s)
+    s.me = "here"
+    let catalog = s.catalog.clone()
+    catalog.projects[0].write = false
+    apply_catalog(mut s, move catalog)
+    assert !s.saved_check.is_some()
+    s.catalog.projects[0].write = true
+    event(mut s, .Show(.Checks))
+    assert s.check.phase == .Input && s.check.command.is_empty()
+    let changed = check_output_sample()
+    event(mut changed, .Back)
+    let other = changed.catalog.clone()
+    other.projects[0].path = "/other"
+    apply_catalog(mut changed, move other)
+    assert !changed.saved_check.is_some()
+    let switched = check_output_sample()
+    event(mut switched, check_cmd(switched, .Changes))
+    switch_to(mut switched, 1, 7)
+    assert !switched.saved_check.is_some()
+    switch_to(mut switched, 1, 3)
+    event(mut switched, .Show(.Checks))
+    assert switched.check.command.is_empty() && switched.review.buffer.doc.len() == 0
+    let active = check_output_sample()
+    switch_to(mut active, 2, 3)
+    assert !active.saved_check.is_some() && active.review.buffer.doc.len() == 0 && active.check.command.is_empty()
+}
+
+test "Check GUI returning from a dirty source respects existing confirmations and archive deferral" {
+    provide { ui.WindowHost } {
+        let s = check_output_sample()
+        event(mut s, check_cmd(s, .Changes))
+        let q = wire.ProjectRequest { op: "open", project: 1, path: "src/main.py" }
+        let data = wire.ProjectResponse { ok: true, text: "before", writable: true, version: "a".repeat(64) }
+        stop_browse(mut s)
+        read_project(mut s, q, move data)
+        event(mut s, .BeginEdit(s.serial))
+        code_replace(mut s.reader.buffer, ui.FieldSelection {}, "after")
+        let cmds = ui.Cmds.new<Msg>()
+        dispatch(mut s, .Show(.Checks), mut cmds)
+        assert file_dirty(s) && s.resume_after is .Some(.Show { page: .Checks }) && can_resume_check(s)
+        event(mut s, .KeepEditing)
+        assert s.reader.buffer.doc.text() == "afterbefore" && !s.resume_after.is_some()
+        close_archived(mut s)
+        assert s.deferred_archive && file_dirty(s) && !s.saved_check.is_some()
+    }
+}
