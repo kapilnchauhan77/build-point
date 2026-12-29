@@ -274,6 +274,12 @@ def exercise(browser, shots, first, latest, core, thread):
     check(see("document.querySelector('.follow button').getBoundingClientRect().bottom <= innerHeight"),
           "short viewport hides review")
     browser.snapshot(shots, "short-390")
+    browser.size(844, 390)
+    check(see("document.querySelector('.follow button').getBoundingClientRect().bottom <= innerHeight"),
+          "landscape hides review")
+    check(see("document.querySelector('#message').value") == draft, "rotation lost the question")
+    check(see("document.querySelector('.conversation').clientHeight >= 76"), "rotation hides the reply")
+    browser.snapshot(shots, "landscape-844")
     browser.size(430, 932)
     # A local fragment must move focus without re-requesting the POST page.
     browser.tap(".topic a")
