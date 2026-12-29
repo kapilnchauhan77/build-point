@@ -13,6 +13,7 @@ priv struct Session {
     token: str = ""
     owner: Owner = Owner {}
     pending: Pending = Pending {}
+    expired: ReviewText = ReviewText {}
     notice: str = ""
     wake_failed: bool = false
 }
@@ -60,7 +61,11 @@ priv fn clean(mut state: State, now: u64) {
             if (try state.sessions.swap_remove(n)) is .Err(_) { return }
         } else {
             let opened = state.sessions[n].pending.issued
-            if opened > now || now - opened >= REVIEW_MS { state.sessions[n].pending = Pending {} }
+            if !state.sessions[n].pending.id.is_empty() && (opened > now || now - opened >= REVIEW_MS) {
+                let old = std.mem.replace(mut state.sessions[n].pending, Pending {})
+                state.sessions[n].expired = if opened > now { ReviewText {} }
+                    else { review_text(old, state.sessions[n].owner) }
+            }
         }
     }
 }

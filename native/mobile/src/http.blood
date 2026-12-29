@@ -14,7 +14,7 @@ priv const KEY: str = "bp_mobile"
 priv enum Route {
     Home, Health, Style, Feed, Paused, Older, Compose, Join, Post, Leave,
     Tasks, TaskPaused, Send, Review, Cancel, Confirm, Discard, Revise,
-    AskCodex, AskClaude, ReviewCodex, ReviewClaude,
+    Reply, AskCodex, AskClaude, ReviewCodex, ReviewClaude,
 }
 
 @derive(Copy, Eq, Show)
@@ -53,7 +53,7 @@ priv struct Page {
 priv fn is_post(route: Route) -> bool {
     route == .Join || route == .Post || route == .Leave || route == .Older ||
         quick_review(route) ||
-        route == .Send || route == .Review || route == .Cancel || pending_route(route)
+        route == .Send || route == .Review || route == .Reply || route == .Cancel || pending_route(route)
 }
 
 priv fn pending_route(route: Route) -> bool {
@@ -104,6 +104,7 @@ priv fn parse_head(text: str) -> Head fails { Problem } {
         "POST /mobile/post HTTP/1.1" => .Post,
         "POST /mobile/leave HTTP/1.1" => .Leave,
         "POST /mobile/send HTTP/1.1" => .Send,
+        "POST /mobile/reply HTTP/1.1" => .Reply,
         "POST /mobile/ask-codex HTTP/1.1" => .ReviewCodex,
         "POST /mobile/ask-claude HTTP/1.1" => .ReviewClaude,
         "POST /mobile/review HTTP/1.1" => .Review,
@@ -177,7 +178,10 @@ priv fn parse_form(head: Head, body: str) -> Form fails { Problem } {
                 let id = std.num.parse_u64(value) catch { _ => fail .Bad }
                 if id == 0 || id > 9_223_372_036_854_775_807 || value != "$id" { fail .Bad }
                 if pair.before == "before" && head.route == .Older { form.before = id }
-                else if pair.before == "line" && head.route == .Review { form.line = id }
+                else if pair.before == "line" && (head.route == .Review || head.route == .Reply || quick_review(head.route)) {
+                    if id == 9_223_372_036_854_775_807 { fail .Bad }
+                    form.line = id
+                }
                 else if pair.before == "job" && head.route == .Cancel { form.job = id }
                 else { fail .Bad }
             },
@@ -214,7 +218,7 @@ priv fn parse_form(head: Head, body: str) -> Form fails { Problem } {
     if !opaque(form.csrf) { fail .Forbidden }
     if head.route == .Older && form.before == 0 { fail .Bad }
     if has_message(head.route) && (form.client.is_empty() || !seen.contains("body")) { fail .Bad }
-    if head.route == .Review && form.line == 0 { fail .Bad }
+    if (head.route == .Review || head.route == .Reply) && form.line == 0 { fail .Bad }
     if head.route == .Cancel && form.job == 0 { fail .Bad }
     if pending_route(head.route) && form.action.is_empty() { fail .Bad }
     form

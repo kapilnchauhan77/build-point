@@ -49,6 +49,11 @@ priv fn theme() -> str {
     .by span{font-size:.72rem}
     .guest strong{color:#b1ceff}
     .agent strong{color:var(--accent)}
+    .agent .by{flex-wrap:wrap}
+    .reply-to{margin:-10px -6px -8px 0}
+    .reply-to button{min-height:44px;color:var(--accent);font-weight:650;padding:0 8px}
+    .reply-to button:active{background:var(--bg);border-radius:9px}
+    @media(max-width:365px){.agent .by:has(.reply-to) span{display:none}}
     .text{line-height:1.55;white-space:pre-wrap;unicode-bidi:plaintext}
     footer{position:sticky;bottom:0;margin-top:auto;background:var(--bg);border-top:1px solid var(--border);padding:12px 0 calc(env(safe-area-inset-bottom) + 12px)}
     fieldset{border:0;min-width:0;padding:0;margin-bottom:24px}
@@ -87,6 +92,7 @@ priv fn theme() -> str {
     .pair .button{padding-inline:11px;justify-content:center;gap:7px;font-size:.94rem}
     .pair .button:not(.ask){background:var(--paper);color:var(--type);border:1px solid var(--border)}
     .pair .button.ask{flex-direction:column;line-height:1.2;gap:1px;padding-block:7px}
+    .pair form,.pair .ask{height:100%}
     .pair .ask em{font-size:.77rem;font-style:normal;font-weight:500;letter-spacing:normal}
     .prior{border-left:3px solid var(--accent);margin-top:14px;padding:8px 13px;background:var(--paper);border-radius:0 10px 10px 0}
     .prior strong{font-size:.82rem;color:var(--accent)}
@@ -96,6 +102,7 @@ priv fn theme() -> str {
     .follow p{margin-bottom:12px}
     .revisit{text-align:center;margin-top:-12px}
     .revisit+.discard{margin-top:0}
+    .expiry{font-size:.82rem;margin-top:8px}
     .revisit .quiet{color:var(--accent)}
     @media(max-height:680px){.prior .text{max-height:4.2rem}.follow p{margin-bottom:8px}}
     @media(max-width:359px){.pair .button span{display:none}.pair .button{padding-inline:7px;font-size:.88rem}}

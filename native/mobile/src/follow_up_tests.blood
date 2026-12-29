@@ -3,12 +3,12 @@ namespace mobile
 test "new activity refreshes promptly while paused, composing and review screens stay put" {
     let scope = Owner { thread: 4, write: true, claude: "source", codex: "night" }
     let v = wire.Response { thread: 4, role: "owner", active_tasks: 1, lines: [
-        wire.Line { kind: "assistant", author: "codex", body: "Answer" },
+        wire.Line { id: 1, kind: "assistant", author: "codex", body: "Answer" },
         wire.Line { kind: "user", body: "Can we?", at: 10_000 }] }
     assert refresh_interval(v, 10_100) == 1 && refresh_interval(v, 22_000) == 4
     let page = feed(v, "csrf", "", 11_000, .Feed, scope)
-    assert page.contains("content=\"1\"") && page.contains("/mobile/ask-codex") && page.contains("Write a message")
-    assert !page.contains("textarea") && !page.contains("ask-claude")
+    assert page.contains("content=\"1\"") && page.contains("/mobile/reply") && page.contains("Write a message")
+    assert page.contains("Ask Codex") && !page.contains("textarea") && !page.contains("Ask Claude")
     assert !feed(v, "csrf", "", 11_000, .Paused, scope).contains("http-equiv")
     assert !feed(v, "csrf", "", 11_000, .Older, scope).contains("http-equiv")
     let f = quick_form(v, "csrf", Form { body: "</textarea><script>" }, "", scope, .AskCodex)
@@ -20,14 +20,21 @@ test "new activity refreshes promptly while paused, composing and review screens
     assert refresh_interval(v, 11_000) == 1
     assert tasks(v, "csrf", 11_000, true, "").contains("content=\"1\"")
     assert !tasks(v, "csrf", 11_000, false, "").contains("http-equiv")
-    v.lines.push(wire.Line { kind: "assistant", author: "claude" })
-    assert reply_actions(v, scope).contains("Ask Claude") && !reply_actions(v, scope).contains("Ask Codex")
+    v.lines.push(wire.Line { id: 3, kind: "assistant", author: "claude" })
+    assert reply_actions(v, scope, "csrf").contains("Ask Claude") && !reply_actions(v, scope, "csrf").contains("Ask Codex")
+    let history = feed(v, "csrf", "", 11_000, .Older, scope)
+    assert history.contains("Follow up with Claude on reply #3") && history.contains("Follow up with Codex on reply #1")
+    assert !history.contains("textarea") && !history.contains("http-equiv")
+    assert reply_to(wire.Line { id: 12, kind: "guest", author: "codex" }, "csrf").is_empty()
+    assert reply_to(wire.Line { id: 13, kind: "assistant", author: "review" }, "csrf").is_empty()
     v.role = "contributor"
-    assert !reply_actions(v, Owner {}).contains("ask-")
+    assert !reply_actions(v, Owner {}, "csrf").contains("/mobile/reply")
+    assert !feed(v, "csrf", "", 11_000, .Feed).contains("/mobile/reply")
     v.role = "viewer"
-    assert reply_actions(v, Owner {}).is_empty()
+    assert !feed(v, "csrf", "", 11_000, .Paused).contains("reply-to")
+    assert reply_actions(v, Owner {}, "csrf").is_empty()
     v.lines = [wire.Line { kind: "guest", author: "codex" }]
-    assert !reply_actions(v, scope).contains("ask-")
+    assert !reply_actions(v, scope, "csrf").contains("/mobile/reply")
 }
 
 test "the phone keeps worker recovery advice until progress, for each role" {

@@ -85,7 +85,7 @@ priv fn age(at: u64, now: u64) -> str {
     "${minutes / 1440}d ago"
 }
 
-priv fn entry(line: wire.Line, now: u64, owner: bool) -> str {
+priv fn entry(line: wire.Line, now: u64, owner: bool, csrf: str) -> str {
     let role = match line.kind { "user" => "host", "assistant" => "agent", _ => "guest" }
     let author = match line.kind {
         "user" => if owner { "You" } else { "Host" },
@@ -93,9 +93,10 @@ priv fn entry(line: wire.Line, now: u64, owner: bool) -> str {
         _ => html(line.author),
     }
     let kind = match line.kind { "assistant" => "Agent", "guest" => "Guest", _ => "" }
+    let reply = if owner { reply_to(line, csrf) } else { "" }
     """
     <article class="$role"><div class="by"><strong><bdi>$author</bdi></strong>
-    <span>$kind</span><time>${age(line.at, now)}</time></div>
+    <span>$kind</span><time>${age(line.at, now)}</time>$reply</div>
     <div class="text" dir="auto">${html(line.body)}</div></article>
     """
 }
@@ -120,7 +121,7 @@ priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route
     let summary = if scope.thread == 0 { guest_activity(view.active_tasks) } else { task_summary(view) }
     // Keep a message field off the refreshing page. The link is before the
     // transcript in keyboard and document order and stays available on scroll.
-    let write = reply_actions(view, scope)
+    let write = reply_actions(view, scope, csrf)
     let content = """
         ${bar(csrf)}${heading(view)}${flash(notice)}$summary$write
         <nav><h2>$section</h2>$toggle</nav>
@@ -131,7 +132,7 @@ priv fn feed(view: wire.Response, csrf: str, notice: str, now: u64, route: Route
     let n = view.lines.len()
     while n > 0 {
         n -= 1
-        content.push(entry(view.lines[n], now, scope.thread != 0))
+        content.push(entry(view.lines[n], now, scope.thread != 0 && view.role == "owner", csrf))
         if scope.thread != 0 && view.lines[n].kind == "guest" {
             content.push("""
                 <form method="post" action="/mobile/review" class="assign">

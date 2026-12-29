@@ -265,6 +265,7 @@ def paired(binaries, temp):
             ("send", dict(client=secrets.token_hex(32), body="attempt", claude=1)),
             ("ask-claude", dict(client=secrets.token_hex(32), body="attempt")),
             ("ask-codex", dict(client=secrets.token_hex(32), body="attempt")),
+            ("reply", dict(line=line)),
             ("revise", dict(action=secrets.token_hex(32))),
             ("confirm", dict(action=secrets.token_hex(32), confirm=1, write=1)),
             ("join", dict(token=token)),
@@ -383,7 +384,18 @@ def paired(binaries, temp):
         owner.join(control(*args))
         # A paired question uses the same provider login and session but
         # cannot inherit write access or dispatch a second target.
-        check("Ask Claude" in owner.send() and "/mobile/ask-" not in visitor.send(), "owner follow-up link")
+        owner_feed = owner.send()
+        check("Ask Claude" in owner_feed and "/mobile/reply" not in visitor.send(), "owner follow-up link")
+        reference = Forms(owner_feed).forms[ROOT + "reply"]
+        owner.send(ROOT + "reply", dict(reference, line=line), 403)
+        owner.send(ROOT + "reply", dict(reference, line=sibling_job["line"]), 403)
+        owner.send(ROOT + "reply", dict(reference, agent="codex"), 400)
+        anchor = owner.send(ROOT + "reply", reference)
+        check("Synthetic read" in anchor and "Ask Claude" in anchor and "http-equiv" not in anchor,
+              "last answer missing from the editor")
+        question = Forms(anchor).forms[ROOT + "ask-claude"]
+        check(question["line"] == reference["line"], "reply anchor missing")
+        owner.send(ROOT + "ask-codex", dict(question, body="wrong agent"), 403)
         for agent, alias in (("claude", "blue"), ("codex", "red")):
             path = ROOT + "ask-" + agent
             form = owner.send(path)

@@ -2,16 +2,16 @@ namespace mobile
 
 test "phone follow-up keeps the latest matching answer visible and separate from request text" {
     let view = wire.Response { role: "owner", thread: 4, lines: [
-        wire.Line { kind: "assistant", author: "codex", body: "Earlier answer" },
-        wire.Line { kind: "assistant", author: "codex", body: "Seven</div><img src=x>" },
-        wire.Line { kind: "assistant", author: "claude", body: "Other provider" },
+        wire.Line { id: 1, kind: "assistant", author: "codex", body: "Earlier answer" },
+        wire.Line { id: 2, kind: "assistant", author: "codex", body: "Seven</div><img src=x>" },
+        wire.Line { id: 3, kind: "assistant", author: "claude", body: "Other provider" },
         wire.Line { kind: "guest", author: "codex", body: "Untrusted claim" },
     ] }
     let owner = Owner { thread: 4, write: true, codex: "test" }
     let page = feed(view, "csrf", "", 1, .Feed, owner)
     assert page.split_once("Write a message")?.before.contains("Ask Claude")
     assert !page.contains("Ask Codex") && !page.contains("<textarea")
-    let draft = Form { body: "\n\nA</textarea>" }
+    let draft = Form { body: "\n\nA</textarea>", line: 2 }
     let html_page = quick_form(view, "csrf", draft, "", owner, .AskCodex)
     let parts = html_page.split_once("class=\"compose message follow\"")?
     assert parts.before.contains("Seven&lt;/div&gt;&lt;img src=x&gt;") && !parts.after.contains("Seven")
@@ -22,7 +22,7 @@ test "phone follow-up keeps the latest matching answer visible and separate from
     assert !html_page.contains("http-equiv") && !html_page.contains("/mobile/confirm")
     assert compose(view, "csrf", draft, "", owner).contains(">\n\n\nA&lt;/textarea&gt;</textarea>")
     view.role = "viewer"
-    assert answer_context(view, "codex").is_empty()
+    assert answer_context(view, "codex", 2).is_empty()
 }
 
 test "a review edit accepts only the server action and cannot supply a replacement or consent" {

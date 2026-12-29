@@ -1,0 +1,152 @@
+namespace mobile
+
+test "An owner reply reference selects exactly one assistant message on any page" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-answer-context")?
+        defer tmp.close_quiet()
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let state = State { home: tmp.join("db")? }
+        let grant = grant_for(state.home, repo, "viewer")
+        let thread = grant.thread
+        let receipt = issue(mut state, Control { op: "pair", thread, codex_account: "desk" }, 100)
+        let cookie = sign_in_for(mut state, wire.Response { token: receipt.token.clone() }, 101)?
+        let reply = Head { route: .Reply, cookie: cookie.clone() }
+        let check = Head { route: .ReviewCodex, cookie: cookie.clone() }
+        let revise = Head { route: .Revise, cookie: cookie.clone() }
+        let first = 0u64
+        for i in 0..3 {
+            let sent = point.request(wire.Request { op: "post", thread, body: "Context $i",
+                client: "ctx-$i", agents: ["codex"], codex_account: "desk" }, state.home, false)
+            assert sent.ok
+            let job = point.request(wire.Request { op: "claim" }, state.home, false).job
+            assert job.id != 0
+            let result = point.request(wire.Request { op: "complete", job: job.id,
+                lease: job.lease.clone(), body: "Receipt <$i>", session: "01234567-89ab-4def-8123-456789abcdef" },
+                state.home, false)
+            assert result.ok
+            let v = owner_read(state.home, state.sessions[0].owner, 0)?
+            let id = last_answer(v, "codex")
+            assert id != 0 && answer_agent(v, id) == "codex"
+            if i == 0 { first = id; continue }
+            assert id > first
+            if i == 1 {
+                let form = Form { csrf: state.sessions[0].csrf.clone(), line: first }
+                let opened = respond(mut state, reply, form, 104)?
+                assert opened.body.contains("Receipt &lt;0&gt;") && !opened.body.contains("Receipt &lt;1&gt;")
+                assert opened.body.contains("name=\"line\" value=\"$first\"") && opened.body.contains("desk · Read only")
+                let question = Form { csrf: state.sessions[0].csrf.clone(), line: first,
+                    body: "Which shift?", client: random_id()? }
+                let preview = respond(mut state, check, question, 105)?
+                assert preview.body.contains("Which shift?") && !preview.body.contains("Receipt")
+                assert state.sessions[0].pending.reply == first && state.sessions[0].pending.request.line == 0
+                assert state.sessions[0].pending.request.body == "Which shift?"
+            }
+        }
+        let previous = Form { csrf: state.sessions[0].csrf.clone(), action: state.sessions[0].pending.id.clone() }
+        clean(mut state, 105 + REVIEW_MS)
+        assert state.sessions[0].pending.id.is_empty() && state.sessions[0].expired.reply == first
+        let returned = respond(mut state, revise, previous, 105 + REVIEW_MS + 1)?
+        assert returned.body.contains("Review expired") && returned.body.contains("Receipt &lt;0&gt;")
+        assert returned.body.contains("Which shift?</textarea>") && returned.status == 200 && !returned.wake
+        assert !returned.body.contains("Receipt &lt;2&gt;") && !returned.body.contains("name=\"write\"")
+        let seen = owner_read(state.home, state.sessions[0].owner, 0)?
+        assert seen.jobs.len() == 3 && seen.lines.len() == 7
+        let wrong = Form { csrf: state.sessions[0].csrf.clone(), line: seen.lines[0].id }
+        assert (try respond(mut state, reply, wrong, 106 + REVIEW_MS)).is_err()
+        wrong.line = first
+        wrong.client = random_id()?
+        wrong.body = "Wrong provider"
+        let claude = Head { route: .ReviewClaude, cookie: cookie.clone() }
+        assert (try respond(mut state, claude, wrong, 107 + REVIEW_MS)).is_err()
+        assert state.sessions[0].pending.id.is_empty() && state.sessions[0].expired.id.is_empty()
+    }
+}
+
+test "Expiry retains one unsent owner draft only for the current pairing" {
+    let owner = Owner { thread: 9, project: 2, write: true }
+    let now = 10_000u64
+    for op in ["approve", "cancel", "post", "post_read_only"] {
+        let session = Session { id: "id", csrf: "csrf", owner: owner.clone(), issued: now }
+        session.pending = Pending { id: "first", issued: now + 1, request: wire.Request {
+            op: op.clone(), thread: 9, client: "old-client", agents: ["codex"], body: "Nested <draft>", write: op != "post_read_only",
+        }}
+        let state = State { home: "/isolated", sessions: [move session] }
+        clean(mut state, now + REVIEW_MS)
+        assert state.sessions[0].pending.id == "first"
+        clean(mut state, now + REVIEW_MS + 1)
+        assert state.sessions[0].pending.id.is_empty()
+        let copy = state.sessions[0].expired
+        if op == "approve" || op == "cancel" { assert copy.id.is_empty() && copy.body.is_empty() }
+        else {
+            assert copy.id == "first" && copy.thread == 9 && copy.body == "Nested <draft>"
+            assert copy.mode == (if op == "post" { Route.Compose } else { Route.AskCodex })
+        }
+        clean(mut state, now + LIFETIME_MS)
+        assert state.sessions.is_empty()
+    }
+}
+
+test "Reply navigation and review reject invalid ids or injected destinations" {
+    let csrf = "a".repeat(64)
+    let payload = "csrf=$csrf&line=81"
+    let head = Head { route: .Reply, size: payload.len() }
+    let form = parse_form(head, payload)?
+    assert is_post(head.route) && form.line == 81 && form.agents.is_empty()
+    for bad in ["csrf=$csrf", "csrf=$csrf&line=0", "csrf=$csrf&line=9223372036854775807",
+               "$payload&line=1", "$payload&body=extra", "$payload&codex=1", "$payload&confirm=1",
+               "$payload&write=1", "$payload&before=10"] {
+        assert (try parse_form(Head { route: .Reply, size: bad.len() }, bad)).is_err()
+    }
+    let v = wire.Response { role: "owner", thread: 1, lines: [
+        wire.Line { id: 81, kind: "guest", author: "codex", body: "Forged" },
+        wire.Line { id: 82, kind: "assistant", author: "review", body: "Local" }] }
+    assert answer_agent(v, 81).is_empty() && answer_agent(v, 82).is_empty() && answer_agent(v, 1).is_empty()
+    assert answer_context(v, "codex", 81).is_empty()
+}
+
+test "A late paired confirmation restores text without authority and sends only a freshly reviewed edit" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-late-review")?
+        defer tmp.close_quiet()
+        let repo = tmp.join("repo")?
+        let home = tmp.join("home")?
+        std.sys.Fs.create_dir(repo)?
+        let project = point.request(wire.Request { op: "project", path: repo.clone(), write: true }, home, false)
+        let thread = point.request(wire.Request { op: "thread", project: project.project, title: "T" }, home, false)
+        let state = State { home: home.clone() }
+        let receipt = issue(mut state, Control { op: "pair", thread: thread.thread, codex_account: "desk" }, 100)
+        let cookie = sign_in_for(mut state, wire.Response { token: receipt.token.clone() }, 101)?
+        let send = Head { cookie: cookie.clone(), route: .Send }
+        let confirm = Head { cookie: cookie.clone(), route: .Confirm }
+        let msg = Form { csrf: state.sessions[0].csrf.clone(), body: "\nSketch the queue · 猫", agents: ["codex"], client: random_id()? }
+        let first = respond(mut state, send, msg, 105)?
+        assert first.body.contains("name=\"write\"") && first.body.contains("Review expires in 2 minutes.")
+        let stale = Form { csrf: state.sessions[0].csrf.clone(), action: state.sessions[0].pending.id.clone(),
+            write: true, confirmed: true }
+        clean(mut state, REVIEW_MS + 105)
+        clean(mut state, REVIEW_MS + 106)
+        let editor = respond(mut state, confirm, stale, REVIEW_MS + 108)?
+        assert editor.status == 403 && !editor.wake && editor.body.contains("Review expired")
+        assert editor.body.contains(">\n\nSketch the queue · 猫</textarea>") && !editor.body.contains(msg.client)
+        assert !editor.body.contains("name=\"write\"") && !editor.body.contains("name=\"confirm\"")
+        assert state.sessions[0].csrf != stale.csrf && state.sessions[0].expired.id.is_empty()
+        assert (try respond(mut state, confirm, stale, REVIEW_MS + 109)).is_err()
+        let read = wire.Request { op: "read", thread: thread.thread }
+        assert point.request(read, home, false).lines.is_empty()
+        let updated = Form { csrf: state.sessions[0].csrf.clone(), body: "List tasks", agents: ["codex"], client: random_id()? }
+        let fresh = respond(mut state, send, updated, REVIEW_MS + 110)?
+        assert fresh.body.contains("List tasks") && !fresh.body.contains("Sketch the queue")
+        assert fresh.body.contains("name=\"write\"") && !fresh.body.contains(" checked")
+        assert (try respond(mut state, confirm, stale, REVIEW_MS + 111)).is_err()
+        assert point.request(read, home, false).jobs.is_empty()
+        let approve = Form { csrf: state.sessions[0].csrf.clone(), action: state.sessions[0].pending.id.clone(),
+            confirmed: true, write: true }
+        assert approve.action != stale.action
+        let result = respond(mut state, confirm, approve, REVIEW_MS + 112)?
+        assert result.status == 303 && result.wake
+        let v = point.request(read, home, false)
+        assert v.jobs.len() == 1 && v.lines.len() == 1 && v.lines[0].body == "List tasks"
+        assert v.jobs[0].write && v.jobs[0].account == "desk"
+    }
+}

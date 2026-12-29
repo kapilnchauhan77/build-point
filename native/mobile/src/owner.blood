@@ -8,6 +8,7 @@ priv const REVIEW_MS: u64 = 120_000
 priv struct Pending {
     id: str = ""
     issued: u64 = 0
+    reply: u64 = 0
     request: wire.Request = wire.Request {}
     job: wire.Job = wire.Job {}
     author: str = ""
@@ -52,6 +53,8 @@ priv fn proposal(scope: Owner, view: wire.Response, route: Route, form: Form, no
     -> Pending needs { std.sys.Random } fails { Problem } {
     let pending = Pending { id: random_id()?, issued: now }
     if quick_review(route) {
+        if form.line != 0 && answer_agent(view, form.line) != quick_agent(route) { fail .Forbidden }
+        pending.reply = form.line
         if !opaque(form.client) || !form.agents.is_empty() || form.write || form.body.trim().is_empty() ||
             form.body.len() > wire.PROMPT_LIMIT { fail .Bad }
         let q = wire.Request { op: "post_read_only", thread: scope.thread, body: form.body.clone(),
@@ -89,8 +92,17 @@ priv fn proposal(scope: Owner, view: wire.Response, route: Route, form: Form, no
 
 priv fn confirm(home: str, view: wire.Response, mut session: Session, form: Form, route: Route, now: u64)
     -> Page needs { point.Access } fails { Problem } {
-    let pending = session.pending.clone()
-    session.pending = Pending {}
+    let pending = std.mem.replace(mut session.pending, Pending {})
+    let expired = std.mem.replace(mut session.expired, ReviewText {})
+    if pending.id.is_empty() && !expired.id.is_empty() && expired.id == form.action {
+        if route == .Discard { return Page { status: 303 } }
+        if route != .Revise && route != .Confirm { fail .Forbidden }
+        let page = edit_review(view, session, expired, form.action, true)?
+        // A late confirmation is still forbidden. Render the editor with a
+        // fresh nonce so the user never has to recover the text from memory.
+        if route == .Confirm { page.status = 403 }
+        return page
+    }
     if pending.id.is_empty() || pending.id != form.action || pending.issued > now ||
         now - pending.issued >= REVIEW_MS { fail .Forbidden }
     let back_to_tasks = pending.request.op == "cancel"
@@ -99,17 +111,8 @@ priv fn confirm(home: str, view: wire.Response, mut session: Session, form: Form
     // Consume this exact server-side review. Re-entering the composer mints
     // a new client id and never carries a permission checkbox or approval.
     if route == .Revise {
-        if q.thread != session.owner.thread || form.confirmed || form.write { fail .Forbidden }
-        let draft = Form { client: random_id()?, body: q.body.clone() }
-        if q.op == "post_read_only" && q.agents.len() == 1 && !q.write {
-            let ask = match q.agents[0] {
-                "claude" => Route.AskClaude, "codex" => Route.AskCodex, _ => fail .Forbidden,
-            }
-            return Page { body: quick_form(view, session.csrf, draft, "", session.owner, ask) }
-        }
-        if q.op != "post" { fail .Forbidden }
-        draft.agents = q.agents.clone()
-        return Page { body: compose(view, session.csrf, draft, "", session.owner) }
+        if form.confirmed || form.write { fail .Forbidden }
+        return edit_review(view, session, review_text(pending, session.owner), form.action, false)?
     }
     if route != .Confirm { fail .Forbidden }
     if !form.confirmed || q.write != form.write || q.thread != session.owner.thread { fail .Forbidden }
@@ -136,10 +139,11 @@ priv fn owner_page(home: str, mut session: Session, route: Route, form: Form, no
     -> Page needs { point.Access } fails { Problem } {
     let scope = session.owner.clone()
     if !session.token.is_empty() || scope.thread == 0 { fail .Forbidden }
-    let before = if route == .Review { form.line + 1 } else { form.before }
+    let before = review_page_end(session, route, form)
     let view = owner_read(home, scope, before) catch {
         Problem.Archived => {
             session.pending = Pending {}
+            session.expired = ReviewText {}
             session.notice = ""
             session.wake_failed = false
             if is_post(route) {
@@ -165,7 +169,15 @@ priv fn owner_page(home: str, mut session: Session, route: Route, form: Form, no
             return Page { body: compose(view, session.csrf, Form { client: random_id()? }, "", scope) }
         },
         .AskCodex | .AskClaude => {
-            return Page { body: quick_form(view, session.csrf, Form { client: random_id()? }, "", scope, route) }
+            let draft = Form { client: random_id()?, line: last_answer(view, quick_agent(route)) }
+            return Page { body: quick_form(view, session.csrf, draft, "", scope, route) }
+        },
+        .Reply => {
+            let ask = match answer_agent(view, form.line) {
+                "codex" => Route.AskCodex, "claude" => Route.AskClaude, _ => fail .Forbidden,
+            }
+            let draft = Form { client: random_id()?, line: form.line }
+            return Page { body: quick_form(view, session.csrf, draft, "", scope, ask) }
         },
         .Confirm | .Discard | .Revise => {
             session.csrf = random_id()?
@@ -176,6 +188,7 @@ priv fn owner_page(home: str, mut session: Session, route: Route, form: Form, no
     }
     session.csrf = random_id()?
     session.pending = Pending {}
+    session.expired = ReviewText {}
     if (route == .Send || quick_review(route)) && (form.body.len() > wire.PROMPT_LIMIT || form.body.trim().is_empty()) {
         let warning = "Enter a message of up to 64 KiB."
         if quick_review(route) {

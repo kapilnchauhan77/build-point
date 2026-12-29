@@ -1,0 +1,48 @@
+namespace mobile
+
+// This is the text of an owner draft, never a capability to start a job.
+// Keep at most one in the active paired session. The old client identifier,
+// account grants, permission flags and complete dispatch request are dropped.
+priv struct ReviewText {
+    id: str = ""
+    thread: u64 = 0
+    body: str = ""
+    agents: Vec<str> = []
+    mode: Route = .Compose
+    reply: u64 = 0
+}
+
+priv fn review_text(pending: Pending, owner: Owner) -> ReviewText {
+    let q = pending.request
+    if pending.id.is_empty() || owner.thread == 0 || q.thread != owner.thread ||
+        q.body.is_empty() || q.body.len() > wire.PROMPT_LIMIT { return ReviewText {} }
+    if q.op == "post_read_only" && !q.write && q.agents.len() == 1 {
+        let mode = match q.agents[0] {
+            "claude" => Route.AskClaude, "codex" => Route.AskCodex, _ => return ReviewText {},
+        }
+        return ReviewText { id: pending.id.clone(), thread: owner.thread,
+            body: q.body.clone(), mode, reply: pending.reply }
+    }
+    if q.op != "post" || q.agents.is_empty() { return ReviewText {} }
+    ReviewText { id: pending.id.clone(), thread: owner.thread, body: q.body.clone(), agents: q.agents.clone() }
+}
+
+priv fn edit_review(view: wire.Response, session: Session, copy: ReviewText, action: str, timed_out: bool)
+    -> Page needs { std.sys.Random } fails { Problem } {
+    if copy.id.is_empty() || copy.id != action || copy.thread != session.owner.thread ||
+        view.thread != copy.thread || view.role != "owner" { fail .Forbidden }
+    let draft = Form { client: random_id()?, body: copy.body.clone(), agents: copy.agents.clone(), line: copy.reply }
+    let note = if timed_out { "Review expired. Nothing was sent. Check your draft and review it again." } else { "" }
+    if copy.mode == .Compose { return Page { body: compose(view, session.csrf, draft, note, session.owner) } }
+    if copy.mode != .AskClaude && copy.mode != .AskCodex { fail .Forbidden }
+    if copy.reply != 0 && answer_agent(view, copy.reply) != quick_agent(copy.mode) { fail .Forbidden }
+    Page { body: quick_form(view, session.csrf, draft, note, session.owner, copy.mode) }
+}
+
+priv fn review_page_end(session: Session, route: Route, form: Form) -> u64 {
+    let id = if route == .Review || route == .Reply || quick_review(route) { form.line }
+        else if route == .Revise && !session.pending.id.is_empty() { session.pending.reply }
+        else if pending_route(route) && session.pending.id.is_empty() { session.expired.reply }
+        else { 0u64 }
+    if id != 0 { id + 1 } else { form.before }
+}
