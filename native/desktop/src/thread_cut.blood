@@ -7,7 +7,7 @@ priv struct ThreadCut {
     ticket: u64 = 0
     project: u64 = 0
     body: str = ""
-    blank: Option<u64> = .None
+    empty_line: Option<u64> = .None
 }
 
 // Deleting the LF left by a whole-line cut is part of the same operation.
@@ -16,7 +16,7 @@ priv fn delete_prompt_span(mut s: State, span: ui.FieldSelection) {
     let pos = span.start()
     let old_len = s.draft.len()
     let range = s.editor.range
-    if s.editor.cut.blank != .Some(pos) || span.end() != pos + 1 ||
+    if s.editor.cut.empty_line != .Some(range.caret) || span.end() != pos + 1 ||
         pos >= old_len || s.draft.byte(pos) != 10 || !range.empty() ||
         (range.caret != pos && range.caret != pos + 1) || !cut_available(s) {
         compose_replace(mut s, span, "")
@@ -25,7 +25,7 @@ priv fn delete_prompt_span(mut s: State, span: ui.FieldSelection) {
     let cut = std.mem.replace(mut s.editor.cut, ThreadCut {})
     compose_replace(mut s, span, "")
     if s.draft.len() + 1 != old_len { return }
-    cut.blank = .None
+    cut.empty_line = .None
     cut.ticket = s.editor.revision
     s.editor.cut = move cut
     let n = s.editor.history.cursor
@@ -73,16 +73,17 @@ priv fn remove_cut(mut s: State, thread: u64, span: ui.FieldSelection) {
     if local && !body.trim().is_empty() {
         s.editor.cut = ThreadCut { project: s.project, ticket: s.editor.revision, body: move body }
         let at = span.start()
-        if !s.editor.cut.body.ends_with("\n") && (at == 0 || s.draft.byte(at-1) == 10) {
-            if at < s.draft.len() && s.draft.byte(at) == 10 { s.editor.cut.blank = .Some(at) }
-            else if at == s.draft.len() && at > 0 { s.editor.cut.blank = .Some(at-1) }
+        if !s.editor.cut.body.ends_with("\n") && (at == 0 || s.draft.byte(at-1) == 10) &&
+            (at == s.draft.len() || s.draft.byte(at) == 10) {
+            // Backspace removes the preceding LF. Delete removes the next.
+            s.editor.cut.empty_line = .Some(at)
         }
     }
 }
 
 priv fn cut_available(s: State) -> bool {
     let cut = s.editor.cut
-    !cut.body.is_empty() && cut.project == s.project && cut.ticket != 0 &&
+    !cut.body.is_empty() && cut.project == s.project && cut.ticket != 0 && s.editor.doc.text() == s.draft &&
         !guest(s) && s.remote.is_empty() && can_post(s) && !s.ended &&
         s.editor.issue == .None && s.editor.marked.is_empty() && !draft_finding(s) &&
         !s.nav.search && !context_open(s) && s.held.is_empty() &&

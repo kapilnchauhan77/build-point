@@ -114,6 +114,15 @@ priv fn compose_range(s: State) -> ui.FieldSelection {
     ui.FieldSelection { anchor: s.draft.len(), caret: s.draft.len() }
 }
 
+// Restored drafts can arrive before the input field opens. Initialize once
+// for ordinary editing, Find and quotes without dropping the local label.
+priv fn ensure_prompt_document(mut s: State) {
+    if s.editor.doc.text() == s.draft { return }
+    let range = ui.FieldSelection { anchor: s.draft.len(), caret: s.draft.len() }
+    s.editor = Composer { doc: draft_document(s.draft.clone()), issue: s.editor.issue, revision: s.editor.revision,
+        range, side_note: s.editor.side_note }
+}
+
 priv fn compose_sync(mut s: State, delta: ui.doc.EditDelta) {
     s.editor.replacement = SnippetPair {}
     s.editor.cut = ThreadCut {}
@@ -274,10 +283,7 @@ priv fn compose_edit(mut s: State, thread: u64, move edit: ComposeEdit) {
     if edit is .NoText { reject_edit(mut s, .NoText); return }
     if !(edit is .Blur) { s.passage = Passage {} }
     let sel = compose_range(s)
-    if s.editor.doc.text() != s.draft {
-        s.editor = Composer { doc: draft_document(s.draft.clone()), issue: s.editor.issue, revision: s.editor.revision,
-            range: sel, side_note: s.editor.side_note }
-    }
+    ensure_prompt_document(mut s)
     if edit is .Release { s.editor.dragging = false; return }
     if edit is .Scroll { top, wheel } {
         s.editor.first = top
@@ -446,7 +452,10 @@ priv fn compose_key(s: State, layout: ComposeLayout, key: ui.KeyIn, mods: ui.Mod
     if !std.os.macos() && !mods.ctrl && !mods.opt {
         if key is .Insert && mods.shift && !mods.cmd { return if repeat { .Take } else { compose_reply(s, .Paste) } }
         if key is .Insert && mods.cmd && !mods.shift { return compose_reply(s, .Copy) }
-        if key is .Delete && mods.shift && !mods.cmd && !sel.empty() { return compose_reply(s, .Cut) }
+        if key is .Delete && mods.shift && !mods.cmd {
+            if repeat { return .Take }
+            if !sel.empty() { return compose_reply(s, .Cut) }
+        }
     }
     if key is .Space && !mods.cmd && !mods.ctrl && !mods.opt { return compose_reply(s, .Type { text: " ", when }) }
     if key is .Escape && !sel.empty() { return compose_move(s, layout, sel.caret, false) }
@@ -477,7 +486,7 @@ priv fn compose_key(s: State, layout: ComposeLayout, key: ui.KeyIn, mods: ui.Mod
         .SelectAll => compose_reply(s, .Move { selection: ui.FieldSelection { caret: s.draft.len() },
             trailing: false, preferred: -1.0, dragging: false }),
         .Copy => compose_reply(s, .Copy),
-        .Cut => compose_reply(s, .Cut),
+        .Cut => if repeat { .Take } else { compose_reply(s, .Cut) },
         .Paste => if repeat { .Take } else { compose_reply(s, .Paste) },
         .Undo => compose_reply(s, .Undo),
         .Redo => compose_reply(s, .Redo),

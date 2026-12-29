@@ -33,7 +33,7 @@ priv fn paste_prompt(mut s: State, thread: u64, text: str) {
     s.editor.replacement = SnippetPair {}
     compose_edit(mut s, thread, .Insert(text.clone()))
     if !show || !wire.valid_literal(before) || before == text || s.editor.issue != .None ||
-        s.draft.len() != prior - n + text.len() || s.editor.pin.message != 0 ||
+        s.draft.len() != prior - n + text.len() || s.editor.pin.until > s.editor.pin.from ||
         slice_text(s.draft, pick.start(), pick.start() + text.len()) != text { return }
     s.editor.replacement = SnippetPair { before: move before, after: text.clone(), replaced: true, visit: current_visit(s) }
 }
@@ -101,7 +101,8 @@ priv fn snippet_pair(s: State) -> Option<SnippetPair> {
     if s.editor.replacement.replaced {
         if s.page != .Chat || s.expanded_draft || s.ended || !s.live || !can_post(s) ||
             guest(s) || !s.remote.is_empty() || context_open(s) || s.lookup.open || draft_finding(s) ||
-            s.snapshot.thread != s.thread || s.editor.replacement.visit != current_visit(s) { return .None }
+            s.snapshot.thread != s.thread || s.editor.replacement.visit != current_visit(s) ||
+            s.editor.doc.text() != s.draft { return .None }
         return .Some(s.editor.replacement.clone())
     }
     let pin = s.editor.pin

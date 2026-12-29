@@ -1,5 +1,17 @@
 namespace studio
 
+test "paste comparison • a previously copied example cannot hide an unrelated replacement" {
+    let s = snippet_session()
+    compose_edit(mut s, 3, .Insert("Read here."))
+    s.editor.range = ui.FieldSelection { anchor: 5, caret: 9 }
+    assert s.editor.pin.message == 29 && s.editor.pin.until == 0
+    paste_prompt(mut s, 3, "there")
+    let .Some(pair) = snippet_pair(s) else { assert false; return }
+    assert pair.replaced && pair.before == "here" && pair.after == "there"
+    event(mut s, .Quote(29))
+    assert snippet_pair(s).is_none() && s.draft.ends_with("Read there.")
+}
+
 test "paste comparison • replacing a phrase only shows the confirmed local edit and Undo clears it" {
     let s = State { thread: 3, project: 7, live: true }
     s.snapshot = wire.Response { thread: 3, project: 7, role: "owner" }

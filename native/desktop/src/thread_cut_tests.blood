@@ -1,5 +1,49 @@
 namespace studio
 
+test "thread cut • holding the cut key cannot clear the offer or delete the following line" {
+    provide { ui.WindowHost } {
+        let s = sample_cut()
+        let v = ui.View.empty<Msg>(700.0, 500.0)
+        let layout = compose_size(s, mut v, 660.0, 5)
+        for legacy in [false, true] {
+            if legacy && std.os.macos() { continue }
+            let key: ui.KeyIn = if legacy { .Delete } else { .Char('x') }
+            let result = compose_input(s, layout, ui.InputEvent {
+                kind: .Key { key, repeat: true }, x: 0.0, y: 0.0,
+                rect: ui.Rect.new(0.0, 0.0, 660.0, layout.height), mods: ui.Mods { cmd: !legacy, shift: legacy }, time_ns: 0,
+            })
+            assert result is .Take
+        }
+    }
+}
+
+test "thread cut • Backspace can remove the same empty middle row as Delete, just once" {
+    let s = State { project: 8, thread: 4 }
+    compose_edit(mut s, 4, .Insert("Intro\nPrivate\nNext"))
+    let pick = ui.FieldSelection { anchor: 6, caret: 13 }
+    remove_cut(mut s, 4, pick)
+    let old = s.editor.cut.ticket
+    compose_edit(mut s, 4, .Delete { span: ui.FieldSelection { anchor: 6, caret: 5 } })
+    assert s.draft == "Intro\nNext" && cut_available(s) && s.editor.cut.body == "Private"
+    event(mut s, .UseCut { thread: 4, ticket: old })
+    assert s.pending.op.is_empty()
+    compose_edit(mut s, 4, .Undo)
+    assert s.draft == "Intro\nPrivate\nNext" && s.editor.range.anchor == 6 && s.editor.range.caret == 13
+    compose_edit(mut s, 4, .Redo)
+    assert s.draft == "Intro\nNext" && !cut_available(s)
+}
+
+test "thread cut • quoting a message invalidates a pending cut offer" {
+    let s = sample_cut()
+    let ticket = s.editor.cut.ticket
+    s.snapshot.lines = [wire.Line { id: 23, author: "Lee", kind: "guest", body: "Later" }]
+    event(mut s, .Quote(23))
+    assert s.draft.starts_with("> Lee") && !cut_available(s)
+    event(mut s, .NewThread(8))
+    event(mut s, .UseCut { thread: 4, ticket })
+    assert s.pending.op.is_empty()
+}
+
 test "thread cut • remove just the empty line and open a named or automatic private draft" {
     for prefix in ["", "Intro\n"] {
         for suffix in ["\nMore", ""] {
@@ -26,6 +70,9 @@ test "thread cut • remove just the empty line and open a named or automatic pr
             assert receive(mut s, q, wire.Response { ok: true, project: 8, thread: 7, draft_version: 1 }, 10)
             let note = wire.Thread { id: 7, project: 8, title: "Side note 1" }
             assert draft_caption(s, note) == phrase
+            event(mut s, draft_cmd(7, .Open))
+            assert draft_finding(s) && draft_caption(s, note) == phrase
+            event(mut s, draft_cmd(7, .Close))
             compose_edit(mut s, 7, .Insert("\nOther notes"))
             assert draft_caption(s, note) == phrase
             switch_to(mut s, 8, 4)

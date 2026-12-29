@@ -188,9 +188,9 @@ priv fn append_context(mut s: State) {
         s.notice = "The draft won’t fit. Choose Copy and paste a shorter passage."
         return
     }
-    if !s.draft.is_empty() { s.draft = "${s.draft}\n\n" }
-    s.draft = "${s.draft}$context"
-    s.client = ""
+    let addition = if s.draft.is_empty() { move context } else { "\n\n$context" }
+    let end = s.draft.len()
+    if !insert_prompt_context(mut s, addition, end) { return }
     show(mut s, .Chat)
 }
 

@@ -1,5 +1,25 @@
 namespace studio
 
+test "thread cut • whole message quotes and tool context remain independently undoable" {
+    let s = State { project: 2, thread: 5 }
+    s.snapshot = wire.Response { project: 2, thread: 5, lines: [
+        wire.Line { id: 3, author: "Alex", kind: "guest", body: "Review this" },
+    ] }
+    compose_edit(mut s, 5, .Insert("Check this."))
+    event(mut s, .Quote(3))
+    let quoted = "> Alex\n> Review this\n\nCheck this."
+    assert s.draft == quoted
+    s.aux.preview = "Two\nRows"
+    append_context(mut s)
+    assert s.draft == "$quoted\n\nTwo\nRows"
+    compose_edit(mut s, 5, .Undo)
+    assert s.draft == quoted
+    compose_edit(mut s, 5, .Undo)
+    assert s.draft == "Check this."
+    compose_edit(mut s, 5, .Undo)
+    assert s.draft.is_empty() && s.pending.op.is_empty()
+}
+
 test "quote keeps attribution, draft text and the exact consented message" {
     let s = State { thread: 5, draft: "Check this.", client: "stale", instance: "sender", reload: false }
     s.snapshot = wire.Response { thread: 5, lines: [

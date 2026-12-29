@@ -35,14 +35,7 @@ priv fn use_passage(mut s: State, quote: bool) {
             return
         }
         // Put the selection before the draft as a single undoable operation.
-        let new_caret = prefix.len() + s.draft.len()
-        if s.editor.doc.text() != s.draft {
-            s.editor = Composer { doc: draft_document(s.draft.clone()), issue: s.editor.issue, revision: s.editor.revision }
-        }
-        compose_replace(mut s, ui.FieldSelection {}, prefix)
-        s.editor.range = ui.FieldSelection { anchor: new_caret, caret: new_caret }
-        s.editor.scroll = false
-        s.passage = Passage {}
+        if !insert_prompt_context(mut s, prefix, 0) { return }
         s.notice = ""
         return
     }

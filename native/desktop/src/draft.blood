@@ -1,5 +1,19 @@
 namespace studio
 
+// Quotes and tool excerpts are single edits. Always use the same document
+// as typing so Undo, cut offers and paste comparisons agree on its content.
+priv fn insert_prompt_context(mut s: State, text: str, at: u64) -> bool {
+    ensure_prompt_document(mut s)
+    let rev = s.editor.doc.rev()
+    compose_replace(mut s, ui.FieldSelection { anchor: at, caret: at }, text)
+    if rev == s.editor.doc.rev() { return false }
+    s.editor.revision += 1
+    s.editor.range = ui.FieldSelection { anchor: s.draft.len(), caret: s.draft.len() }
+    s.editor.scroll = false
+    s.passage = Passage {}
+    true
+}
+
 // Share a specific result across providers, accounts and participants. Reuse
 // the normal editable draft and receipt mechanism. Never send on selection.
 priv fn quote_message(mut s: State, id: u64) {
@@ -16,8 +30,7 @@ priv fn quote_message(mut s: State, id: u64) {
             s.notice = "The quote won’t fit. Copy a shorter passage into your draft."
             return
         }
-        s.draft = "$quote${s.draft}"
-        s.client = ""
+        if !insert_prompt_context(mut s, quote, 0) { return }
         show(mut s, .Chat)
         s.notice = "Quote added to your draft. Add instructions or choose an agent."
         return
