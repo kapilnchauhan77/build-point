@@ -142,9 +142,23 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) needs {
     }
     let returning = body >= 144.0 && return_available(s)
     if returning { body -= if small { 35.0 } else { 39.0 } }
-    let recent = if !can_return_file(s) || body < 122.0 { 0.0 }
+    let recent: f32 = if !can_return_file(s) || body < 122.0 { 0.0 }
         else if body >= 286.0 || (s.page == .Checks && small && body >= 264.0) { 145.0 } else { 39.0 }
-    body -= recent
+    let previous = 0.0f32
+    if recent > 0.0 && s.page == .Chat && s.recent_file.persisted && body >= 164.0 {
+        // Spend spare header width on saved source names, retaining space for
+        // the thread title even while the clipboard acknowledgement is shown.
+        let room = body - if small { 84.0 } else { 108.0 }
+        let font = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+        let want = v.measure_text("Reopen ${saved_file_target(s.recent_file)}", font) + 26.0
+        recent = std.num.min(room, std.num.min(230.0, std.num.max(126.0, want)))
+        if room >= 214.0 && saved_file_pair(s) {
+            let second = v.measure_text(saved_file_target(s.alternate_file), font) + 26.0
+            recent = std.num.min(recent, room - 88.0)
+            previous = std.num.min(room - recent, std.num.min(184.0, std.num.max(88.0, second)))
+        }
+    }
+    body -= recent + previous
     let other = other_file(s)
     let switch_width = if other.is_none() { 0.0 } else if body >= 280.0 { 150.0 } else if small { 35.0 } else { 39.0 }
     body -= switch_width
@@ -164,6 +178,7 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) needs {
         let room = if !copied { body } else if full { body - 85.0 } else { body - 24.0 }
         heading_area(s, mut v, room)
         if recent > 0.0 { file_visit_button(s, mut v, recent) }
+        if previous > 0.0 { saved_file_button(mut v, s.alternate_file, previous, false) }
         if other is .Some(mark) { switch_file_button(s, mut v, mark, switch_width) }
         gap(mut v, "gap")
         if copied {

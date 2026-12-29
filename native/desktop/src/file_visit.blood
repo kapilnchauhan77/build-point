@@ -31,6 +31,8 @@ priv fn visit_content(b: CodeBuffer) -> str {
 }
 
 priv fn file_visit_scope(s: State, mark: FileVisit) -> bool {
+    if mark.persisted && (!source_owner(s) || s.source_memory.visit != mark.visit ||
+        !s.source_memory.saved || s.source_memory.clear || s.source_memory.revision.is_empty()) { return false }
     mark.serial != 0 && !mark.path.is_empty() && !s.ended && !guest(s) && s.remote.is_empty() &&
         !s.deferred_archive && s.thread != 0 && mark.owner == s.me && current_visit(s) == mark.visit &&
         !mark.folder.is_empty() && mark.folder == current_folder(s) && active_visit(s.catalog, mark.visit) &&
@@ -86,14 +88,22 @@ priv fn can_return_file(s: State) -> bool {
     s.page == .Chat && file_visit_valid(s) && !s.lookup.open && !draft_finding(s) && !context_open(s)
 }
 
+// A saved position belongs to a local project, not to a particular thread or
+// foreground page. Offer both on a fresh visit without reading either file.
+priv fn saved_file_pair(s: State) -> bool {
+    s.page == .Chat && s.recent_file.persisted && s.alternate_file.persisted &&
+        s.recent_file.path != s.alternate_file.path && file_visit_scope(s, s.alternate_file)
+}
+
 priv fn reopen_source(mut s: State, serial: u64) {
+    let other = serial != s.recent_file.serial && serial == s.alternate_file.serial && saved_file_pair(s)
     let files = s.recent_file.persisted && source_actions(s) && file_visit_valid(s)
-    if serial != s.recent_file.serial || (!can_return_file(s) && !files) || locked(s) || s.nav.drawer || s.nav.search ||
+    if (!other && serial != s.recent_file.serial) || (!can_return_file(s) && !files) || locked(s) || s.nav.drawer || s.nav.search ||
         s.aux.running || (s.recent_file.persisted && !source_owner(s)) ||
         !s.aux.peer.is_empty() || !s.aux.queued.is_empty() || !s.editor.marked.is_empty() ||
         !active_visit(s.catalog, current_visit(s)) { return }
     show(mut s, .Files)
-    request_visit(mut s)
+    request_visit(mut s, other)
 }
 
 priv fn request_visit(mut s: State, alternate: bool = false) {
@@ -145,16 +155,49 @@ priv fn restore_file_position(mut s: State) {
     }
 }
 
+// Keep directory names out of the visible and spoken saved-position labels.
+// The project helper checks the exact original relative path on every click.
+priv fn saved_file_name(mark: FileVisit) -> str {
+    let name = std.path.file_name(mark.path) ?? ""
+    if name.is_empty() || name.trim() != name || !position_path(name) { return "File" }
+    name
+}
+
+priv fn saved_file_target(mark: FileVisit) -> str { "${saved_file_name(mark)}:${mark.line}" }
+
+priv fn saved_file_label(mut v: ui.View<Msg>, mark: FileVisit, space: f32, first: bool) -> str {
+    let font = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    let suffix = ":${mark.line}"
+    let prefix = if first && space >= 100.0 { "Reopen " } else { "" }
+    let remaining = space - v.measure_text(prefix, font)
+    let room = remaining - v.measure_text(suffix, font)
+    let name = saved_file_name(mark)
+    if room < 32.0 { return "$prefix${fitted(mut v, name, remaining, 12.5, ui.FACE_SEMIBOLD)}" }
+    let label = fitted(mut v, name, room, 12.5, ui.FACE_SEMIBOLD)
+    "$prefix$label$suffix"
+}
+
+priv fn saved_file_button(mut v: ui.View<Msg>, mark: FileVisit, width: f32, first: bool) {
+    let target = saved_file_target(mark)
+    let tip = if first { "Reopen $target · ${shortcut("Shift+L")}" } else { "Reopen previous file $target" }
+    let key = if first { "resume-file" } else { "resume-other" }
+    let style = button_style(mut v, .Plain, true)
+    let text = saved_file_label(mut v, mark, width - 26.0, first)
+    v.row(key, ui.Box { style, w: .Fixed(width - 8.0), h: .Fixed(31.0), align: .Center, justify: .Center }) { mut v =>
+        label(mut v, "label", text, 12.5, if first { PRIMARY } else { TEXT }, ui.FACE_SEMIBOLD)
+    }
+    click(mut v, tip, .ResumeFile(mark.serial))
+}
+
 priv fn file_visit_button(s: State, mut v: ui.View<Msg>, width: f32) {
     let mark = s.recent_file
-    let tip = if mark.persisted { "Reopen the last project file · ${shortcut("Shift+L")}" }
+    let tip = if mark.persisted { "Reopen ${saved_file_target(mark)} · ${shortcut("Shift+L")}" }
         else { "Return to ${mark.path}:${mark.line} · ${shortcut("Shift+L")}" }
     let open = Msg.ResumeFile(mark.serial)
     if width < 80.0 {
         icon_button(mut v, "resume-file", "file-code", tip, move open, .Plain, 31.0)
     } else if mark.persisted {
-        command_button(mut v, "resume-file", "file-code", "Reopen", move open, .Plain, .Fixed(width - 8.0), 31.0, true)
-        v.describe(0u8, tip)
+        saved_file_button(mut v, mark, width, true)
     } else {
         let name = std.path.file_name(mark.path) ?? mark.path.clone()
         let suffix = ":${mark.line}"
@@ -197,7 +240,7 @@ priv fn switch_source(mut s: State, serial: u64, target: u64) {
 
 priv fn switch_file_button(s: State, mut v: ui.View<Msg>, mark: FileVisit, width: f32) {
     let enabled = source_switch_ready(s)
-    let tip = if mark.persisted { "Reopen the other project file · ${shortcut("Shift+O")}" }
+    let tip = if mark.persisted { "Reopen ${saved_file_target(mark)} · ${shortcut("Shift+O")}" }
         else if file_dirty(s) { "Save edits to switch to ${mark.path}" }
         else { "Switch to ${mark.path}:${mark.line} · ${shortcut("Shift+O")}" }
     let named = width >= 80.0
@@ -207,7 +250,7 @@ priv fn switch_file_button(s: State, mut v: ui.View<Msg>, mark: FileVisit, width
         h: .Fixed(31.0), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
         icon(mut v, "glyph", "files", 15.0, ink)
         if named {
-            let path = if mark.persisted { "Other file" } else { std.path.file_name(mark.path) ?? mark.path.clone() }
+            let path = if mark.persisted { saved_file_target(mark) } else { std.path.file_name(mark.path) ?? mark.path.clone() }
             let file = fitted(mut v, path, width - 44.0, 12.5, ui.FACE_SEMIBOLD)
             label(mut v, "name", file, 12.5, ink, ui.FACE_SEMIBOLD)
         }

@@ -130,10 +130,13 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
                 .Browse(.ReviewAll(s.file_stamp)), .Active, .Hug, 28.0)
         } else if source_actions(s) {
             if s.recent_file.persisted && file_visit_valid(s) && (!paged || width > 520.0) {
-                command_button(mut v, "reopen", "file-code", "Reopen", .ResumeFile(s.recent_file.serial),
+                let text = if width >= 565.0 || (!paged && width >= 430.0) {
+                    saved_file_label(mut v, s.recent_file, if width < 565.0 { 122.0 } else { 162.0 }, true)
+                } else { "Reopen" }
+                command_button(mut v, "reopen", "file-code", text, .ResumeFile(s.recent_file.serial),
                     .Plain, .Hug, 27.0)
                 v.on_key(.Enter, ui.Mods {}, .ResumeFile(s.recent_file.serial))
-                v.describe(0u8, "Reopen the last project file")
+                v.describe(0u8, "Reopen ${saved_file_target(s.recent_file)}")
             }
             command_button(mut v, "forget-positions", "", if paged && width < 420.0 { "Forget" } else { "Forget positions" },
                 .ForgetPositions { visit: current_visit(s), stamp: s.file_stamp }, .Quiet, .Hug, 27.0)

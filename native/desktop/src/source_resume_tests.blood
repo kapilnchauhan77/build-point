@@ -281,3 +281,140 @@ test "source resume • saved controls fit in narrow Files and keyboard Reopen s
         }
     }
 }
+
+priv fn remember_pair(home: str) needs { std.sys.Fs } {
+    let s = position_sample(home)
+    show(mut s, .Files)
+    let q = wire.ProjectRequest { op: "open", project: 8, path: "confidential/client/sync.py" }
+    let data = wire.ProjectResponse { ok: true, text: "line\nreturn index\n", writable: true, version: "d".repeat(64) }
+    read_project(mut s, q, move data)
+    s.reader.buffer.range = ui.FieldSelection { anchor: 5, caret: 11 }
+    show(mut s, .Chat)
+    let _ = sync_source_positions(mut s)
+    save_source_on_close(mut s)
+    assert s.source_memory.saved
+}
+
+test "source resume • both saved names reopen directly from Chat with a fresh read and a single return to the draft" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-reopen")?
+        defer tmp.close_quiet()
+        let home = tmp.join("profile")?
+        position_home(home)?
+        remember_pair(home)
+        for other in [false, true] {
+            let s = position_restart(home)
+            assert sync_source_positions(mut s) && saved_file_pair(s) && can_return_file(s)
+            assert s.page == .Chat && s.draft == "New draft 4" && s.aux.queued.is_empty() && !s.files.recall
+            let w = ui.Scene.open<Msg>(4096, 941.0, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let header = ui.key("desktop").child("window").child("main").child("header")
+            let primary = header.child("resume-file")
+            let previous = header.child("resume-other")
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            assert w.a11y.speak(primary).contains("Reopen sync.py:2")
+            assert !w.a11y.speak(primary).contains("client") && !w.a11y.speak(primary).contains("confidential")
+            assert w.a11y.speak(previous).contains("long-style-reference.tsv:2")
+            assert w.a11y.speak(primary.child("label")).contains("Reopen sync.py:2")
+            w.input_with(mut s, .Focus { id: if other { previous } else { primary } }, check_window_test_draw, composer_test_on)
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+            assert s.files.recall && check_source_request(mut s) && s.files.queued.op == "open"
+            if other {
+                visit_reply(mut s, "row\tstyle\n2\tété\n3\tplain\n", true)
+                assert s.reader.buffer.range.anchor == 17 && s.reader.buffer.range.caret == 12
+            } else {
+                assert s.files.queued.path == "confidential/client/sync.py"
+                let data = wire.ProjectResponse { ok: true, text: "line\nreturn index\n", writable: true, version: "c".repeat(64) }
+                browse_reply(mut s, configure(s, "browse"), std.json.encode(data))
+                assert s.reader.buffer.range.anchor == 5 && s.reader.buffer.range.caret == 11
+            }
+            assert s.page == .Reader && s.reader.buffer.read_only && s.pending.op.is_empty()
+            // The synthetic helper reply arrived outside the scene input loop.
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            assert w.rect_of(header.child("prompt")).is_some()
+            w.input_with(mut s, .Focus { id: header.child("prompt") }, check_window_test_draw, composer_test_on)
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+            assert s.page == .Chat
+            assert s.draft == "New draft 4"
+            assert s.targets == ["codex"] && s.pending.op.is_empty()
+        }
+    }
+}
+
+test "source resume • long names fit between the thread and normal actions without exposing directories" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-reopen")?
+        defer tmp.close_quiet()
+        let home = tmp.join("profile")?
+        position_home(home)?
+        remember_pair(home)
+        let s = position_restart(home)
+        assert sync_source_positions(mut s)
+        s.catalog.threads[0].title = "A long conversation in a narrow desktop window"
+        s.recent_file.path = "private/team/${"中文e\u{301}".repeat(25)}.py"
+        s.alternate_file.path = "personal/${"W".repeat(218)}.py"
+        s.recent_file.line = 65000
+        for width in [390.0f32, 471.0, 632.0, 899.0, 900.0, 941.0, 1060.0, 1280.0] {
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let header = ui.key("desktop").child("window").child("main").child("header")
+            let recent = header.child("resume-file")
+            let previous = header.child("resume-other")
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let .Some(first) = w.rect_of(recent) else { assert false; return }
+            let .Some(find) = w.rect_of(header.child("lookup")) else { assert false; return }
+            let .Some(share) = w.rect_of(header.child("share")) else { assert false; return }
+            assert first.x > 0.0 && first.right() <= find.x && find.right() <= share.x && share.right() <= width
+            assert !w.a11y.speak(recent).contains("private") && !w.a11y.speak(recent).contains("team/")
+            if width >= 941.0 { assert w.rect_of(previous).is_some() }
+            if w.rect_of(previous) is .Some(second) {
+                assert first.right() <= second.x && second.right() <= find.x
+                assert !w.a11y.speak(previous).contains("personal")
+            }
+            for id in [recent, previous] {
+                if w.rect_of(id) is .Some(button) {
+                    let .Some(text) = w.rect_of(id.child("label")) else { assert false; return }
+                    assert text.w > 0.0 && button.x <= text.x && text.right() <= button.right()
+                }
+            }
+        }
+    }
+}
+
+test "source resume • expired saved pairs and stale alternate actions reveal no source" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-reopen")?
+        defer tmp.close_quiet()
+        let home = tmp.join("profile")?
+        position_home(home)?
+        remember_pair(home)
+        for mode in 0..10 {
+            let s = position_restart(home)
+            assert sync_source_positions(mut s) && saved_file_pair(s)
+            let serial = s.alternate_file.serial
+            if mode == 0 { s.token = "guest" }
+            if mode == 1 { s.snapshot.role = "viewer" }
+            if mode == 2 { s.live = false }
+            if mode == 3 { s.source_memory.clear = true }
+            if mode == 4 { s.source_memory.revision = "" }
+            if mode == 5 { s.thread = 9 }
+            if mode == 6 { s.me = "different" }
+            if mode == 7 { s.catalog.projects[0].path = "/different" }
+            if mode == 8 { s.source_memory.visit = Visit {} }
+            if mode == 9 { s.project = 3 }
+            assert !can_return_file(s) && !saved_file_pair(s)
+            event(mut s, .ResumeFile(serial))
+            assert s.page == .Chat && !s.files.recall && s.aux.queued.is_empty() && s.pending.op.is_empty()
+        }
+        let s = position_restart(home)
+        assert sync_source_positions(mut s)
+        event(mut s, .ResumeFile(s.alternate_file.serial))
+        assert check_source_request(mut s)
+        visit_reply(mut s, "changed on disk\n", true)
+        assert s.reader.buffer.read_only && s.reader.buffer.range.empty() && s.reader.buffer.range.caret == 0
+        assert s.notice.contains("changed") && s.draft == "New draft 4" && s.pending.op.is_empty()
+    }
+}
