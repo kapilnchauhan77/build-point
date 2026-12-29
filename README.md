@@ -28,11 +28,15 @@ Use a disposable project to try this preview. Keep backups of important work. Th
 
 ## Write a prompt and read code
 
-Open a thread, focus the prompt and paste a multi-line request. **Expand** gives you more editing room. In the small editor, Enter sends and Shift+Enter adds a line. In the expanded editor, Enter adds a line and Ctrl+Enter sends. Use Command in place of Ctrl on macOS. Check the recipients in **Preview** before sending.
+Open a thread and focus the prompt. Enter sends by default. Shift+Enter adds a line. To write longer requests, click **Enter to send** below the prompt. Enter now adds a line and Ctrl+Enter sends. Click the shortcut again to switch back. This preference persists for the local owner. In **Expand**, Enter always adds a line. Use Command in place of Ctrl on macOS. Check the recipients in **Preview** before sending.
+
+Everyone in a shared thread can see what you send, even when no agent is selected. As the owner, choose **Private thread** or press Ctrl+Shift+N to start a separate thread in the same project. Enter a name and choose any agents again. If you have an unsent draft, the new thread gets a copy. The original stays unsent in the shared composer. No guests, message history or running jobs carry over.
 
 Type **@** at a word boundary in a local project to find a file. Select a match with the arrow keys and press Tab to insert its relative path. Press Escape to keep the text as written. The menu leaves file contents and agent selections alone. Open **Preview** to search, wrap or copy the full draft.
 
 Select text in a reply or open a code block in the reader. **Add to draft** carries the selection back to your prompt with its source. For a local project, open **Files & changes** to read a file, inspect a staged or unstaged diff, or search across files. Open a search result to select the match in the source. Use Escape to go back.
+
+To compare a function with its tests, open the source in read-only mode and choose **Split**. Pick a second file. Search, scroll or select text independently in either pane. **Swap** exchanges the two read-only files. **Change** replaces the current file. The snapshot stays fixed until you close it or leave Files. Reload a file to see changes on disk. On narrow tiles, the panes stack and Ctrl+B opens the sidebar as a drawer.
 
 To ask another agent about specific lines, select them in the reader or a completed check. Choose **New thread**, name the thread and pick agents. **Create with draft** keeps your original prompt intact. Review the selected text and add your instructions before sending.
 
@@ -45,7 +49,9 @@ To ask another agent about specific lines, select them in the reader or a comple
 | Ctrl+J, Ctrl+Shift+F | Browse files or search the project |
 | Ctrl+G | Go to a line, column or range in the reader, or advance an open search |
 | Ctrl+L, Ctrl+Enter in the reader | Select a line, then add the selection to the draft |
-| Ctrl+Shift+N | Start a private thread with selected source or check output |
+| Ctrl+Shift+N | Start a private thread from a shared prompt, selected source or selected check output |
+| Ctrl+Shift+P in a project file | Pick a second file or close the snapshot |
+| Ctrl+Shift+J after a check | Review Git changes or go back to the check result |
 | Ctrl+Shift+W | Toggle line wrapping in the reader or file editor |
 | Ctrl+Shift+U | Preview undoing a single unstaged change in a diff |
 | Ctrl+S | Save a file after choosing **Edit** |
@@ -54,7 +60,7 @@ To ask another agent about specific lines, select them in the reader or a comple
 
 In a reader, try `24`, `24:5` or `24-31` in **Go to line**. In a diff, use a new-file line number from the current page. To find a past conversation, choose **Search → Search messages in all threads**. The host can search posted messages in all open projects or narrow the search to the original project. Use **Earlier** and **Later** for context, **Results** to return, and **Latest** to catch up.
 
-Owner drafts are stored locally by thread. They can include code and account names. The app restores them when you come back, including after a restart. Only sent messages enter the shared thread. Guest drafts stay in memory. Prompts accept up to 65,536 UTF-8 bytes.
+Owner drafts are stored locally by thread. They can include code and account names. After a normal restart, Build Point returns to the last explicitly selected local thread if it is still active. It matches project and thread IDs even if two titles are identical. Only sent messages enter the shared thread. Guest drafts stay in memory. Prompts accept up to 65,536 UTF-8 bytes.
 
 File browsing and edits belong to the owner. Changes to another copy of a file can block a save. Copy any unsaved edits before reloading. The [file review guide](native/project/README.md) explains which paths, Git layouts and file types are supported. Check all excerpts for sensitive data before sending them.
 

@@ -12,6 +12,13 @@ draft** appends the selection to a private draft for review. **New thread**
 opens a separate draft with just the selected output and its line numbers.
 Choose agents and review the draft before sending. Check for secrets.
 
+Choose **Review changes** to see Git changes and open a diff. **Back to
+check** restores the completed result with its search and selection.
+Ctrl+Shift+J switches between the two views. Use Command on macOS.
+Returning does not run the command again. The last completed result stays
+in this window's memory. Clearing it, editing the command, switching
+threads, losing project access or closing the window removes it.
+
 The build includes the private sibling executable build-point-check.
 It has no core operation, remote transport, guest endpoint, worker job
 or agent tool. It does not read commands or suggestions from a project,
