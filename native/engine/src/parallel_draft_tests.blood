@@ -1,0 +1,180 @@
+namespace point
+
+priv fn parallel_request(source: u64, project: u64) -> wire.Request {
+    wire.Request { op: "parallel_draft", thread: source, project, title: "Independent review",
+        body: "Inspect these lines privately.", agents: ["codex"], codex_account: "team" }
+}
+
+test "parallel drafts are private owner handoffs and their policy survives reopening and archive" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-parallel")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let dir = tmp.join("project")?
+        std.sys.Fs.create_dir(dir)?
+        let source = setup_test(home, dir, true)
+        let project = request(wire.Request { op: "list" }, home, false).projects[0].id
+        let q = parallel_request(source, project)
+        let saved = wire.Request { op: "save_draft", project, thread: source, body: "Untouched" }
+        assert request(saved, home, false).ok
+        let made = request(q, home, false)
+        assert made.ok && made.thread != source && made.project == project && made.read_only_agents
+        assert made.draft_version == 1 && made.lines.is_empty() && made.jobs.is_empty() && get_job(home).id == 0
+        let read = wire.Request { op: "read", thread: made.thread }
+        let ordinary = request(read, home, false)
+        assert ordinary.read_only_agents && ordinary.draft_body.is_empty() && ordinary.lines.is_empty()
+        assert request(wire.Request { op: "archive", project, thread: made.thread }, home, false).ok
+        assert request(wire.Request { op: "restore", project, thread: made.thread }, home, false).ok
+        read.resume_draft = true
+        let draft = request(read, home, false)
+        assert draft.ok && draft.read_only_agents && draft.draft_body == q.body && draft.draft_agents == q.agents
+        assert draft.codex_account == "team" && draft.grants.is_empty() && draft.jobs.is_empty()
+        read.thread = source
+        let kept = request(read, home, false)
+        assert !kept.read_only_agents && kept.codex_account.is_empty() && kept.draft_body == saved.body
+        let link = request(wire.Request { op: "grant", thread: made.thread, role: "contributor", name: "Guest" }, home, false)
+        let guest = request(wire.Request { op: "read", token: link.token.clone(), resume_draft: true }, home, true)
+        assert guest.ok && !guest.read_only_agents && guest.draft_body.is_empty() && guest.codex_account.is_empty()
+        assert guest.draft_agents.is_empty() && guest.jobs.is_empty() && guest.lines.is_empty()
+        q.token = link.token.clone()
+        q.thread = made.thread
+        assert !request(q, home, true).ok && !request(q, home, false).ok
+    }
+}
+
+test "parallel drafts require a matching open source and roll back a failed policy write" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-parallel-invalid")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let dir = tmp.join("project")?
+        std.sys.Fs.create_dir(dir)?
+        let source = setup_test(home, dir, true)
+        let list = wire.Request { op: "list" }
+        let project = request(list, home, false).projects[0].id
+        let q = parallel_request(source, project)
+        let bad = q.clone()
+        bad.thread = 0
+        assert !request(bad, home, false).ok
+        bad = q.clone()
+        bad.project += 1
+        assert !request(bad, home, false).ok
+        bad = q.clone()
+        bad.agents = []
+        bad.codex_account = ""
+        assert !request(bad, home, false).ok
+        bad = q.clone()
+        bad.write = true
+        assert !request(bad, home, false).ok
+        bad = q.clone()
+        bad.title = " "
+        assert !request(bad, home, false).ok
+        bad = q.clone()
+        bad.body = " "
+        assert !request(bad, home, false).ok
+        assert request(wire.Request { op: "archive", thread: source }, home, false).ok
+        assert request(q, home, false).archived
+        assert request(wire.Request { op: "restore", thread: source }, home, false).ok
+        assert request(list, home, false).threads.len() == 1
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        assert scalar(db, "PRAGMA user_version", [])? == "5"
+        assert scalar(db, "SELECT count(*) FROM sqlite_master WHERE name='read_only_agent_threads'", [])? == "0"
+        assert request(q, home, false).ok
+        apply(db, """
+            CREATE TRIGGER reject_parallel BEFORE INSERT ON read_only_agent_threads
+            BEGIN SELECT RAISE(ABORT,'Test failure'); END
+            """, [])?
+        assert !request(q, home, false).ok
+        assert request(list, home, false).threads.len() == 2
+        for table in ["desktop_drafts", "read_only_agent_threads", "thread_logins"] {
+            assert scalar(db, "SELECT count(*) FROM $table", [])? == "1"
+        }
+        assert scalar(db, "PRAGMA user_version", [])? == "5"
+    }
+}
+
+test "parallel drafts give the same provider and login independent read leases and cancellation" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-parallel-cancel")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let dir = tmp.join("project")?
+        std.sys.Fs.create_dir(dir)?
+        let source = setup_test(home, dir, false)
+        let project = request(wire.Request { op: "list" }, home, false).projects[0].id
+        enqueue(home, source, "codex", "original", "team")
+        let existing = get_job(home)
+        let made = request(parallel_request(source, project), home, false)
+        assert made.ok && made.read_only_agents && get_job(home).id == 0
+        enqueue(home, made.thread, "codex", "second", "team")
+        let sibling = get_job(home)
+        assert existing.thread == source && sibling.thread == made.thread && existing.lease != sibling.lease
+        assert !existing.write && !sibling.write && sibling.account == existing.account && sibling.account == "team"
+        assert lease_current(home, existing) && lease_current(home, sibling)
+        let cancel = wire.Request { op: "cancel", thread: source, job: sibling.id }
+        assert !request(cancel, home, false).ok
+        cancel.thread = made.thread
+        assert request(cancel, home, false).ok
+        assert !lease_current(home, sibling) && lease_current(home, existing)
+        let session = "01234567-89ab-4def-8123-456789abcdef"
+        assert !completed(home, sibling, session) && completed(home, existing, session)
+        enqueue(home, made.thread, "codex", "again", "team")
+        let fresh = get_job(home)
+        assert fresh.thread == made.thread && fresh.session.is_empty() && !fresh.write
+        assert completed(home, fresh, "11234567-89ab-4def-8123-456789abcdef")
+    }
+}
+
+test "parallel drafts cannot escalate on posts approvals or retries and still respect the writer fence" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-parallel-writer")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let dir = tmp.join("project")?
+        std.sys.Fs.create_dir(dir)?
+        let source = setup_test(home, dir, true)
+        let project = request(wire.Request { op: "list" }, home, false).projects[0].id
+        let made = request(parallel_request(source, project), home, false)
+        let id = made.thread
+        let post = wire.Request { op: "post", client: "other client", thread: id, body: "Inspect",
+            agent: "codex", account: "other", write: true }
+        let line = request(post, home, false)
+        assert line.ok
+        let reader = get_job(home)
+        assert reader.thread == id && !reader.write
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        // Older clients that only check project writability must fail closed.
+        assert (try apply(db, "UPDATE jobs SET writable=1 WHERE id=?", ["${reader.id}"])).is_err()
+        assert (try apply(db, """
+            INSERT INTO jobs(project,thread,line,agent,account,writable,state,updated)
+            VALUES(?,?,?,'codex','legacy',1,'queued',1)
+            """, ["$project", "$id", "${line.revision}"])).is_err()
+        enqueue(home, source, "codex", "writer", "team")
+        assert get_job(home).state == "waiting"
+        let failed = wire.Request { op: "fail", job: reader.id, lease: reader.lease.clone(), error: "Interrupted" }
+        assert request(failed, home, false).ok
+        let writer = get_job(home)
+        assert writer.thread == source && writer.write
+        assert request(wire.Request { op: "retry", thread: id, job: reader.id, write: true }, home, false).ok
+        assert get_job(home).state == "waiting"
+        assert completed(home, writer, "01234567-89ab-4def-8123-456789abcdef")
+        let retried = get_job(home)
+        assert retried.id == reader.id && !retried.write
+        assert completed(home, retried, "11234567-89ab-4def-8123-456789abcdef")
+        let link = request(wire.Request { op: "grant", thread: id, role: "contributor", name: "Guest" }, home, false)
+        let msg = request(wire.Request { op: "post", token: link.token.clone(), client: "peer", body: "Read" }, home, true)
+        let approval = wire.Request { op: "approve", thread: id, agent: "codex", line: msg.revision, body: "Read" }
+        assert request(approval, home, false).ok
+        approval.account = "team"
+        approval.write = true
+        assert request(approval, home, false).ok
+        let first = get_job(home)
+        let second = get_job(home)
+        assert first.thread == id && second.thread == id && !first.write && !second.write
+        let page = request(wire.Request { op: "read", thread: id, after: line.revision }, home, false)
+        assert page.read_only_agents && page.active_tasks == 2 && page.jobs.len() == 3
+        for job in page.jobs { assert !job.write }
+    }
+}

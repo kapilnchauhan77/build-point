@@ -1,0 +1,35 @@
+namespace point
+
+// An additive owner extension. Existing profiles remain unchanged until
+// someone creates a parallel draft. No history or session ID is copied.
+priv fn parallel_draft(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
+    if q.thread == 0 || q.agents.is_empty() { fail .Invalid }
+    let created = fork_draft(db, q, now)?
+    apply(db, """
+        CREATE TABLE IF NOT EXISTS read_only_agent_threads(
+            thread INTEGER PRIMARY KEY REFERENCES threads
+        )
+        """, [])?
+    // An older core may still use this profile. Refuse a legacy write job
+    // even when that binary only considers the project's permission.
+    apply(db, """
+        CREATE TRIGGER IF NOT EXISTS refuse_agent_write BEFORE INSERT ON jobs
+        WHEN NEW.writable=1 AND EXISTS(SELECT 1 FROM read_only_agent_threads WHERE thread=NEW.thread)
+        BEGIN SELECT RAISE(ABORT,'Read-only thread'); END
+        """, [])?
+    apply(db, """
+        CREATE TRIGGER IF NOT EXISTS refuse_agent_upgrade BEFORE UPDATE OF writable,thread ON jobs
+        WHEN NEW.writable=1 AND EXISTS(SELECT 1 FROM read_only_agent_threads WHERE thread=NEW.thread)
+        BEGIN SELECT RAISE(ABORT,'Read-only thread'); END
+        """, [])?
+    apply(db, "INSERT INTO read_only_agent_threads(thread) VALUES(?)", ["${created.thread}"])?
+    created.read_only_agents = true
+    created
+}
+
+priv fn read_only_agents(db: u64, id: u64) -> bool needs { Native } fails { Issue } {
+    let present = scalar(db, """
+        SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='read_only_agent_threads')
+        """, [])?
+    present == "1" && scalar(db, "SELECT EXISTS(SELECT 1 FROM read_only_agent_threads WHERE thread=?)", ["$id"])? == "1"
+}

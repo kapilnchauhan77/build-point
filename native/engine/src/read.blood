@@ -105,6 +105,7 @@ priv fn snapshot(db: u64, who: Principal, after: u64, now: u64, before: u64 = 0)
             """, ["$id"])?
         response.title = info[1].clone()
         response.project = number(info[0])?
+        response.read_only_agents = read_only_agents(db, id)?
         response.grants = active_grants(db, id, now)?
         response.jobs = statuses(db, id, now)?
         response.active_tasks = active_total(db, id, now)?

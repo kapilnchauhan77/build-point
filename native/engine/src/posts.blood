@@ -114,19 +114,20 @@ priv fn approve(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Nat
         WHERE l.id=? AND l.thread=? AND l.kind='guest' AND l.body=? AND receipt.principal>0
         """, ["${q.line}", "${q.thread}", q.body.clone()])?
     if rows.len() != 1 { fail .Approval }
-    // The reviewed permission must match the authoritative project inside
-    // this transaction. The request cannot make a read-only project writable.
-    let writable = rows[0][1] == "1" && agents.contains("codex")
-    if writable && !q.write { fail .WriteConfirmation }
     queue_jobs(db, wire.Job {
-        project: number(rows[0][0])?, thread: q.thread, line: q.line, write: writable,
-    }, q, agents, now)?
+        project: number(rows[0][0])?, thread: q.thread, line: q.line, write: rows[0][1] == "1",
+    }, q, agents, now, true)?
     wire.Response { ok: true, thread: q.thread }
 }
 
-priv fn queue_jobs(db: u64, job: wire.Job, q: wire.Request, agents: Vec<str>, now: u64) needs { Native } fails { Issue } {
+priv fn queue_jobs(db: u64, job: wire.Job, q: wire.Request, agents: Vec<str>, now: u64, approval: bool = false)
+    needs { Native } fails { Issue } {
+    // Both ordinary posts and approvals use the stored policy. Confirmation
+    // can never grant write authority to a read-only project or thread.
+    let allow_write = job.write && agents.contains("codex") && !read_only_agents(db, job.thread)?
+    if approval && allow_write && !q.write { fail .WriteConfirmation }
     for agent in agents {
-        let writable = job.write && agent == "codex"
+        let writable = allow_write && agent == "codex"
         let account = agent_account(q, agent)
         // An earlier offline job or an approval replay never changes an
         // existing lease or retries a failed, interrupted or cancelled run.
