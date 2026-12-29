@@ -55,21 +55,31 @@ priv fn check_entry(s: State, mut v: ui.View<Msg>, width: f32) {
 }
 
 priv fn check_ready_view(s: State, mut v: ui.View<Msg>, width: f32, height: f32) needs { ui.WindowHost } {
+    let compact = width < 560.0
     v.row("summary", ui.Box { h: .Fixed(34.0), align: .Center, gap: 8.0 }) { mut v =>
-        title(mut v, "title", "Review command", 18.0)
+        title(mut v, "title", "Review command", if compact { 16.0 } else { 18.0 })
         gap(mut v, "sp")
         let n = s.check.remaining
         let limit = check_limit(s.check.timeout_ms)
-        label(mut v, "expires", "$limit limit   ·   Confirm within $n s", 13.0, MUTED)
+        let expires = if compact { "$limit limit  ·  Confirm in $n s" } else { "$limit limit   ·   Confirm within $n s" }
+        label(mut v, "expires", expires, if compact { 12.0 } else { 13.0 }, MUTED)
     }
-    label(mut v, "trust", "Runs as you. Project scripts can change files and use the network.", 14.0, WARNING)
-    help(mut v, "details", "Check the working folder and every argument. Quotes show the exact boundaries.")
-    review_sheet(s, mut v, width, height - 157.0)
+    let trust = if compact { "Runs as you. Can change files and use the network." }
+        else { "Runs as you. Project scripts can change files and use the network." }
+    label(mut v, "trust", trust, if compact { 13.0 } else { 14.0 }, WARNING)
+    help(mut v, "details", if compact { "Check the folder and each quoted argument." }
+        else { "Check the working folder and every argument. Quotes show the exact boundaries." })
+    let ready = check_can_run(s)
+    let keys = "Click Run check or focus it and press Space."
+    // On a narrow tile, reserve a separate line for the keyboard hint.
+    // Keep the full confirmation row below the scrollable argument list.
+    review_sheet(s, mut v, width, height - if compact && ready { 185.0 } else { 157.0 })
+    if compact && ready { label(mut v, "hint", keys, 12.5, MUTED) }
     v.row("confirm", row(10.0)) { mut v =>
         action(mut v, "edit", "Edit command", .Fixed(134.0), check_cmd(s, .Edit), .Plain, 38.0)
         gap(mut v, "gap")
-        if check_can_run(s) {
-            label(mut v, "hint", "Click Run check or focus it and press Space.", 12.5, MUTED)
+        if ready {
+            if !compact { label(mut v, "hint", keys, 12.5, MUTED) }
             action(mut v, "run", "Run check", .Fixed(126.0), check_cmd(s, .Run), .Primary, 38.0)
             // Plain Enter normally activates a focused Blood button. It must
             // never turn a repeated preview keystroke into execution.

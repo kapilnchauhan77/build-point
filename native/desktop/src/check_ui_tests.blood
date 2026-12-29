@@ -304,3 +304,31 @@ test "Check GUI returning from a dirty source respects existing confirmations an
         assert s.deferred_archive && file_dirty(s) && !s.saved_check.is_some()
     }
 }
+
+priv fn check_window_test_draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    draw(ui.app.MAIN, s, mut v)
+}
+
+test "Check GUI keeps both consent controls in a narrow tile even after Return shows the hint" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 900.0] {
+            let s = check_sample()
+            let _ = check_sample_plan(mut s)
+            let w = ui.Scene.open<Msg>(1024, width, 605.0)
+            let shell = ui.Window.headless(.Dark)
+            let row = review_parent(s).child("confirm")
+            w.prefer(.Instant)
+            for _ in 0..2 {
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+                let .Some(edit) = w.rect_of(row.child("edit")) else { assert false; return }
+                let .Some(run) = w.rect_of(row.child("run")) else { assert false; return }
+                assert edit.x >= 0.0 && edit.right() <= run.x && run.right() <= width
+                assert edit.bottom() <= 605.0 && run.bottom() <= 605.0 && edit.h == 38.0 && run.h == 38.0
+                w.input_with(mut s, .Focus { id: row.child("run") }, check_window_test_draw, composer_test_on)
+                w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, check_window_test_draw, composer_test_on)
+                assert s.check.phase == .Ready && !s.notice.is_empty()
+                w.invalidate()
+            }
+        }
+    }
+}
