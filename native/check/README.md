@@ -22,8 +22,10 @@ labels get visual emphasis without changing the text you copy. Only the
 command's exit status determines the result. The last result can predate
 your edits. A guest cannot review or run a local check.
 
-Choose **Save & review** under the edited source to save the file and
-open the previous command for review. A conflict or a warning stops the
+Press Ctrl+Shift+R in the edited file or choose **Save & review** beside
+**Save**. In narrow windows or with a selection, look under the source.
+This saves the file and opens the previous command for review.
+A conflict or a warning stops the
 transition. To save without opening a review, press Ctrl+S. On a saved
 file, Ctrl+R opens the review without changing the file.
 

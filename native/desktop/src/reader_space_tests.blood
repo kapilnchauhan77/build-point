@@ -3,7 +3,7 @@ namespace studio
 test "ordinary files keep one toolbar while selecting, editing and saving without crowding the grid" {
     let s = sample_file(true)
     assert single_toolbar(s, 680.0) && single_toolbar(s, 640.0) && !single_toolbar(s, 639.0)
-    assert reader_height(s, 700.0, true) == 590.0 && reader_height(s, 700.0, false) == 550.0
+    assert reader_height(s, 700.0, true) == 615.0 && reader_height(s, 700.0, false) == 577.0
     event(mut s, .BeginEdit(s.serial))
     let mark = ui.FieldSelection { anchor: 0, caret: 4 }
     s.reader.buffer.range = mark
@@ -11,7 +11,7 @@ test "ordinary files keep one toolbar while selecting, editing and saving withou
     code_replace(mut s.reader.buffer, mark, "day")
     assert file_dirty(s) && single_toolbar(s, 640.0)
     s.notice = "Save pending"
-    assert reader_height(s, 700.0, true) == 548.0
+    assert reader_height(s, 700.0, true) == 575.0
     s.reader.path = "shifts.tsv"
     assert !single_toolbar(s, 1100.0)
     s.reader.path = "src/large.ts"
@@ -77,15 +77,15 @@ test "source context • the selected line keeps both its definition and callers
                 let .Some(quote) = w.rect_of(chat_id().child("actions").child("quote")) else { assert false; return }
                 assert quote.h >= 30.0 && quote.bottom() <= sheet.y && quote.right() <= width
                 assert sheet.bottom() < bar.y && bar.bottom() <= 700.0 && button.h >= 30.0 && button.right() <= bar.right()
-                let f = code_frame(s.reader.buffer, sheet.w, sheet.h, 8.4, source_line_height(s))
-                assert CODE_SIZE >= 14.0 && f.line_height >= CODE_SIZE + 3.0 && f.rows >= 26
+                let f = code_frame(s.reader.buffer, sheet.w, sheet.h, 9.0, reader_style(s))
+                assert f.style.source && f.style.size >= 15.0 && f.line_height >= f.style.size + 3.0 && f.rows >= 26
                 assert f.first + (f.rows - 1) / 2 == 54
                 if width >= 941.0 {
                     assert f.rows >= 29 && f.first <= 40 && f.first + f.rows > 68
                     let plain = code_frame(s.reader.buffer, sheet.w, sheet.h, 8.4)
                     assert plain.line_height == CODE_LINE && plain.rows < f.rows
-                    let full = code_frame(s.reader.buffer, sheet.w, sheet.h + FILE_CHECK_HEIGHT + READER_GAP, 8.4,
-                        source_line_height(s))
+                    let full = code_frame(s.reader.buffer, sheet.w, sheet.h + FILE_CHECK_HEIGHT + reader_gap(s), 9.0,
+                        reader_style(s))
                     assert full.rows >= 31
                 }
                 copy_source(mut s, s.serial)
@@ -103,7 +103,7 @@ test "source context • wrapped gutter clicks and precise scrolling use the pai
         let source = "$start$line\r\n${"next\r\n".repeat(36)}"
         let s = sample_file(true)
         s.reader.path = "lib/price.ts"
-        let height = source_line_height(s)
+        let height = reader_style(s).height
         let r = Reader { buffer: code_open(source.clone(), "lib/price.ts", 4), wrapping: true }
         let width = 362.0f32
         let view = r.buffer.clone()
@@ -111,7 +111,7 @@ test "source context • wrapped gutter clicks and precise scrolling use the pai
         view.rows = move flow.lines
         view.stops = []
         view.longest = flow.longest
-        let f = code_frame(view, width, 477.0, 8.0, height)
+        let f = code_frame(view, width, 477.0, 8.0, reader_style(s))
         assert f.rows > 22 && view.rows[21].offset > 0 && view.rows[21].number == 21
         let bounds = ui.Rect.new(0.0, 0.0, width, f.height)
         let cmds = ui.Cmds.new<Msg>()
@@ -127,6 +127,6 @@ test "source context • wrapped gutter clicks and precise scrolling use the pai
         assert r.buffer.manual && r.buffer.first == 11 && r.top == r.buffer.rows[11].start
         assert r.buffer.doc.text() == source && r.buffer.undo.is_empty()
         s.reader.diff = true
-        assert source_line_height(s) == CODE_LINE
+        assert !reader_style(s).source && reader_style(s).height == CODE_LINE && reader_style(s).size == CODE_SIZE
     }
 }

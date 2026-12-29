@@ -1,0 +1,33 @@
+namespace studio
+
+// Preserve the token categories. Selection always gets a light foreground,
+// including operators, comments and literals on the blue highlight.
+priv fn source_tone(tone: syntax.Tone, selected: bool) -> u32 {
+    if selected { return 0xffffffu32 }
+    match tone {
+        .Keyword => 0xd6baffu32,
+        .Property | .Info | .Function => 0x99d3ffu32,
+        .StringLit => 0xbcec9fu32,
+        .Comment => 0xb3bdcdu32,
+        .Operator | .Punctuation => 0xd2d9e6u32,
+        _ => code_tone(tone),
+    }
+}
+
+// Only inspect the already expanded visible prefix. A continuation or
+// horizontally clipped row cannot establish complete indentation levels.
+priv fn indent_levels(value: str, tab: u64) -> u64 {
+    if tab == 0 { return 0 }
+    let n = 0u64
+    while n < value.len() && value.byte(n) == 32 { n += 1 }
+    if n == value.len() { return 0 }
+    std.num.min(16u64, n / tab)
+}
+
+priv fn source_guides(mut v: ui.View<Msg>, f: CodeFrame, value: str, tab: u64, y: f32) {
+    for i in 0..indent_levels(value, tab) {
+        let x = f.gutter + f.cell * (i * tab).to_f32()
+        if x >= f.width - CODE_EDGE { break }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 1.0, f.line_height), fill: rgb(0x3d4350) })
+    }
+}

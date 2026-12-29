@@ -107,7 +107,7 @@ priv fn discard_edits(mut s: State, mut cmds: ui.Cmds<Msg>) {
     resume_after_save(mut s, mut cmds)
 }
 
-priv fn file_edit_controls(s: State, mut v: ui.View<Msg>) {
+priv fn file_edit_controls(s: State, mut v: ui.View<Msg>, width: f32 = 0.0) {
     let r = s.reader
     if !file_authorized(s) { return }
     if r.buffer.read_only {
@@ -116,6 +116,7 @@ priv fn file_edit_controls(s: State, mut v: ui.View<Msg>) {
         label(mut v, "saving", "Saving…", 13.0, MUTED)
     } else if file_dirty(s) {
         label(mut v, "unsaved", "Unsaved", 12.5, WARNING)
+        if save_beside_file(s, width) { save_review_button(s, mut v, "save-check", true) }
         command_button(mut v, "save", "check", "Save", .SaveFile(s.serial), .Primary, .Hug, 32.0)
     } else {
         if r.just_saved { badge(mut v, "saved", "Saved") }

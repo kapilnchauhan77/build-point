@@ -577,6 +577,7 @@ priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeL
     let height = layout.height
     let bg = fill(mut v, PANEL, 12.0)
     v.col("document", ui.Box { style: bg, h: .Fixed(height) }) { mut v =>
+        let painted_active = false
         for i in layout.first..layout.first + layout.count {
             let row = layout.lines[i]
             let y = metrics.inset + (i - layout.first).to_f32() * metrics.line
@@ -589,13 +590,25 @@ priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeL
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(5.0, y, 2.0, metrics.line),
                     fill: if row.part == .Marker { rgb(BLUE) } else { rgb(0x526684) } })
             }
-            if !finding && i == layout.active { continue }
+            let active = !finding && i == layout.active
+            let native = std.os.macos() || (active && !s.editor.marked.is_empty())
+            if active && (native || std.text.is_ascii(s.draft[row.start..row.end])) { continue }
             let content = s.draft[row.start..row.end].clone().replace("\t", "    ")
+            let spans = if native { [] } else { draft_spans(content) }
+            if active && spans.is_empty() { continue }
             let font = ui.Font.sized(metrics.size, draft_face(row.part, content))
             if finding && sel.empty() && i == layout.active && s.editor.find.correction.is_some() {
                 let at = compose_display_offset(s.draft, row.start, sel.caret)
-                let x = v.measure_text(content[0..at], font)
+                let x = if spans.is_empty() { v.measure_text(content[0..at], font) }
+                    else { compose_line(s.host, s.draft, row, layout).byte_x(at) ?? 0.0 }
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(COMPOSE_X + x, y, 2.0, metrics.line), fill: rgb(PRIMARY) })
+            }
+            if !spans.is_empty() {
+                let a = compose_display_offset(s.draft, row.start, std.num.max(row.start, std.num.min(row.end, sel.start())))
+                let b = compose_display_offset(s.draft, row.start, std.num.max(row.start, std.num.min(row.end, sel.end())))
+                paint_draft_spans(mut v, content, spans, row.part, metrics, width, y, a, b, finding)
+                if active { painted_active = true }
+                continue
             }
             if sel.start() < row.end && sel.end() > row.start {
                 let a = compose_display_offset(s.draft, row.start, std.num.max(sel.start(), row.start))
@@ -624,15 +637,18 @@ priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeL
         let top = if visible { metrics.inset + (layout.active - layout.first).to_f32() * metrics.line } else { metrics.inset }
         let pad = ui.Insets { left: COMPOSE_X, top, right: COMPOSE_X, bottom: height - top - metrics.line }
         let style = v.style(ui.Style {
-            bg: .Some(ui.Color.clear()), color: .Some(if s.draft.is_empty() && s.editor.marked.is_empty() { rgb(MUTED) } else { draft_ink(row.part) }),
+            bg: .Some(ui.Color.clear()), color: .Some(if painted_active { ui.Color.clear() }
+                else if s.draft.is_empty() && s.editor.marked.is_empty() { rgb(MUTED) } else { draft_ink(row.part) }),
             radius: 7.0, font, pad, text_align: .Some(.Left),
             caret_ink: .Some(if visible { rgb(PRIMARY) } else { ui.Color.clear() }),
         })
         let f = if visible { compose_line(s.host, s.draft, row, layout) } else { ui.TextField { read_only: finding } }
         if visible {
             let a = std.num.max(row.start, std.num.min(row.end, sel.anchor))
-            f.select(compose_display_offset(s.draft, row.start, a),
-                compose_display_offset(s.draft, row.start, sel.caret))
+            // The document keeps the full selection. A single native bar
+            // cannot represent a selection crossing visual run boundaries.
+            let caret = compose_display_offset(s.draft, row.start, sel.caret)
+            f.select(if painted_active { caret } else { compose_display_offset(s.draft, row.start, a) }, caret)
             if !s.editor.marked.is_empty() {
                 f.preedit(s.editor.marked, s.editor.clause, s.editor.clause)
                 let marked = f.marked

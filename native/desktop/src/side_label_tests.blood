@@ -17,16 +17,56 @@ test "thread cut • stack the agent offer at narrow widths and keep the whole a
     provide { ui.WindowHost } {
         let s = single_cut()
         let v = ui.View.empty<Msg>(941.0, 700.0)
-        assert stack_recipient(s, mut v, 358.0) && stack_recipient(s, mut v, 439.0)
-        assert !stack_recipient(s, mut v, 676.0)
-        let .Some(offer) = cut_recipient(s) else { assert false; return }
-        assert recipient_caption(offer) == "Draft with Codex · @desk"
+        for name in ["desk", ""] {
+            s.codex = name.clone()
+            let login = if name.is_empty() { "Default" } else { "@desk" }
+            for width in [358.0f32, 439.0, 676.0] {
+                let choices = cut_destinations(s, mut v, width)
+                assert choices.neutral == "New thread · No agent"
+                assert choices.named == "New thread · Codex · $login"
+                assert choices.stacked == (width < 676.0) && stack_recipient(s, mut v, width) == choices.stacked
+                assert choices.preview >= v.measure_text("Private draft", ui.Font.sized(12.0, ui.FACE_REGULAR))
+            }
+        }
         s.codex = "W".repeat(60)
         s.accounts = ["codex/${s.codex}"]
         assert !stack_recipient(s, mut v, 358.0)
-        assert recipient_button(s, mut v, 358.0) == 0.0
+        let alone = cut_destinations(s, mut v, 358.0)
+        assert alone.named.is_empty() && alone.neutral == "New thread with cut text"
         s.targets = []
-        assert cut_available(s) && !stack_recipient(s, mut v, 358.0)
+        assert cut_available(s) && cut_destinations(s, mut v, 676.0).named.is_empty()
+    }
+}
+
+test "thread cut • both private destinations fit beside the preview and dismissal, and the shortcut stays neutral" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 941.0] {
+            let s = single_cut()
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            let root = chat_id().child("composer-4")
+            let row = root.child("thread-cut")
+            let target = if width < 941.0 { root.child("recipient-cut") } else { row }
+            let .Some(neutral) = w.rect_of(row.child("move")) else { assert false; return }
+            let .Some(named) = w.rect_of(target.child("with-agent")) else { assert false; return }
+            let .Some(login) = w.rect_of(target.child("with-agent").child("label")) else { assert false; return }
+            let .Some(note) = w.rect_of(row.child("note")) else { assert false; return }
+            let .Some(hide) = w.rect_of(row.child("hide")) else { assert false; return }
+            let .Some(send) = w.rect_of(root.child("entry").child("actions").child("send")) else { assert false; return }
+            assert named.x >= 0.0 && login.x >= named.x && login.right() <= named.right() && named.right() <= width
+            assert neutral.x >= 0.0 && neutral.right() <= note.x && note.w > 0.0 && note.right() <= hide.x
+            assert neutral.h == 32.0 && named.h == 32.0 && hide.right() <= width && hide.bottom() < send.y
+            if width < 941.0 { assert named.bottom() <= neutral.y }
+            else { assert neutral.right() <= named.x && named.right() <= note.x }
+            w.input_with(mut s, .Focus { id: compose_id(4) }, draft_scene_draw, draft_scene_dispatch)
+            w.input_with(mut s, .Key { key: .Char('d'), mods: ui.Mods { cmd: true, shift: true } },
+                draft_scene_draw, draft_scene_dispatch)
+            let q = next_request(mut s, 100)
+            assert q.op == "fork_draft" && q.agents.is_empty() && q.body == "Confidential · 北\n"
+            assert q.client.is_empty() && q.codex_account.is_empty() && q.claude_account.is_empty() && !q.write
+        }
     }
 }
 

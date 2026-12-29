@@ -1,0 +1,74 @@
+namespace studio
+
+test "source context • guide depth respects expanded tabs and bounds the painted prefix" {
+    let src = "\tsection\n\t\t  return 东京\n"
+    let b = code_open(src.clone(), "level.py", 11)
+    let f = code_frame(b, 660.0, 357.0, 9.0, CodeStyle { size: 15.0, height: 18.0, source: true })
+    let first = code_slice(b, b.rows[0], f)
+    let second = code_slice(b, b.rows[1], f)
+    assert f.style.size == 15.0 && f.line_height == 18.0
+    assert indent_levels(first.value, b.tab) == 1
+    assert indent_levels(second.value, b.tab) == 2 + 2 / b.tab
+    assert indent_levels("  inner", 2) == 1 && indent_levels("  inner", 4) == 0
+    assert indent_levels("      ", 2) == 0 && indent_levels("  root", 0) == 0
+    assert indent_levels("${" ".repeat(8000)}x", 4) == 16
+    assert b.doc.text() == src && b.undo.is_empty()
+}
+
+test "source context • tokens remain distinctly colored until selected" {
+    assert source_tone(.Operator, false) != source_tone(.StringLit, false)
+    assert source_tone(.Comment, false) != source_tone(.Keyword, false)
+    assert source_tone(.Operator, false) != code_tone(.Operator)
+    for t in [syntax.Tone.Operator, .Keyword, .Comment, .Punctuation, .Number, .StringLit, .Function] {
+        assert source_tone(t, true) == 0xffffffu32
+    }
+}
+
+test "save and review places one combined action beside Save or in the narrow file strip" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 941.0, 1140.0] {
+            for selected in [false, true] {
+                let s = review_dirty_file()
+                s.reader.path = "src/rules.py"
+                s.reader.language = "Python"
+                if selected { s.reader.buffer.range = ui.FieldSelection { anchor: 0, caret: 6 } }
+                let w = ui.Scene.open<Msg>(4096, width, 700.0)
+                let shell = ui.Window.headless(.Dark)
+                w.prefer(.Instant)
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+                let top = chat_id().child("actions")
+                let bar = chat_id().child("file-check")
+                let above = w.rect_of(top.child("save-check"))
+                let below = w.rect_of(bar.child("save"))
+                assert above.is_some() != below.is_some()
+                if selected || width < 941.0 {
+                    assert below.is_some() && w.rect_of(bar.child("combo")).is_none()
+                } else {
+                    let .Some(action) = above else { assert false; return }
+                    let .Some(save) = w.rect_of(top.child("save")) else { assert false; return }
+                    let .Some(hint) = w.rect_of(bar.child("combo")) else { assert false; return }
+                    assert action.right() < save.x && save.right() <= width && action.y == save.y
+                    assert hint.right() <= width && hint.y > save.bottom()
+                }
+                assert file_dirty(s) && !saving_file(s)
+            }
+        }
+    }
+}
+
+test "save and review shortcut requires a versioned save and explicit command approval" {
+    provide { ui.WindowHost } {
+        let s = review_dirty_file()
+        let w = ui.Scene.open<Msg>(4096, 941.0, 700.0)
+        let shell = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+        w.input_with(mut s, .Focus { id: code_id(reader_parent(s)) }, check_window_test_draw, draft_scene_dispatch)
+        w.input_with(mut s, .Key { key: .Char('r'), mods: ui.Mods { cmd: true, shift: true } },
+            check_window_test_draw, draft_scene_dispatch)
+        assert saving_file(s) && !can_save_for_review(s)
+        saved_review_reply(mut s)
+        let p = saved_review_ready(mut s)
+        assert !check_authorize(s, mut p, 310) && !can_save_for_review(s)
+    }
+}

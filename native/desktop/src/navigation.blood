@@ -288,6 +288,9 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     if file_scope(s) && check_owner(s) {
         v.key(.Char('j'), ui.Mods { cmd: true, shift: true }, .Show(.Checks))
         if file_check_available(s) { v.key(.Char('r'), mods, .ReviewFileCheck(s.serial)) }
+        if can_save_for_review(s) {
+            v.key(.Char('r'), ui.Mods { cmd: true, shift: true }, file_save_action(s))
+        }
     }
     if s.project != 0 { v.key(.Char('f'), ui.Mods { cmd: true, shift: true }, .SearchProject) }
     if s.page == .Files {

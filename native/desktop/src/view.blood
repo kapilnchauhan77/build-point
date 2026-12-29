@@ -162,7 +162,7 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) needs {
     let other = other_file(s)
     let switch_width = if other.is_none() { 0.0 } else if body >= 280.0 { 150.0 } else if small { 35.0 } else { 39.0 }
     body -= switch_width
-    v.row("header", ui.Box { h: .Fixed(57.0), gap: if small { 4.0 } else { 8.0 }, align: .Center,
+    v.row("header", ui.Box { h: .Fixed(workspace_top(s)), gap: if small { 4.0 } else { 8.0 }, align: .Center,
         pad: ui.Insets.xy(if small { 10.0 } else { 19.0 }, 0.0) }) { mut v =>
         if hidden {
             let open = toggle_navigation(s, v.width())
@@ -232,8 +232,8 @@ priv fn panel_width(page: Page, available: f32) -> f32 {
 priv fn workspace(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) needs { ui.WindowHost } {
     let width = panel_width(s.page, available)
     let chat = s.page == .Chat
-    let pad = if chat { 14.0 } else if s.page == .Reader { READER_PAD } else { 20.0 }
-    let space = if s.page == .Reader { READER_GAP } else { 11.0 }
+    let pad = if chat { 14.0 } else if s.page == .Reader { reader_pad(s) } else { 20.0 }
+    let space = if s.page == .Reader { reader_gap(s) } else { 11.0 }
     v.col("main", ui.Box { h: .Fill }) { mut v =>
         top(s, mut v, available, hidden)
         separator(mut v, "divider")

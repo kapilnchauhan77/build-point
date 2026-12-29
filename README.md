@@ -48,9 +48,9 @@ Everyone in a shared thread can see what you send, even when no agent is selecte
 
 **Working on two tasks with the same agent?** Select the agent, type the second prompt and choose **Parallel** or press Ctrl+Shift+R. Confirm the title, recipients and accounts, then choose **Create with draft**. Check the copy and press Ctrl+Enter to send it. The new thread has its own provider sessions and no guests. Agents in that thread always have read-only access, even in projects where Codex can edit. The original draft stays unsent. Use **Fleet & tasks** to monitor or cancel either job. Concurrent readers can run together. A project write waits for readers and blocks later readers. Messages to the same agent and login in one thread still run in order.
 
-**Splitting a draft?** Cut text in the local prompt and choose **New thread with cut text** or press **Ctrl+Shift+D**. If you cut a whole line, you can also delete the blank line it left. Pressing Ctrl+N and then Enter with the title blank uses the same shortcut while the cut option is visible. The new draft stays unsent in the same project with no agents selected.
+**Splitting a draft?** Cut text in the local prompt. For an unsent draft without a recipient, choose **New thread · No agent** or **New thread with cut text**. The draft stays in the same project. You can remove a blank line left by the cut. While the offer is visible, **Ctrl+Shift+D** and **Ctrl+N** followed by Enter with a blank title both start a draft without a recipient.
 
-To keep one selected agent, choose **Draft with Codex** or **Draft with Claude** and check the account shown on the button. This option appears when there’s enough room to show the whole login, the provider is available and you’re in a private local thread. The new draft opens for review. Sending still takes a separate action.
+To keep one selected agent, choose the **New thread** button that names Codex or Claude. Check the login on that button. This option appears in a private local thread when the provider is available and the full login fits. The new draft opens for review. Sending still takes a separate action.
 
 Build Point gives the thread a neutral name. Before sending, you can see the first line of the draft in the chat sidebar. Once the host confirms the first message, its opening line helps you recognize the thread in the sidebar, above the chat and in Ctrl+K. This label stays in this window while you work in the project. Other windows and invites use the original name.
 
@@ -76,7 +76,7 @@ If you already have a line number, press Ctrl+J and type `src/main.py:96` in **F
 
 To check a fix in a trusted writable project, choose **Checks** above the file. Review and run your command. Click the filename by **Project checks** to reopen the same lines. Look below the source for the last result. It describes an earlier run and can be out of date. **Back to check** restores the output and its selection.
 
-After editing the file, choose **Save & review** below the code to save and review the last command together. If the file is already saved, press Ctrl+R. When space permits, the review shows up to three saved lines around the cursor alongside the folder and arguments. Read the command and choose **Run check** to approve it once.
+After editing, press **Ctrl+Shift+R** or choose **Save & review** beside **Save**. In narrow windows and while text is selected, look below the code. This saves the file and opens the last command for review. For a saved file use **Ctrl+R**. When space permits, the review shows up to three saved lines around the cursor alongside the folder and arguments. Read the command and choose **Run check** to approve it once.
 
 When space allows, two earlier short runs appear side by side above the current result. Choose **Recent checks** or press Ctrl+Shift+H for the history in this thread. Quote a selection within a single result. The draft keeps the selected lines, normalizes line breaks to LF and leaves out the labels between runs. Check the output for secrets before sharing it.
 
@@ -128,6 +128,7 @@ After running a local check, choose **Review rerun** to see the command and fold
 | Ctrl+Shift+J | Switch from project files to Checks, or from a completed check to Changes |
 | Ctrl+Shift+H in Checks | Show or hide recent checks for this thread |
 | Ctrl+Shift+O in a project file | Switch to the previous file in the current local thread |
+| Ctrl+Shift+R in an edited file | Save and open the previous check for review. Running needs fresh approval |
 | Ctrl+R in a saved file, completed check or empty check in the same project | Review the last command and give fresh approval before running |
 | Ctrl+Shift+W | Toggle line wrapping in the reader or file editor |
 | Ctrl+Shift+U | Preview undoing a single unstaged change in a diff |

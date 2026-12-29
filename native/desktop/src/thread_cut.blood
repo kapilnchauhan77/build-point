@@ -127,26 +127,32 @@ priv fn use_cut(mut s: State, thread: u64, ticket: u64, dismiss: bool, agent: st
 
 priv fn cut_strip(s: State, mut v: ui.View<Msg>, width: f32) {
     let ticket = s.editor.cut.ticket
-    let stacked = stack_recipient(s, mut v, width)
-    if stacked {
+    let choices = cut_destinations(s, mut v, width)
+    let paired = !choices.named.is_empty()
+    if choices.stacked {
         v.row("recipient-cut", ui.Box { gap: 6.0, h: .Fixed(33.0), align: .Center }) { mut v =>
-            let _ = recipient_button(s, mut v, width)
+            recipient_button(s, mut v, choices)
         }
     }
     v.row("thread-cut", ui.Box { gap: 6.0, h: .Fixed(33.0), align: .Center }) { mut v =>
-        let caption = if width < 270.0 { "Use cut text" } else { "New thread with cut text" }
-        command_button(mut v, "move", "square-pen", caption, .UseCut { thread: s.thread, ticket }, .Active, .Hug, 32.0)
-        let extra = if stacked { 0.0 } else { recipient_button(s, mut v, width - 336.0) }
-        let key = width - extra >= 570.0
-        if width >= 428.0 {
+        command_button(mut v, "move", choices.symbol, choices.neutral, .UseCut { thread: s.thread, ticket },
+            if paired { .Plain } else { .Active }, .Hug, 32.0, paired)
+        if paired {
+            v.describe(0u8, "${choices.neutral} · Private draft from cut text · ${shortcut("Shift+D")}")
+            if choices.shortcut { label(mut v, "key", shortcut("Shift+D"), 12.0, SUBTLE) }
+            if !choices.stacked { recipient_button(s, mut v, choices) }
+        }
+        if choices.preview > 0.0 {
             let first = draft_first_line(s.editor.cut.body)
-            let note = if first.is_empty() { "Private draft · ${s.editor.cut.body.len()} bytes" } else { "Private · $first" }
-            let room = width - extra - if key { 352.0 } else { 258.0 }
-            let preview = fitted(mut v, note, room, 12.0, prompt_face(note))
-            label(mut v, "note", preview, 12.0, MUTED, prompt_face(note))
+            let note = if first.is_empty() { "Private draft · ${s.editor.cut.body.len()} bytes" }
+                else if paired { "Private draft · $first" } else { "Private · $first" }
+            let preview = fitted(mut v, note, choices.preview, 12.0, prompt_face(note))
+            if paired && !preview.starts_with("Private draft · ") {
+                label(mut v, "note", "Private draft", 12.0, MUTED)
+            } else { label(mut v, "note", preview, 12.0, MUTED, prompt_face(note)) }
         }
         gap(mut v, "gap")
-        if key { label(mut v, "key", shortcut("Shift+D"), 12.0, SUBTLE) }
+        if !paired && choices.shortcut { label(mut v, "key", shortcut("Shift+D"), 12.0, SUBTLE) }
         icon_button(mut v, "hide", "x", "Dismiss cut text", .UseCut { thread: s.thread, ticket, dismiss: true }, .Quiet, 32.0, 15.0)
     }
 }

@@ -37,27 +37,58 @@ priv fn cut_with_agent(mut s: State, offer: CutRecipient) {
 
 priv fn recipient_caption(offer: CutRecipient) -> str {
     let login = if offer.account.is_empty() { "Default" } else { "@${offer.account}" }
-    "Draft with ${agent_label(offer.agent)} · $login"
+    "New thread · ${agent_label(offer.agent)} · $login"
 }
 
-priv fn recipient_width(mut v: ui.View<Msg>, text: str) -> f32 {
-    30.0 + v.measure_text(text, ui.Font.sized(13.5, ui.FACE_SEMIBOLD))
+priv struct CutDestinations {
+    neutral: str
+    named: str = ""
+    symbol: str = "square-pen"
+    stacked: bool = false
+    preview: f32
+    shortcut: bool = false
 }
 
-// Never shorten a login. If the strip is too narrow for both actions show
-// the extra button above it so the original action stays in the same place.
+// Both actions create a private draft. Keep the neutral target in its
+// original row, and drop decoration before sacrificing the full login.
+priv fn cut_destinations(s: State, mut v: ui.View<Msg>, width: f32) -> CutDestinations {
+    let single = CutDestinations {
+        neutral: if width < 270.0 { "Use cut text" } else { "New thread with cut text" },
+        preview: if width < 428.0 { 0.0 } else if width < 570.0 { width - 258.0 } else { width - 352.0 },
+        shortcut: width >= 570.0 }
+    let .Some(offer) = cut_recipient(s) else { return single }
+    let neutral = "New thread · No agent"
+    let named = recipient_caption(offer)
+    let font = ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+    // Each button has 22 px of padding plus a small rounding margin.
+    // Reserve the dismiss button and the three 6 px gaps around the note.
+    let left = 30.0 + v.measure_text(neutral, font)
+    let right = 30.0 + v.measure_text(named, font)
+    let room = width - left - 50.0
+    let context = v.measure_text("Private draft", ui.Font.sized(12.0, ui.FACE_REGULAR)) + 4.0
+    if room < context || right > width { return single }
+    let inline_room = room - right - 6.0
+    let minimum = std.num.max(120.0, context)
+    let stacked = inline_room < minimum
+    if stacked && s.page == .Chat && v.height() < 560.0 { return single }
+    // An icon adds 15 px plus the button's 7 px internal gap.
+    let icons = if stacked { room >= context + 22.0 && right + 22.0 <= width }
+        else { inline_room >= minimum + 44.0 }
+    let spare = if stacked { room - if icons { 22.0 } else { 0.0 } }
+        else { inline_room - if icons { 44.0 } else { 0.0 } }
+    let keys = v.measure_text(shortcut("Shift+D"), ui.Font.sized(12.0, ui.FACE_REGULAR)) + 10.0
+    let show_key = spare >= 212.0 + keys
+    CutDestinations { neutral, named, symbol: if icons { "square-pen" } else { "" }, stacked,
+        preview: if show_key { spare - keys } else { spare }, shortcut: show_key }
+}
+
 priv fn stack_recipient(s: State, mut v: ui.View<Msg>, width: f32) -> bool {
-    if s.page == .Chat && v.height() < 560.0 { return false }
-    let .Some(offer) = cut_recipient(s) else { return false }
-    let need = recipient_width(mut v, recipient_caption(offer))
-    need <= width && need + 336.0 > width
+    cut_destinations(s, mut v, width).stacked
 }
 
-priv fn recipient_button(s: State, mut v: ui.View<Msg>, room: f32) -> f32 {
-    let .Some(offer) = cut_recipient(s) else { return 0.0 }
-    let text = recipient_caption(offer)
-    let width = recipient_width(mut v, text)
-    if width > room { return 0.0 }
-    command_button(mut v, "with-agent", "", text, .CutWithAgent(move offer), .Plain, .Hug, 32.0, true)
-    width
+priv fn recipient_button(s: State, mut v: ui.View<Msg>, choices: CutDestinations) {
+    let .Some(offer) = cut_recipient(s) else { return }
+    command_button(mut v, "with-agent", choices.symbol, choices.named,
+        .CutWithAgent(move offer), .Plain, .Hug, 32.0, true)
+    v.describe(0u8, "${choices.named} · Private draft from cut text")
 }

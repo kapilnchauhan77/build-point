@@ -63,11 +63,11 @@ priv fn flow_columns(b: CodeBuffer, width: f32, cell: f32) -> u64 {
 
 priv fn flow_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, height: f32,
                    wrapping: bool, top: u64, hint: str, check_output: bool = false,
-                   review: bool = false, line_height: f32 = CODE_LINE) needs { ui.WindowHost } {
-    let cell = v.measure_text("0000000000", ui.Font.sized(CODE_SIZE, code_face())) / 10.0
+                   review: bool = false, style: CodeStyle = CodeStyle {}) needs { ui.WindowHost } {
+    let cell = v.measure_text("0000000000", ui.Font.sized(style.size, code_face())) / 10.0
     let cols = if review || check_output { review_columns(width, cell) } else { flow_columns(b, width, cell) }
     if !wrapping || b.longest <= cols {
-        code_view(b, mut v, host, width, height, hint, check_output, line_height)
+        code_view(b, mut v, host, width, height, hint, check_output, style)
         return
     }
     let flow = review_rows(b, cols)
@@ -79,7 +79,7 @@ priv fn flow_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, he
     let anchor = if top == 0 && row > 0 { b.rows[row].start } else { top }
     shown.first = code_index(shown.rows, anchor)
     shown.left = 0
-    code_view(shown, mut v, host, width, height, hint, check_output, line_height)
+    code_view(shown, mut v, host, width, height, hint, check_output, style)
 }
 
 // Pointer and vertical key input use the same visual rows as paint. Search,

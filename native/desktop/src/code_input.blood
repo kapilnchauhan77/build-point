@@ -5,6 +5,15 @@ priv const CODE_SIZE: f32 = 14.0
 priv const CODE_TOP: f32 = 8.0
 priv const CODE_EDGE: f32 = 12.0
 
+// One set of measurements travels with the input frame. The text field,
+// wrapping, syntax runs, hit testing and IME must agree on the same font.
+@derive(Copy)
+priv struct CodeStyle {
+    size: f32 = CODE_SIZE
+    height: f32 = CODE_LINE
+    source: bool = false
+}
+
 @derive(Copy, Eq)
 priv enum CodeDrag { Idle, Text, Lines, Vertical, Horizontal }
 
@@ -12,6 +21,7 @@ priv struct CodeFrame {
     width: f32
     height: f32
     cell: f32
+    style: CodeStyle
     line_height: f32
     gutter: f32
     rows: u64
@@ -47,7 +57,8 @@ priv fn code_gutter(b: CodeBuffer, width: f32, cell: f32) -> f32 {
 
 // Keep paint, hit testing, wheel deltas and the native input field on one
 // row metric, including soft-wrapped continuation rows.
-priv fn code_frame(b: CodeBuffer, width: f32, height: f32, cell: f32, line_height: f32 = CODE_LINE) -> CodeFrame {
+priv fn code_frame(b: CodeBuffer, width: f32, height: f32, cell: f32, style: CodeStyle = CodeStyle {}) -> CodeFrame {
+    let line_height = style.height
     let n = b.rows.len()
     let gutter = code_gutter(b, width, cell)
     let cols = std.num.max(1u64, (std.num.max(0.0, width - gutter - CODE_EDGE - 2.0) / cell).to_u64())
@@ -78,7 +89,7 @@ priv fn code_frame(b: CodeBuffer, width: f32, height: f32, cell: f32, line_heigh
             }
         }
     }
-    CodeFrame { width, height, cell, line_height, gutter, cols, rows, active, column, first, left, max_top, max_left }
+    CodeFrame { width, height, cell, style, line_height, gutter, cols, rows, active, column, first, left, max_top, max_left }
 }
 
 priv fn code_bar(f: CodeFrame, vertical: bool) -> (f32, f32, f32) {
@@ -156,7 +167,7 @@ priv fn code_pointer(mut b: CodeBuffer, f: CodeFrame, e: ui.InputEvent, clicks: 
     } else {
         let part = code_slice(b, row, f)
         let input = ui.TextField { value: part.value.clone() }
-        input.layout(host, ui.FieldFont { size: CODE_SIZE, face: source_face(input.value) }, f.width - f.gutter - CODE_EDGE)
+        input.layout(host, ui.FieldFont { size: f.style.size, face: source_face(input.value) }, f.width - f.gutter - CODE_EDGE)
         code_source_byte(part, input.hit(e.x - f.gutter))
     }
     if clicks == 2 {

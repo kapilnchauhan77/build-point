@@ -1,0 +1,34 @@
+namespace studio
+
+test "draft spans • pure left-to-right rows keep the original painter" {
+    for text in ["", "let x = 1", "Москва • हिन्दी • 你好", "Å 🚦 • 東京"] {
+        assert draft_spans(text).is_empty()
+    }
+}
+
+test "draft spans • mixed names stay in logical order for shaping and copy" {
+    for name in ["אור", "נוֹעָה", "نور", "مَرْحَبًا"] {
+        let text = "Tag | ${name} | keep"
+        let spans = draft_spans(text)
+        assert spans.len() == 3
+        assert !spans[0].rtl && spans[1].rtl && !spans[2].rtl
+        assert text[spans[1].start..spans[1].end] == name
+        assert spans[0].start == 0 && spans[0].end == spans[1].start
+        assert spans[1].end == spans[2].start && spans[2].end == text.len()
+    }
+}
+
+test "draft spans • numbers, adjacent scripts and a right-to-left base" {
+    let text = "אור 123 نور"
+    let spans = draft_spans(text)
+    assert spans.len() == 3
+    assert spans[0].rtl && !spans[1].rtl && spans[2].rtl
+    assert text[spans[0].start..spans[0].end] == " نور"
+    assert text[spans[1].start..spans[1].end] == "123"
+    assert text[spans[2].start..spans[2].end] == "אור "
+    let adjacent = "נוֹעָה نور"
+    let parts = draft_spans(adjacent)
+    assert parts.len() == 2 && parts[0].rtl && parts[1].rtl
+    assert adjacent[parts[0].start..parts[0].end] == " نور"
+    assert adjacent[parts[1].start..parts[1].end] == "נוֹעָה"
+}

@@ -1,0 +1,94 @@
+namespace studio
+
+// Blood's Linux host shapes each submitted string in a single direction.
+// Use the same grapheme classes and run order as TextField's caret map.
+// A span indexes the original display string. The text is never reversed.
+@derive(Copy)
+priv struct DraftSpan {
+    start: u64
+    end: u64
+    rtl: bool
+}
+
+priv fn draft_spans(text: str) -> Vec<DraftSpan> {
+    let spans: Vec<DraftSpan> = []
+    if std.text.is_ascii(text) { return move spans }
+    let raw = std.bytes.of_str(text)
+    let bytes: Vec<u64> = [0u64]
+    let levels: Vec<u8> = []
+    let first = ui.tokens.BIDI_ON
+    let has_rtl = false
+    let i = 0u64
+    while i < text.len() {
+        let end = text.next_grapheme(i)
+        let cluster = ui.tokens.BidiCluster.new()
+        while i < end {
+            let (cp, step) = ui.utf8_scalar(raw.view_of(), i, end)
+            cluster.push(cp)
+            let cls = ui.bidi_class(cp)
+            let strong = cls == ui.tokens.BIDI_R || cls == ui.tokens.BIDI_AL
+            if strong || cls == ui.tokens.BIDI_AN { has_rtl = true }
+            if first == ui.tokens.BIDI_ON && (strong || cls == ui.tokens.BIDI_L) { first = cls }
+            i += std.num.max(1u64, step)
+        }
+        bytes.push(end)
+        levels.push(cluster.finish())
+    }
+    if !has_rtl { return move spans }
+    let runs: Vec<ui.tokens.BidiRun> = []
+    ui.tokens.bidi_resolve_implicit_in_place(mut levels, first == ui.tokens.BIDI_R || first == ui.tokens.BIDI_AL)
+    ui.tokens.bidi_coalesce_and_reorder(levels.view_of(), mut runs)
+    for run in runs {
+        let lo = run.start
+        let hi = lo + run.len
+        if run.is_rtl() {
+            // Adjacent Hebrew and Arabic words can share a level. HarfBuzz
+            // also chooses a single script for a call, so separate them.
+            let script = ui.tokens.BIDI_ON
+            let pos = hi
+            while pos > lo {
+                pos -= 1
+                let (cp, _) = ui.utf8_scalar(raw.view_of(), bytes[pos], bytes[pos + 1])
+                let cls = ui.bidi_class(cp)
+                if cls != ui.tokens.BIDI_R && cls != ui.tokens.BIDI_AL { continue }
+                if script != ui.tokens.BIDI_ON && cls != script {
+                    spans.push(DraftSpan { start: bytes[pos + 1], end: bytes[hi], rtl: true })
+                    hi = pos + 1
+                }
+                script = cls
+            }
+        }
+        spans.push(DraftSpan { start: bytes[lo], end: bytes[hi], rtl: run.is_rtl() })
+    }
+    move spans
+}
+
+// Selections are stored in logical order. Paint each overlap separately so
+// a partial selection inside a right-to-left word stays over that word.
+priv fn paint_draft_spans(mut v: ui.View<Msg>, text: str, spans: Vec<DraftSpan>, part: DraftPart,
+                          metrics: ComposeMetrics, width: f32, y: f32, a: u64, b: u64, finding: bool) {
+    let left: f32 = 0.0
+    for span in spans {
+        let run = text[span.start..span.end]
+        let font = ui.Font.sized(metrics.size, draft_face(part, run))
+        let advance = v.measure_text(run, font)
+        let lo = std.num.max(a, span.start)
+        let hi = std.num.min(b, span.end)
+        if hi > lo {
+            let x = if span.rtl { advance - v.measure_text(text[span.start..hi], font) }
+                else { v.measure_text(text[span.start..lo], font) }
+            let z = if span.rtl { advance - v.measure_text(text[span.start..lo], font) }
+                else { v.measure_text(text[span.start..hi], font) }
+            if z > x {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(COMPOSE_X + left + x, y, z - x, metrics.line),
+                    fill: if finding { rgb(0x795221) } else { ui.Color.srgb(88, 132, 255, 0.32) } })
+            }
+        }
+        if width > left {
+            let _ = v.paint_text(run, ui.PaintText {
+                at: ui.Rect.new(COMPOSE_X + left, y, width - left, metrics.line), font, color: draft_ink(part),
+            })
+        }
+        left += advance
+    }
+}

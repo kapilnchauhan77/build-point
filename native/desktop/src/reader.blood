@@ -149,25 +149,30 @@ priv fn append_excerpts(mut s: State, text: str) {
     compose_edit(mut s, s.thread, .Insert(move insert))
 }
 
-priv const READER_PAD: f32 = 6.0
-priv const READER_GAP: f32 = 6.0
-
-// Ordinary source uses the full 14-point font with three points of leading.
-// Keep the same density through selection, editing and the last-check strip.
-priv fn source_line_height(s: State) -> f32 {
-    if file_scope(s) && !s.reader.diff && grid_separator(s.reader.path) == 0 { 17.0 } else { CODE_LINE }
+// Reclaim the extra space for larger type from the header and outer
+// margins. Keep the same source context with the check strip open.
+priv fn ordinary_source(s: State) -> bool {
+    s.page == .Reader && file_scope(s) && !s.reader.diff && grid_separator(s.reader.path) == 0 && !has_reference(s)
 }
+
+priv fn reader_style(s: State) -> CodeStyle {
+    if ordinary_source(s) { CodeStyle { size: 15.0, height: 18.0, source: true } } else { CodeStyle {} }
+}
+
+priv fn workspace_top(s: State) -> f32 { if ordinary_source(s) { 40.0 } else { 57.0 } }
+priv fn reader_pad(s: State) -> f32 { if ordinary_source(s) { 3.0 } else { 6.0 } }
+priv fn reader_gap(s: State) -> f32 { if ordinary_source(s) { 4.0 } else { 6.0 } }
 
 // Reserve the same sheet while selecting, changing mode and saving.
 // Comparisons, split panes and data grids have dedicated tools.
 priv fn single_toolbar(s: State, width: f32) -> bool {
-    width >= 640.0 && file_scope(s) && !s.reader.diff && grid_separator(s.reader.path) == 0 && !has_reference(s)
+    width >= 640.0 && ordinary_source(s)
 }
 
 priv fn reader_height(s: State, height: f32, one: bool) -> f32 {
     let tools = if !one && s.reader.project != 0 { 2.0 } else { 1.0 }
-    let notice = if s.notice.is_empty() { 0.0 } else { 36.0 + READER_GAP }
-    height - 58.0 - 2.0 * READER_PAD - tools * (34.0 + READER_GAP) - notice
+    let notice = if s.notice.is_empty() { 0.0 } else { 36.0 + reader_gap(s) }
+    height - workspace_top(s) - 1.0 - 2.0 * reader_pad(s) - tools * (34.0 + reader_gap(s)) - notice
 }
 
 priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
@@ -179,7 +184,7 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
     let one = single_toolbar(s, width)
     let height = reader_height(s, v.height(), one)
     let show_check = height >= 395.0 && width >= 300.0 && file_check_available(s)
-    if show_check { height -= FILE_CHECK_HEIGHT + READER_GAP }
+    if show_check { height -= FILE_CHECK_HEIGHT + reader_gap(s) }
     let selected = !b.range.empty()
     let grid = grid_active(s)
     if !one && s.reader.project != 0 { project_toolbar(s, mut v, width) }
@@ -225,7 +230,7 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
                     if s.reader.wrapping { .Active } else { .Quiet })
             }
             if code_missed(b) {
-                if one { inline_file_controls(s, mut v) }
+                if one { inline_file_controls(s, mut v, width) }
                 return
             }
             icon_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" }, .CopySource(s.serial), .Plain)
@@ -235,7 +240,7 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
                     if s.reader.wrapping { .Active } else { .Quiet }, .Hug, 32.0)
             }
             if code_missed(b) {
-                if one { inline_file_controls(s, mut v) }
+                if one { inline_file_controls(s, mut v, width) }
                 return
             }
             command_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" },
@@ -249,7 +254,7 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
                 icon_button(mut v, "quote", "quote", caption, .QuoteCode(s.serial), .Primary)
             } else { command_button(mut v, "quote", "quote", caption, .QuoteCode(s.serial), .Primary, .Hug, 32.0) }
         }
-        if one { inline_file_controls(s, mut v) }
+        if one { inline_file_controls(s, mut v, width) }
     }
     if has_reference(s) { paired_sources(s, mut v, width, height) }
     else {
@@ -257,7 +262,7 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
             if grid { grid_view(s.reader, mut v, s.host, width, height) }
             else {
                 flow_sheet(b, mut v, s.host, width, height, s.reader.wrapping, s.reader.top, "Find in file",
-                    false, false, source_line_height(s))
+                    false, false, reader_style(s))
             }
         }
     }

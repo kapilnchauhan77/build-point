@@ -103,7 +103,7 @@ priv fn code_paint_tone(mut v: ui.View<Msg>, f: CodeFrame, part: CodeSlice, y: f
                 if left < f.width - CODE_EDGE {
                     let _ = v.paint_text(part.value[i..end], ui.PaintText {
                         at: ui.Rect.new(left, y, f.width - CODE_EDGE - left, f.line_height),
-                        font: ui.Font.sized(CODE_SIZE, code_face()), color: rgb(tone),
+                        font: ui.Font.sized(f.style.size, code_face()), color: rgb(tone),
                     })
                 }
                 first = end
@@ -139,9 +139,10 @@ priv fn code_paint_row(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: Co
             paint_identifier(mut v, f, part, y, font, ascii, start_of_line + token.start, start_of_line + token.end)
         }
         // Match and selection backgrounds need a high contrast foreground.
-        let selected = prepared && !b.range.empty() && start_of_line + token.start < b.range.end() &&
+        let selected = (prepared || f.style.source) && !b.range.empty() && start_of_line + token.start < b.range.end() &&
             start_of_line + token.end > b.range.start()
-        let next = if selected { TEXT } else { code_tone(token.tone) }
+        let next = if f.style.source { source_tone(token.tone, selected) }
+            else if selected { TEXT } else { code_tone(token.tone) }
         if next != tone {
             let at = code_byte(part, start_of_line + token.start)
             code_paint_tone(mut v, f, part, y, start, at, tone, ascii, font, mixed)
@@ -162,7 +163,8 @@ priv fn code_highlight(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame, row: Co
     let suffix = if sel.end() > row.end && part.end == row.end { f.cell } else { 0.0 }
     let w = std.num.min(f.width - CODE_EDGE - x, v.measure_text(part.value[a..z], font) + suffix)
     if w > 0.0 {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, f.line_height), fill: rgb(0x354f78) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, f.line_height),
+            fill: rgb(if f.style.source { 0x285888u32 } else { 0x354f78u32 }) })
     }
 }
 
@@ -183,7 +185,7 @@ priv fn code_scrollbars(mut v: ui.View<Msg>, b: CodeBuffer, f: CodeFrame) {
 // the current visible slice. Syntax and selection are painted once beneath
 // it. Other visible rows have no retained controls.
 priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame, check_output: bool = false) needs { ui.WindowHost } {
-    let line_font = ui.Font.sized(12.0, ui.FACE_MONO)
+    let line_font = ui.Font.sized(if f.style.source { 13.0 } else { 12.0 }, ui.FACE_MONO)
     line_font.align = .Right
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.gutter - 13.0, 0.0, 1.0, f.height),
         fill: rgb(EDGE) })
@@ -226,12 +228,15 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame, 
         } else if row.offset == 0 {
             let number = if row.number > 0 { row.number } else { i + 1 }
             let _ = v.paint_text("$number", ui.PaintText { at: ui.Rect.new(0.0, y, f.gutter - 23.0, f.line_height),
-                font: line_font, color: rgb(if i == f.active { PRIMARY } else { SUBTLE }) })
+                font: line_font, color: rgb(if i == f.active { PRIMARY } else if f.style.source { 0xabb2c2u32 } else { SUBTLE }) })
         }
         let part = code_slice(b, row, f)
-        let font = ui.Font.sized(CODE_SIZE, source_face(part.value))
+        let font = ui.Font.sized(f.style.size, source_face(part.value))
         if !marked || i != f.active {
             if source_row < b.patch.len() { paint_diff_marks(mut v, f, b.patch[source_row], part, y, font) }
+            if f.style.source && row.offset == 0 && f.left == 0 {
+                source_guides(mut v, f, part.value, b.tab, y)
+            }
             code_highlight(mut v, b, f, row, part, y, font)
             code_paint_row(mut v, b, f, row, part, y, font, name, mut spans, color_log)
         }
@@ -245,8 +250,8 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame, 
     code_scrollbars(mut v, b, f)
     let width = f.width - f.gutter - CODE_EDGE
     let face = if east_asian(b.mark) { POINT_CJK_MONO } else { source_face(input.value) }
-    let font = ui.Font.sized(CODE_SIZE, face)
-    let mono = ui.FieldFont { size: CODE_SIZE, face }
+    let font = ui.Font.sized(f.style.size, face)
+    let mono = ui.FieldFont { size: f.style.size, face }
     if marked {
         input.preedit(b.mark, b.clause, b.clause)
         let span = input.marked
@@ -342,7 +347,7 @@ priv fn code_footer(b: CodeBuffer, mut v: ui.View<Msg>, f: CodeFrame) {
 }
 
 priv fn code_view(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, height: f32,
-                  hint: str = "Find in file", check_output: bool = false, line_height: f32 = CODE_LINE) needs { ui.WindowHost } {
+                  hint: str = "Find in file", check_output: bool = false, typography: CodeStyle = CodeStyle {}) needs { ui.WindowHost } {
     let bg = fill(mut v, CANVAS)
     v.col("code", ui.Box { h: .Fixed(height), style: bg }) { mut v =>
         if !b.supported {
@@ -353,9 +358,9 @@ priv fn code_view(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, hei
         if sheet < 44.0 || width < 225.0 { label(mut v, "compact", "Enlarge editor to continue.", 12.0, MUTED); return }
         if b.finding { code_find_bar(b, mut v, host, width, hint) }
         if b.locating { code_location_bar(b, mut v, host, width) }
-        let font = ui.Font.sized(CODE_SIZE, code_face())
+        let font = ui.Font.sized(typography.size, code_face())
         let cell = std.num.max(1.0, v.measure_text("0000000000", font) / 10.0)
-        let f = code_frame(b, width, sheet, cell, line_height)
+        let f = code_frame(b, width, sheet, cell, typography)
         v.col("sheet", ui.Box { h: .Fixed(sheet) }) { mut v => code_sheet(b, mut v, host, f, check_output) }
         code_footer(b, mut v, f)
     }

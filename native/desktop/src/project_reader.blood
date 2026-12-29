@@ -151,7 +151,7 @@ priv fn comparison(mut v: ui.View<Msg>, r: Reader, key: str, text: str, width: f
         if r.mode == key { .Active } else { .Quiet }, 31.0)
 }
 
-priv fn inline_file_controls(s: State, mut v: ui.View<Msg>) {
+priv fn inline_file_controls(s: State, mut v: ui.View<Msg>, width: f32) {
     separator(mut v, "file-rule", true)
     if can_split(s) {
         icon_button(mut v, "split", "panel-left", "Split", .Split { serial: s.serial, action: .Choose })
@@ -160,7 +160,7 @@ priv fn inline_file_controls(s: State, mut v: ui.View<Msg>) {
         icon_button(mut v, "compare", "file-diff", "Review diff", .Browse(.Compare { mode: "combined", start: 1 }))
     }
     icon_button(mut v, "reload", "refresh-cw", "Reload file", .Browse(.ViewFile))
-    file_edit_controls(s, mut v)
+    file_edit_controls(s, mut v, width)
 }
 
 priv fn project_toolbar(s: State, mut v: ui.View<Msg>, width: f32) {
