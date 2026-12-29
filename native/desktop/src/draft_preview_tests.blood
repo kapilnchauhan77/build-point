@@ -1,0 +1,39 @@
+namespace studio
+
+test "replace preview shows the actual selected occurrence before a pending edit" {
+    let s = State { thread: 3, project: 2, expanded_draft: true }
+    let body = "{\"open\":\"Late\", \"end\":\"LATE\"}"
+    compose_edit(mut s, 3, .Insert(body.clone()))
+    event(mut s, draft_cmd(3, .Open))
+    query_prompt(mut s, "late")
+    event(mut s, draft_cmd(3, .Step(true)))
+    event(mut s, draft_cmd(3, .Replace))
+    replacement_text(mut s, "early")
+    let .Some(hit) = draft_hit(s.editor.find) else { assert false; return }
+    assert s.draft == body && replacement_preview(s, 700.0) && !replacement_preview(s, 340.0)
+    assert edit_excerpt(s.draft[hit.start()..hit.end()], 0, 10) == "“LATE”"
+    assert edit_excerpt(s.editor.find.replacement.value, 0, 10) == "“early”"
+    assert s.pending.op.is_empty()
+    event(mut s, draft_correction(s))
+    assert !replacement_preview(s, 700.0) && s.draft == "{\"open\":\"Late\", \"end\":\"early\"}"
+    event(mut s, draft_correction(s, true))
+    assert s.draft == body && s.pending.op.is_empty()
+}
+
+test "preview distinguishes pasted separators and extracts graphemes near a long common prefix" {
+    assert edit_excerpt("a\nb", 0, 10) == "“a\\nb”"
+    assert edit_excerpt("a\\nb", 0, 10) == "“a\\\\nb”"
+    assert edit_excerpt("", 0, 10) == "Delete"
+    assert edit_prefix("ábc", "âbc") == 0
+    assert edit_prefix("é", "e") == 0
+    assert edit_excerpt("👩🏾‍💻", 0, 10) == "“👩🏾‍💻”"
+    assert edit_excerpt("👨🏾‍💻", 0, 10) == "“👨🏾‍💻”"
+    assert edit_excerpt("Linked 👩🏾‍💻", 7, 10).contains("👩🏾‍💻")
+    let stem = "日本".repeat(180)
+    let a = "${stem}16:05"
+    let b = "${stem}16:15"
+    let at = edit_prefix(a, b)
+    assert at == stem.len() + 3
+    assert edit_excerpt(a, at, 16).contains("16:05")
+    assert edit_excerpt(b, at, 16).contains("16:15")
+}

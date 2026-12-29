@@ -138,7 +138,7 @@ priv fn read_group(mut s: State, q: wire.ProjectRequest, move data: wire.Project
         s.notice = "Open a single file to review these changes."
         return
     }
-    b.patch = move patch
+    attach_patch(mut b, move patch)
     b.read_only = true
     let end = q.start + data.files.len() - 1
     let name = if data.total == 1 { "1 file" } else if data.total == data.files.len() { "${data.total} files" }

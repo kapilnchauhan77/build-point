@@ -9,6 +9,7 @@ priv enum CheckPhase { Input, Preparing, Ready, Starting, Running, Stopping, Fin
 priv enum CheckAction {
     Text { value: str }, Timeout, Preview, Edit, Repeat, Compare, Inspect { index: u64 }
     Run, Cancel, Copy, Quote, Fork, Hint, Focus, Changes, Clear
+    ReviewLast, ForgetLast
 }
 
 priv struct LocalCheck {
@@ -63,6 +64,7 @@ priv fn check_cmd(s: State, move action: CheckAction) -> Msg {
 priv fn open_check(mut s: State) {
     s.serial += 1
     s.check = LocalCheck { project: s.project, thread: s.thread, owner: s.me.clone(), folder: current_folder(s) }
+    if command_scope(s) { s.check.timeout_ms = s.recent_command.timeout_ms }
     s.review = TextReview {}
 }
 
@@ -160,6 +162,11 @@ priv fn check_action(mut s: State, serial: u64, move action: CheckAction, mut cm
     if !check_current(s, serial) || s.nav.search { return }
     let phase = s.check.phase
     match move action {
+        .ReviewLast => review_recent_command(mut s),
+        .ForgetLast => if offer_command(s) {
+            s.recent_command = ProjectCommand {}
+            cmds.focus(check_input_id(s))
+        },
         .Text { value } => if phase == .Input {
             if value != s.check.command { s.check.runs.clear() }
             s.check.command = move value
@@ -201,6 +208,7 @@ priv fn check_action(mut s: State, serial: u64, move action: CheckAction, mut cm
             file_action(mut s, .Switch(true), mut cmds)
         },
         .Clear => if phase == .Finished {
+            s.recent_command = ProjectCommand {}
             open_check(mut s)
             s.notice = ""
             cmds.focus(check_input_id(s))
@@ -212,7 +220,7 @@ priv fn check_action(mut s: State, serial: u64, move action: CheckAction, mut cm
         .Cancel => if phase == .Starting || phase == .Running { s.check.phase = .Stopping },
         .Focus => if check_text(s, serial) { review_focus(s, mut cmds) },
         .Hint => if phase == .Ready { s.notice = "Click Run check or press Space while that button is focused." },
-        .Copy => if phase == .Finished && check_text(s, serial) {
+        .Copy => if phase == .Finished && check_text(s, serial) && !code_missed(s.review.buffer) {
             if code_pick(s.review.buffer) is .Some(pick) { s.copy_now = pick.text.clone() }
             else { s.copy_now = s.review.buffer.doc.to_str() }
         },

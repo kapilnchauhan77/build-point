@@ -191,6 +191,7 @@ priv fn check_finish(mut s: State, move response: wire.CheckResponse) {
     s.notice = ""
     check_output_document(mut s, move response.output)
     remember_run(mut s)
+    keep_command(mut s)
 }
 
 priv fn close_check(move child: std.sys.IoChild) needs { std.sys.Process } {

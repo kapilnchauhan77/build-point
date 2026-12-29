@@ -189,9 +189,7 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame) 
         }
         let source_row = if row.number > 0 { row.number - 1 } else { i }
         if source_row < b.patch.len() {
-            let m = b.patch[source_row]
-            if row.offset != 0 { m.old = 0; m.new = 0 }
-            patch_margin(mut v, f, m, y, line_font)
+            patch_margin(mut v, f, b.patch[source_row], y, line_font, row.offset != 0)
         } else if row.offset == 0 {
             let number = if row.number > 0 { row.number } else { i + 1 }
             let _ = v.paint_text("$number", ui.PaintText { at: ui.Rect.new(0.0, y, f.gutter - 23.0, CODE_LINE),
@@ -200,6 +198,7 @@ priv fn code_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, f: CodeFrame) 
         let part = code_slice(b, row, f)
         let font = ui.Font.sized(CODE_SIZE, source_face(part.value))
         if !marked || i != f.active {
+            if source_row < b.patch.len() { paint_diff_marks(mut v, f, b.patch[source_row], part, y, font) }
             code_highlight(mut v, b, f, row, part, y, font)
             code_paint_row(mut v, b, f, row, part, y, font, mut spans)
         }
@@ -253,20 +252,23 @@ priv fn code_find_bar(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32,
             font: ui.Font.sized(14.0, face), caret_ink: .Some(rgb(PRIMARY)) })
         let spec = ui.FieldSpec { w: .Fill, h: .Fixed(32.0), style }
         let query = ui.TextField { value: b.query.value.clone(), selection: b.query.selection, rev: b.query.rev }
-        let right = if width >= 440.0 { 278.0 } else { 200.0 }
+        let right = if b.missing { 168.0 } else if width >= 440.0 { 278.0 } else { 200.0 }
         query.layout(host, ui.FieldFont { size: 14.0, face }, std.num.max(24.0, width - right))
         v.text_field("query", hint, query, spec,
             |move change| .Code { serial: b.serial, edit: .Query(move change) })
         v.on_input(|move e| code_query_input(b, move e))
-        if width >= 440.0 {
-            let at = code_index(b.rows, b.range.start())
-            let line = if b.rows[at].number > 0 { b.rows[at].number } else { at + 1 }
-            let status = if b.missing { "No match" } else if b.query.value.is_empty() { "Literal" }
-                else { "Line $line" }
-            label(mut v, "result", status, 12.0, if b.missing { WARNING } else { MUTED })
+        if b.missing {
+            label(mut v, "result", if b.query.value.is_empty() { "Too long" } else { "No match" }, 12.0, WARNING)
+            v.describe_live_polite()
+        } else {
+            if width >= 440.0 {
+                let at = code_index(b.rows, b.range.start())
+                let line = if b.rows[at].number > 0 { b.rows[at].number } else { at + 1 }
+                label(mut v, "result", if b.query.value.is_empty() { "Literal" } else { "Line $line" }, 12.0, MUTED)
+            }
+            code_button(mut v, b, "previous", "Prev", 48.0, .Previous)
+            code_button(mut v, b, "next", "Next", 48.0, .Next)
         }
-        code_button(mut v, b, "previous", "Prev", 48.0, .Previous)
-        code_button(mut v, b, "next", "Next", 48.0, .Next)
         code_button(mut v, b, "close", "Done", 50.0, .Escape)
     }
 }

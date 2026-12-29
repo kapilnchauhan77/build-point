@@ -35,18 +35,23 @@ priv fn file_visit_valid(s: State) -> bool {
         !mark.folder.is_empty() && mark.folder == current_folder(s)
 }
 
-priv fn park_file(mut s: State) {
-    let r = s.reader
+priv fn source_visit(s: State, r: Reader) -> FileVisit {
     let b = r.buffer
     if s.page != .Reader || !file_scope(s) || r.diff || r.message != 0 || r.shared || r.path.is_empty() ||
-        !can_post(s) || !s.remote.is_empty() || !reader_allowed(s, s.serial) || !b.supported ||
-        file_dirty(s) || saving_file(s) || !active_visit(s.catalog, current_visit(s)) { return }
+        !can_post(s) || !s.remote.is_empty() || !b.supported ||
+        (!reader_allowed(s, b.serial) && !reference_allowed(s, b.serial)) ||
+        file_dirty(s) || saving_file(s) || !active_visit(s.catalog, current_visit(s)) { return FileVisit {} }
     let line = if b.manual && b.range.empty() { std.num.min(b.first + 1, b.rows.len()) }
         else { code_index(b.rows, b.range.start()) + 1 }
-    s.recent_file = FileVisit { visit: current_visit(s), owner: s.me.clone(), folder: current_folder(s),
-        serial: s.serial, path: r.path.clone(), line, content: visit_content(b), range: b.range,
+    FileVisit { visit: current_visit(s), owner: s.me.clone(), folder: current_folder(s),
+        serial: b.serial, path: r.path.clone(), line, content: visit_content(b), range: b.range,
         first: b.first, left: b.left, top: r.top, manual: b.manual, trailing: b.trailing, wrapping: r.wrapping,
         editing: !b.read_only, grid: grid_active(s), grid_left: r.grid.left }
+}
+
+priv fn park_file(mut s: State) {
+    let mark = source_visit(s, s.reader)
+    if mark.serial != 0 { s.recent_file = move mark }
 }
 
 priv fn can_return_file(s: State) -> bool {

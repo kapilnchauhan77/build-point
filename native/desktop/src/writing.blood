@@ -75,7 +75,8 @@ priv fn draft_sizing(s: State, mut v: ui.View<Msg>, width: f32) -> ComposeLayout
         let cap = if s.context.kind == .Paths && context_open(s) { 4u64 } else { 20u64 }
         return compose_size(s, mut v, width - 10.0, std.num.min(rows, cap))
     }
-    let available = std.num.max(90.0, room - 45.0)
+    let preview = if replacement_preview(s, height) { 33.0 } else { 0.0 }
+    let available = std.num.max(90.0, room - 45.0 - preview)
     let rows = ((available - 2.0 * COMPOSE_Y) / COMPOSE_LINE).to_u64()
     let layout = compose_size(s, mut v, width - 10.0, rows)
     layout.height = available

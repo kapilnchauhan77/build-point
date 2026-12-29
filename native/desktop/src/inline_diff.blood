@@ -1,0 +1,174 @@
+namespace studio
+
+// Decorations only. Keep original document byte ranges, including on
+// continuation rows. A zero-length interval has no ink on that side.
+@derive(Copy)
+priv struct DiffMark { start: u64 = 0, end: u64 = 0 }
+
+priv struct DiffRow { stops: Vec<u64> = [], ink: u64 = 0 }
+
+priv struct DiffPair {
+    before: [DiffMark; 4] = [DiffMark {}; 4]
+    after: [DiffMark; 4] = [DiffMark {}; 4]
+    count: u64 = 0
+    score: u64 = 0
+}
+
+priv fn diff_row(text: str, row: CodeLine) -> DiffRow {
+    // Skip the +/- sign, never part of a replacement. If a leading
+    // combining mark attaches to that sign, keep the ordinary row color.
+    if row.end <= row.start + 1 || row.end - row.start > 2048 ||
+        text.next_grapheme(row.start) != row.start + 1 { return DiffRow {} }
+    let p = row.start + 1
+    let out = DiffRow { stops: [p] }
+    while p < row.end {
+        let next = if row.simple { p + 1 } else { text.next_grapheme(p) }
+        if next > row.end || next - p > 32 || out.stops.len() > 512 { return DiffRow {} }
+        if text.byte(p) != 32 && text.byte(p) != 9 { out.ink += 1 }
+        out.stops.push(next)
+        p = next
+    }
+    out
+}
+
+priv fn diff_same(text: str, a: Vec<u64>, i: u64, b: Vec<u64>, j: u64) -> bool {
+    text.byte(a[i]) == text.byte(b[j]) && text[a[i]..a[i + 1]] == text[b[j]..b[j + 1]]
+}
+
+// Preserve unchanged stretches between separate edits. A shared letter
+// inside two different words is usually noise. The rolling table finds
+// contiguous matches, with a hard cost limit shared by the whole page.
+priv fn diff_gap(text: str, a: Vec<u64>, lo: u64, hi: u64, b: Vec<u64>, left: u64, right: u64,
+                 mut pair: DiffPair, mut budget: u64, depth: u64) {
+    if pair.count > 4 { return }
+    let cost = (hi - lo) * (right - left)
+    if cost > 16384 || cost > budget || depth > 4 { pair.count = 5; return }
+    let longest = 0u64
+    let x = 0u64
+    let y = 0u64
+    if hi > lo && right > left {
+        budget -= cost
+        let run = Vec.filled<u64>(right - left, 0)
+        for i in lo..hi {
+            // Scan both sides forward to keep repeated separators in order.
+            let diagonal = 0u64
+            for j in left..right {
+                let n = if diff_same(text, a, i, b, j) { diagonal + 1 } else { 0u64 }
+                diagonal = run[j - left]
+                run[j - left] = n
+                if n <= longest { continue }
+                // Even a single separator keeps two edited values distinct.
+                let c = text.byte(a[i])
+                if n >= 3 || c == 32 || c == 9 || c == 44 || c == 59 {
+                    longest = n
+                    x = i + 1 - n
+                    y = j + 1 - n
+                }
+            }
+        }
+    }
+    if longest > 0 {
+        diff_gap(text, a, lo, x, b, left, y, mut pair, mut budget, depth + 1)
+        diff_gap(text, a, x + longest, hi, b, y + longest, right, mut pair, mut budget, depth + 1)
+    } else {
+        if pair.count < 4 {
+            pair.before[pair.count] = DiffMark { start: a[lo], end: a[hi] }
+            pair.after[pair.count] = DiffMark { start: b[left], end: b[right] }
+        }
+        pair.count += 1
+    }
+}
+
+priv fn diff_pair(text: str, before: DiffRow, after: DiffRow, mut budget: u64) -> DiffPair {
+    let pair = DiffPair {}
+    if before.ink < 2 || after.ink < 2 { return pair }
+    let a = before.stops
+    let b = after.stops
+    let p = 0u64
+    let x = a.len() - 1
+    let y = b.len() - 1
+    let shared = 0u64
+    while p < x && p < y && diff_same(text, a, p, b, p) {
+        if text.byte(a[p]) != 32 && text.byte(a[p]) != 9 { shared += 1 }
+        p += 1
+    }
+    while x > p && y > p && diff_same(text, a, x - 1, b, y - 1) {
+        x -= 1
+        y -= 1
+        if text.byte(a[x]) != 32 && text.byte(a[x]) != 9 { shared += 1 }
+    }
+    // Similarity of unchanged edges, excluding blank space. Require
+    // two anchors and close to half the visible content in common.
+    let score = 200 * shared / (before.ink + after.ink)
+    if shared < 2 || score < 45 { return pair }
+    diff_gap(text, a, p, x, b, p, y, mut pair, mut budget, 0)
+    if pair.count <= 4 { pair.score = score }
+    pair
+}
+
+// Only mutual, unambiguous best matches in document order within one
+// contiguous -/+ block. A note, hunk, file or context row breaks the block.
+priv fn diff_block(text: str, rows: Vec<CodeLine>, mut patch: Vec<Margin>, start: u64,
+                   middle: u64, end: u64, mut budget: u64) {
+    if middle == end || end - start > 24 { return }
+    let lines: Vec<DiffRow> = []
+    for i in start..end { lines.push(diff_row(text, rows[i])) }
+    let pairs: Vec<DiffPair> = []
+    let n = middle - start
+    let m = end - middle
+    for i in 0..n {
+        for j in 0..m { pairs.push(diff_pair(text, lines[i], lines[n + j], mut budget)) }
+    }
+    let best: Vec<u64> = []
+    let next = 0u64
+    for i in 0..n {
+        let j = 0u64
+        for k in 1..m { if pairs[i * m + k].score > pairs[i * m + j].score { j = k } }
+        let score = pairs[i * m + j].score
+        let unique = score > 0
+        for k in 0..m { if k != j && pairs[i * m + k].score >= score { unique = false } }
+        for k in 0..n { if k != i && pairs[k * m + j].score >= score { unique = false } }
+        if unique {
+            if j < next { return }
+            next = j + 1
+            best.push(i * m + j)
+        }
+    }
+    for index in best {
+        patch[start + index / m].marks = pairs[index].before
+        patch[middle + index % m].marks = pairs[index].after
+    }
+}
+
+priv fn attach_patch(mut b: CodeBuffer, move patch: Vec<Margin>) {
+    if b.supported && patch.len() == b.rows.len() {
+        let budget = 262144u64
+        let i = 0u64
+        while i < patch.len() {
+            if patch[i].kind != .Remove { i += 1; continue }
+            let first = i
+            while i < patch.len() && patch[i].kind == .Remove { i += 1 }
+            let split = i
+            while i < patch.len() && patch[i].kind == .Add { i += 1 }
+            diff_block(b.doc.text(), b.rows, mut patch, first, split, i, mut budget)
+        }
+    }
+    b.patch = move patch
+}
+
+priv fn paint_diff_marks(mut v: ui.View<Msg>, f: CodeFrame, m: Margin, part: CodeSlice,
+                        y: f32, font: ui.Font) {
+    if m.kind != .Add && m.kind != .Remove { return }
+    for span in m.marks {
+        if span.end <= span.start || span.end <= part.start || span.start >= part.end { continue }
+        let a = code_byte(part, span.start)
+        let z = code_byte(part, span.end)
+        let x = f.gutter + v.measure_text(part.value[0..a], font)
+        let w = std.num.min(f.width - CODE_EDGE - x, v.measure_text(part.value[a..z], font))
+        if w <= 0.0 { continue }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, CODE_LINE), radius: 2.0,
+            fill: rgb(if m.kind == .Add { 0x155443u32 } else { 0x702938u32 }) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + CODE_LINE - 2.0, w, 2.0),
+            fill: rgb(if m.kind == .Add { PRIMARY } else { DANGER }) })
+    }
+}

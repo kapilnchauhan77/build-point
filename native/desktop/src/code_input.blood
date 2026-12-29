@@ -352,9 +352,12 @@ priv fn code_dispatch(mut b: CodeBuffer, host: u64, move edit: CodeEdit,
         .Input { frame, event } => code_event(mut b, frame, move event, host),
         .Query { change } => {
             if !b.finding { return }
-            if change.text.len() > 2048 { b.notice = "Find text is too long."; return }
             let input = find_input(host, change, 2048)
-            if input.text.len() > 6144 { b.notice = "Find text is too long."; return }
+            if change.text.len() > 2048 || input.text.len() > 6144 {
+                b.query.set("")
+                code_miss(mut b)
+                return
+            }
             if b.query.apply_change(input) is .Changed { code_find(mut b, false, false) }
         },
         .Native { change } => match change.operation {

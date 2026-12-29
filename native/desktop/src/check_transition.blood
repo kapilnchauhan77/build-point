@@ -1,0 +1,78 @@
+namespace studio
+
+// Evidence only from adjacent completed runs of the same command. Retain
+// a short caption outside the raw document so Copy and Quote stay exact.
+priv struct CheckTransition {
+    label: str = ""
+    short: str = ""
+}
+
+priv struct ResultNames {
+    passed: Vec<str> = []
+    failed: Vec<str> = []
+    ambiguous: Vec<str> = []
+}
+
+priv fn result_names(output: str) -> ResultNames {
+    let found = ResultNames {}
+    let at = 0u64
+    while at < output.len() {
+        let end = line_end(output, at)
+        let begin = at
+        at = end + 1
+        if end - begin > 1024 { continue }
+        let text = output[begin..end].trim()
+        let .Ok(pair) = try text.split_once(" ") else { continue }
+        let pass = pair.before == "PASS" || pair.before == "PASSED"
+        if !pass && pair.before != "FAIL" && pair.before != "FAILED" { continue }
+        let name = pair.after.trim()
+        // Slashes and hyphens often distinguish two separate cases. Only
+        // remove an explicit expected/actual diagnostic on a failure.
+        if !pass {
+            for marker in [" / expected ", " - expected "] {
+                if (try name.split_once(marker)) is .Ok(p) {
+                    if p.after.contains(", got ") { name = p.before.trim(); break }
+                }
+            }
+        }
+        if name.len() > 128 || !wire.valid_literal(name) || name.contains("\t") { continue }
+        if found.passed.len() + found.failed.len() >= 128 { return ResultNames {} }
+        if found.passed.contains(name) || found.failed.contains(name) {
+            if !found.ambiguous.contains(name) { found.ambiguous.push(name.clone()) }
+        } else if pass { found.passed.push(name.clone()) }
+        else { found.failed.push(name.clone()) }
+    }
+    found
+}
+
+priv fn check_transition(before: RunOutput, after: RunOutput) -> CheckTransition {
+    let green = before.status == "failed" && after.status == "passed"
+    let red = before.status == "passed" && after.status == "failed"
+    if (!green && !red) || before.truncated || after.truncated || before.number == 0 ||
+        after.number != before.number + 1 { return CheckTransition {} }
+    let a = result_names(before.output)
+    let b = result_names(after.output)
+    let prior = if green { a.failed } else { a.passed }
+    let current = if green { b.passed } else { b.failed }
+    let labels: Vec<str> = []
+    for name in prior {
+        if a.ambiguous.contains(name) || b.ambiguous.contains(name) || !current.contains(name) { continue }
+        labels.push(name.clone())
+        if labels.len() >= 3 { break }
+    }
+    let short = if green { "Failed → passed" } else { "Passed → failed" }
+    if labels.is_empty() { return CheckTransition { label: short.clone(), short } }
+    let title = if green { "Now passing" } else { "Now failing" }
+    let detail = std.text.join(labels, ", ")
+    CheckTransition { label: "$title   $detail", short }
+}
+
+priv fn transition_label(mut v: ui.View<Msg>, run: RunOutput, width: f32) {
+    let status = run.transition
+    let room = std.num.max(60.0, width - 194.0)
+    let text = if room >= 190.0 { status.label.clone() } else { status.short.clone() }
+    let face = prompt_face(text)
+    let short = fitted(mut v, text, room, 13.0, face)
+    label(mut v, "transition", short, 13.0, run_tone(run.status), face)
+    v.describe(0u8, "Run ${run.number} · ${status.label}")
+}

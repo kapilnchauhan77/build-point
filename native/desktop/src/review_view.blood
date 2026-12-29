@@ -48,6 +48,7 @@ priv fn review_compact_header(s: State, mut v: ui.View<Msg>, width: f32) {
     if r.show_links { return }
     v.row("tools", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
         if links { command_button(mut v, "links", "", "Links ${r.links}", review_cmd(s, .Links), .Quiet, .Hug, 32.0) }
+        if code_missed(b) { return }
         if quote {
             command_button(mut v, "quote", "", if b.range.empty() { "Quote" } else { "Add to draft" },
                 review_cmd(s, .Quote), .Quiet, .Hug, 32.0)
@@ -92,6 +93,7 @@ priv fn review_header(s: State, mut v: ui.View<Msg>, width: f32) {
         if links {
             command_button(mut v, "links", "link", "Links ${r.links}", review_cmd(s, .Links), .Quiet, .Hug, 32.0)
         }
+        if code_missed(b) { return }
         if quote {
             let name = if b.range.empty() { "Quote" } else { "Add to draft" }
             command_button(mut v, "quote", "quote", name, review_cmd(s, .Quote), .Quiet, .Hug, 32.0)

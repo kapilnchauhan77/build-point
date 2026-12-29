@@ -12,6 +12,8 @@ priv fn check_shortcuts(s: State, mut v: ui.View<Msg>) {
     if s.check.phase == .Finished && check_current(s, s.serial) {
         v.key(.Char('j'), ui.Mods { cmd: true, shift: true }, check_cmd(s, .Changes))
         v.key(.Char('r'), primary_mod(), check_cmd(s, .Repeat))
+    } else if offer_command(s) {
+        v.key(.Char('r'), primary_mod(), check_cmd(s, .ReviewLast))
     }
     if !check_text(s, s.serial) { return }
     if s.check.phase == .Finished && check_forkable(s) && !b.range.empty() {
@@ -44,6 +46,7 @@ priv fn check_entry(s: State, mut v: ui.View<Msg>, width: f32) {
         v.field("command", "Program and arguments", s.check.command, spec,
             |move value| .Check { serial: s.serial, action: .Text(move value) })
         v.on_key(.Enter, ui.Mods {}, check_cmd(s, .Preview))
+        if offer_command(s) { recent_command_controls(s, mut v, width - 36.0) }
         help(mut v, "syntax", "Quote arguments that contain spaces. Shell expansion is off.")
         v.row("actions", row(12.0)) { mut v =>
             action(mut v, "review", "Review command", .Fixed(159.0), check_cmd(s, .Preview), .Primary, 38.0)
@@ -185,7 +188,12 @@ priv fn check_result(s: State, mut v: ui.View<Msg>, width: f32, height: f32) nee
     room -= check_comparisons(s, mut v, width, room)
     for i in 0..notes.len() { help(mut v, "note-$i", notes[i]) }
     if !check_text(s, s.serial) {
-        if c.status == "passed" || c.status == "failed" { help(mut v, "empty", "This check produced no text output.") }
+        if c.shown > 0 && c.shown < c.runs.len() && !c.runs[c.shown].transition.short.is_empty() {
+            let transition = c.runs[c.shown].transition.short
+            help(mut v, "empty", "$transition  ·  No text output")
+        } else if c.status == "passed" || c.status == "failed" {
+            help(mut v, "empty", "This check produced no text output.")
+        }
         return
     }
     let b = s.review.buffer
@@ -198,15 +206,20 @@ priv fn check_result(s: State, mut v: ui.View<Msg>, width: f32, height: f32) nee
             else if c.truncated { "$output output  ·  truncated" } else { "$output output" }
         if selected && width < 505.0 {
             if c.truncated { icon(mut v, "limit", "triangle-alert", 15.0, WARNING); v.describe(0u8, detail) }
+        } else if !selected && !c.truncated && c.shown > 0 && c.shown < c.runs.len() &&
+            !c.runs[c.shown].transition.label.is_empty() {
+            transition_label(mut v, c.runs[c.shown], width)
         } else { label(mut v, "name", detail, 13.0, if c.truncated { WARNING } else { MUTED }) }
         gap(mut v, "gap")
         if (selected && width < 750.0) || (c.truncated && width < 485.0) {
             icon_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
                 if b.finding { .Active } else { .Quiet })
+            if code_missed(b) { return }
             icon_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" }, check_cmd(s, .Copy), .Plain)
         } else {
             command_button(mut v, "find", "search", "Find", .Code { serial: s.serial, edit: .Find },
                 if b.finding { .Active } else { .Quiet }, .Hug, 32.0)
+            if code_missed(b) { return }
             command_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" },
                 check_cmd(s, .Copy), .Plain, .Hug, 32.0)
         }

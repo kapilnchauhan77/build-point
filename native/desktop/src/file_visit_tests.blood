@@ -121,3 +121,54 @@ test "the recent file, thread title and sharing actions coexist on a tiled displ
         }
     }
 }
+
+priv fn visit_split_sample() -> State {
+    let s = visit_sample()
+    event(mut s, .Split { serial: s.serial, action: .Choose })
+    let q = wire.ProjectRequest { op: "open", project: 8, path: "test/other.ts" }
+    let data = wire.ProjectResponse { ok: true, text: "Other file\n", writable: true, version: "f".repeat(64) }
+    read_project(mut s, q, move data)
+    s.reader.buffer.range = ui.FieldSelection { anchor: 0, caret: 5 }
+    assert reference_allowed(s, s.reference.buffer.serial)
+    s
+}
+
+test "a snapshot excerpt returns to its own selection and rechecks the file on disk" {
+    for changed in [false, true] {
+        let s = visit_split_sample()
+        let ref = s.reference.buffer.serial
+        let text = s.reference.buffer.doc.to_str()
+        event(mut s, .QuoteCode(ref))
+        assert s.page == .Chat && can_return_file(s) && s.recent_file.serial == ref
+        assert s.recent_file.path == "src/long-style-reference.tsv" && s.recent_file.line == 2
+        assert s.draft.contains("src/long-style-reference.tsv, line 2") && s.draft.contains("\nété\n")
+        assert !s.draft.contains("Other") && s.pending.op.is_empty() && s.aux.queued.is_empty()
+        let draft = s.draft.clone()
+        event(mut s, .ResumeFile(ref))
+        visit_reply(mut s, if changed { "new content\n" } else { text }, true)
+        assert s.page == .Reader && s.reader.buffer.read_only && s.draft == draft && s.pending.op.is_empty()
+        if changed {
+            assert s.reader.buffer.range.empty() && s.notice.contains("changed")
+        } else {
+            assert s.reader.buffer.range.anchor == 17 && s.reader.buffer.range.caret == 12
+            assert !s.reader.wrapping && s.reader.top == 10 && s.reader.buffer.manual
+            event(mut s, .CopySource(s.serial))
+            assert s.copy_now == "été"
+        }
+    }
+}
+
+test "a rejected snapshot quote leaves both panes and the return destination untouched" {
+    let s = visit_split_sample()
+    let ref = s.reference.buffer.serial
+    let serial = s.recent_file.serial
+    s.draft = "x".repeat(wire.PROMPT_LIMIT)
+    event(mut s, .QuoteCode(ref))
+    assert s.page == .Reader && reference_allowed(s, ref) && s.recent_file.serial == serial
+    assert s.reference.buffer.range.anchor == 17 && s.reader.buffer.range.caret == 5
+    assert s.draft.len() == wire.PROMPT_LIMIT && s.pending.op.is_empty()
+    s.draft = ""
+    event(mut s, .QuoteCode(s.serial))
+    assert s.page == .Chat && s.recent_file.path == "test/other.ts" && s.draft.contains("\nOther\n")
+    assert s.pending.op.is_empty()
+}

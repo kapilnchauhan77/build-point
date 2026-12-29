@@ -70,6 +70,7 @@ priv struct State {
     review: TextReview = TextReview {}
     handoff: Handoff = Handoff {}
     check: LocalCheck = LocalCheck {}
+    recent_command: ProjectCommand = ProjectCommand {}
     saved_check: Option<CheckResult> = .None
     serial: u64 = 0
     local_notes: Vec<DeskDraft> = []
@@ -367,6 +368,7 @@ priv fn restore_draft(mut s: State, move last: RecentThread) {
 
 priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
+        if s.project != project || !command_scope(s) { s.recent_command = ProjectCommand {} }
         s.visit_pending = false
         s.recent_file = FileVisit {}
         s.reference = Reader {}
@@ -419,6 +421,7 @@ priv fn switch_to(mut s: State, project: u64, thread_id: u64, visit: bool = true
 // Another owner may archive a thread while this window is composing a
 // message, naming a new project, or waiting for a background read.
 priv fn close_archived(mut s: State) {
+    s.recent_command = ProjectCommand {}
     s.recent_file = FileVisit {}
     forget_check(mut s)
     if s.page == .Reader && s.reader.project != 0 {
@@ -433,6 +436,7 @@ priv fn close_archived(mut s: State) {
 }
 
 priv fn leave(mut s: State) {
+    s.recent_command = ProjectCommand {}
     s.recent_file = FileVisit {}
     close_context(mut s)
     forget_messages(mut s)

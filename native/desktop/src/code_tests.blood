@@ -140,7 +140,7 @@ test "literal find wraps in both directions without selecting partial graphemes"
     b.query.set("offline")
     let sel = b.range
     code_find(mut b, false, true)
-    assert b.missing && b.range.caret == sel.caret && b.range.anchor == sel.anchor
+    assert code_missed(b) && b.range.empty() && b.range.caret == sel.start()
 }
 
 test "typed runs undo and redo together, restore the selection and break on navigation" {

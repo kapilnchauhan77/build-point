@@ -25,6 +25,19 @@ result. An unsuccessful attempt can take up one slot until the next review.
 Clearing the check, changing the command or timeout, switching threads,
 losing project access or closing the window removes them.
 
+For two consecutive complete checks with different outcomes, a caption
+shows the change from failed to passed or back. It names up to three
+cases when both outputs contain matching, unambiguous `PASS` and `FAIL`
+labels. The caption stays outside the text you copy or send to a draft.
+
+When you switch threads in the same local project and window, an empty
+check offers **Review last command** or Ctrl+R. This keeps the previous
+command text and time limit in memory, including any arguments you typed.
+Keep secrets out of command arguments. **Forget** removes this shortcut.
+Changing projects, losing write access and closing the window also clear
+it. Output stays in the original view until you switch threads. Approval
+never transfers. Read the new review and choose **Run check** to proceed.
+
 The build includes the private sibling executable build-point-check.
 It has no core operation, remote transport, guest endpoint, worker job
 or agent tool. It does not read commands or suggestions from a project,

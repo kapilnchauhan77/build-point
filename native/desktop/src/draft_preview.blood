@@ -1,0 +1,55 @@
+namespace studio
+
+priv fn replacement_preview(s: State, height: f32) -> bool {
+    height >= 470.0 && s.expanded_draft && s.editor.find.replacing && s.editor.find.correction.is_none() &&
+        draft_finding(s) && draft_hit(s.editor.find).is_some()
+}
+
+// Point both excerpts at the first differing grapheme. A case-insensitive
+// search must show the matched text, not the casing of the search query.
+priv fn edit_prefix(a: str, b: str) -> u64 {
+    let shared = std.num.min(a.len(), b.len())
+    let i = 0u64
+    while i < shared && a.byte(i) == b.byte(i) { i += 1 }
+    std.num.min(ui.doc.boundary(a, i, .Before), ui.doc.boundary(b, i, .Before))
+}
+
+priv fn edit_excerpt(text: str, at: u64, limit: u64) -> str {
+    if text.is_empty() { return "Delete" }
+    let start = if text.len() <= limit || at < 5 { 0u64 } else { ui.doc.boundary(text, at - 4, .After) }
+    let end = ui.doc.boundary(text, std.num.min(text.len(), start + limit), .Before)
+    if end <= at && at < text.len() {
+        // Joined emoji and clusters may exceed the excerpt budget. Show
+        // the entire first changed cluster unless it is pathological.
+        let next = std.text.next_grapheme(text, at)
+        if next - start <= 128 { end = next }
+    }
+    if start >= end { return "${text.len()} bytes" }
+    let prefix = if start != 0 { "…" } else { "" }
+    let suffix = if end != text.len() { "…" } else { "" }
+    "“$prefix${visible_literal(text[start..end])}$suffix”"
+}
+
+priv fn show_replacement(s: State, mut v: ui.View<Msg>, width: f32, hit: ui.FieldSelection) {
+    let f = s.editor.find
+    let before = s.draft[hit.start()..hit.end()]
+    let after = f.replacement.value
+    let common = edit_prefix(before, after)
+    let cap = if width < 480.0 { 10u64 } else if width < 710.0 { 18u64 } else { 28u64 }
+    let old = edit_excerpt(before, common, cap)
+    let next = edit_excerpt(after, common, cap)
+    let index = if f.hits.len() > 1 { "${f.cursor + 1} of ${f.hits.len()}" } else { "1 match" }
+    let size = 13.5f32
+    let left = source_face(old)
+    let right = source_face(next)
+    let room = std.num.max(30.0, (width - 61.0 - v.measure_text(index, ui.Font.sized(12.5, ui.FACE_MEDIUM))) / 2.0)
+    let removed = fitted(mut v, old, room, size, left)
+    let added = fitted(mut v, next, room, size, right)
+    v.row("correction-preview", ui.Box { h: .Fixed(22.0), align: .Center, gap: 8.0 }) { mut v =>
+        label(mut v, "which", index, 12.5, MUTED, ui.FACE_MEDIUM)
+        label(mut v, "before", removed, size, DANGER, left)
+        icon(mut v, "to", "arrow-right", 14.0)
+        label(mut v, "after", added, size, PRIMARY, right)
+        v.describe(0u8, "${before.len()} bytes to ${after.len()} bytes")
+    }
+}

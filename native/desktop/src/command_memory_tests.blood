@@ -1,0 +1,106 @@
+namespace studio
+
+priv fn project_command_fixture() -> State {
+    let s = history_fixture(2)
+    assert command_scope(s)
+    event(mut s, .Open { id: 11, project: 1 })
+    event(mut s, .Show(.Checks))
+    s
+}
+
+test "a second local thread can review the last executed command without its output or grant" {
+    let s = project_command_fixture()
+    assert offer_command(s) && s.check.runs.is_empty() && s.review.buffer.doc.len() == 0
+    assert s.saved_check.is_none() && s.check.command.is_empty() && s.check.phase == .Input
+    let stale = check_cmd(s, .Run)
+    event(mut s, check_cmd(s, .ReviewLast))
+    assert s.check.phase == .Preparing && s.check.runs.is_empty()
+    assert s.check.command == "python3 test.py \"two words\" ''" && s.check.timeout_ms == 120_000
+    let p = check_sample_plan(mut s)
+    assert s.check.phase == .Ready && !s.review.buffer.doc.text().contains("Café")
+    event(mut s, move stale)
+    event(mut s, check_cmd(s, .ReviewLast))
+    assert !check_authorize(s, mut p, 401)
+    event(mut s, check_cmd(s, .Run))
+    assert check_authorize(s, mut p, 501) && !check_authorize(s, mut p, 502)
+    assert s.draft.is_empty() && s.pending.op.is_empty()
+}
+
+test "command review honors a new time limit displayed before recall" {
+    let s = project_command_fixture()
+    s.recent_command.timeout_ms = 600_000
+    open_check(mut s)
+    assert offer_command(s) && s.check.timeout_ms == 600_000
+    event(mut s, check_cmd(s, .Timeout))
+    assert s.check.timeout_ms == 30_000
+    event(mut s, check_cmd(s, .ReviewLast))
+    assert s.check.phase == .Preparing && s.check.timeout_ms == 30_000
+    assert s.recent_command.timeout_ms == 600_000 && s.check.runs.is_empty()
+}
+
+test "only a completed run can provide a project command, which can be forgotten without leaving the form" {
+    let unused = check_sample()
+    let _ = check_sample_plan(mut unused)
+    event(mut unused, .Back)
+    event(mut unused, .Show(.Checks))
+    assert !offer_command(unused)
+    let s = project_command_fixture()
+    let stale = check_cmd(s, .ReviewLast)
+    event(mut s, check_cmd(s, .Text("python3 other.py")))
+    event(mut s, move stale)
+    assert !offer_command(s) && s.check.command == "python3 other.py" && s.check.phase == .Input
+    event(mut s, check_cmd(s, .Text("")))
+    assert offer_command(s)
+    event(mut s, check_cmd(s, .ForgetLast))
+    event(mut s, check_cmd(s, .ReviewLast))
+    assert s.recent_command.text.is_empty() && s.check.phase == .Input && s.check.command.is_empty()
+    let failed = check_sample()
+    check_finish(mut failed, wire.CheckResponse { state: "expired", error: "Gone" })
+    assert !command_scope(failed)
+    let cleared = history_fixture(1)
+    event(mut cleared, check_cmd(cleared, .Clear))
+    assert !command_scope(cleared) && !offer_command(cleared)
+}
+
+test "project command recall rejects stale actions, guests, new paths, lost write access and other owners" {
+    for i in 0..9 {
+        let s = project_command_fixture()
+        let stale = check_cmd(s, .ReviewLast)
+        if i == 0 { s.me = "somebody" }
+        if i == 1 { event(mut s, .Open { id: 13, project: 2 }) }
+        if i == 2 { s.token = "guest" }
+        if i == 3 { s.remote = "peer" }
+        if i == 4 || i == 5 {
+            let next = s.catalog.clone()
+            next.threads = [wire.Thread { id: 11, project: 1 }]
+            if i == 4 { next.projects[0].write = false } else { next.projects[0].path = "/different" }
+            apply_catalog(mut s, move next)
+            assert s.recent_command.text.is_empty()
+        }
+        if i == 6 { s.live = false }
+        if i == 7 { close_archived(mut s) }
+        if i == 8 { event(mut s, .Show(.Chat)); event(mut s, .Show(.Checks)) }
+        event(mut s, move stale)
+        assert s.check.command.is_empty() && s.check.phase == .Input && s.pending.op.is_empty()
+    }
+}
+
+test "review last command fits small windows and keyboard activation only prepares a review" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 471.0, 941.0] {
+            let s = project_command_fixture()
+            let w = ui.Scene.open<Msg>(2048, width, 605.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, check_window_test_draw)
+            let group = review_parent(s).child("entry").child("recent")
+            let target = group.child("review")
+            let .Some(button) = w.rect_of(target) else { assert false; return }
+            let .Some(forget) = w.rect_of(group.child("forget")) else { assert false; return }
+            assert button.x >= 0.0 && button.right() <= forget.x && forget.right() <= width && button.bottom() <= 605.0
+            w.input_with(mut s, .Focus { id: target }, check_window_test_draw, composer_test_on)
+            w.input_with(mut s, .Key { key: .Enter }, check_window_test_draw, composer_test_on)
+            assert s.check.phase == .Preparing && s.pending.op.is_empty() && s.review.buffer.doc.len() == 0
+        }
+    }
+}

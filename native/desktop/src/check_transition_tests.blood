@@ -1,0 +1,57 @@
+namespace studio
+
+test "only directly evidenced changes in named checks appear on complete adjacent runs" {
+    let a = RunOutput { number: 4, status: "failed", output: "PASS costs\nFAIL route B / expected 5, got 9\nFAIL café\nFAIL not run\n" }
+    let b = RunOutput { number: 5, status: "passed", output: "PASS costs\nPASS route B\nPASSED café\r\nPASS extra\n4 passed\n" }
+    let t = check_transition(a, b)
+    assert t.label == "Now passing   route B, café" && t.short == "Failed → passed"
+    b.truncated = true
+    assert check_transition(a, b).label.is_empty()
+    b.truncated = false
+    a.number = 6
+    assert check_transition(b, a).label == "Now failing   route B, café"
+    a.number = 7
+    assert check_transition(b, a).label.is_empty()
+    a.number = 6
+    a.status = "timed_out"
+    assert check_transition(b, a).label.is_empty()
+}
+
+test "a log line disappearing, duplicate names and unclear output make no test-level claim" {
+    let a = RunOutput { number: 1, status: "failed", output: "FAIL A\nFAIL A\nFAIL B\nFAIL C\nFAIL D\n" }
+    let b = RunOutput { number: 2, status: "passed", output: "PASS A\nFAIL B\nPASS B\nPASS C1\n" }
+    assert check_transition(a, b).label == "Failed → passed"
+    b.output = "PASS D".repeat(500)
+    assert check_transition(a, b).label == "Failed → passed"
+    b.output = ""
+    assert check_transition(a, b).short == "Failed → passed"
+    for i in 0..132 { b.output.push("PASS n$i\n") }
+    b.output.push("PASS D\n")
+    assert check_transition(a, b).label == "Failed → passed"
+}
+
+test "the change caption never alters selected, copied or previous output" {
+    let s = check_sample()
+    let _ = check_sample_plan(mut s)
+    check_finish(mut s, wire.CheckResponse { project: 1, state: "failed", output: "FAIL DST / expected 1, got 2\n" })
+    event(mut s, check_cmd(s, .Repeat))
+    let _ = check_sample_plan(mut s)
+    check_finish(mut s, wire.CheckResponse { project: 1, state: "passed", output: "PASS DST\n" })
+    assert s.check.runs[1].transition.label == "Now passing   DST"
+    event(mut s, check_cmd(s, .Copy))
+    assert s.copy_now == "PASS DST\n"
+    event(mut s, check_cmd(s, .Compare))
+    event(mut s, check_cmd(s, .Copy))
+    assert s.copy_now == "FAIL DST / expected 1, got 2\n" && s.check.runs[0].transition.label.is_empty()
+}
+
+test "slashes and hyphens keep different subcases distinct in both directions" {
+    let a = RunOutput { number: 1, status: "failed",
+        output: "FAIL billing / guest\nFAIL sync - new\nFAIL login / guest / expected 1, got 0\n" }
+    let b = RunOutput { number: 2, status: "passed", output: "PASS billing / owner\nPASS sync - old\nPASS login\n" }
+    assert check_transition(a, b).label == "Failed → passed"
+    b.output.push("PASS login / guest\n")
+    assert check_transition(a, b).label == "Now passing   login / guest"
+    a.number = 3
+    assert check_transition(b, a).label == "Now failing   login / guest"
+}

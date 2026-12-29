@@ -169,6 +169,7 @@ priv fn review_focus(s: State, mut cmds: ui.Cmds<Msg>) {
 
 priv fn review_action(mut s: State, serial: u64, move action: ReviewAction, mut cmds: ui.Cmds<Msg>) {
     if !review_allowed(s, serial) { return }
+    if code_missed(s.review.buffer) && action is .Copy | .Quote { return }
     match move action {
         .Confirm { expected } => confirm_review(mut s, expected),
         .Copy => {

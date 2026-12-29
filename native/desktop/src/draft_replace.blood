@@ -106,6 +106,7 @@ priv fn replacement_bar(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Wi
     let .Some(hit) = draft_hit(f) else { return }
     let issue = replacement_issue(s, hit)
     let apply = DraftFindAction.Correct { revision: s.editor.revision, history: false }
+    let preview = replacement_preview(s, v.height())
     let room = width - 171.0
     v.row("draft-find-$id", ui.Box { h: .Fixed(34.0), gap: 7.0, align: .Center }) { mut v =>
         icon_button(mut v, "back", "arrow-left", "Back to Find", draft_cmd(id, .Open), .Quiet, 28.0)
@@ -122,4 +123,5 @@ priv fn replacement_bar(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Wi
         }
         icon_button(mut v, "close", "x", "Close draft find", draft_cmd(id, .Close), .Quiet, 28.0)
     }
+    if preview { show_replacement(s, mut v, width, hit) }
 }

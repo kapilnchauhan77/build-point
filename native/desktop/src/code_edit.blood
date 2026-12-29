@@ -124,16 +124,27 @@ priv fn code_match(text: str, needle: str, lo: u64, hi: u64, back: bool) -> Opti
     .None
 }
 
+// A failed search must not leave a prior match available to replace,
+// or let a selection action silently fall back to the entire document.
+priv fn code_missed(b: CodeBuffer) -> bool { b.finding && b.missing && b.range.empty() }
+
+priv fn code_miss(mut b: CodeBuffer) {
+    b.range = code_caret(b.range.start())
+    b.trailing = false
+    b.missing = true
+    b.finding = true
+}
+
 priv fn code_find(mut b: CodeBuffer, back: bool, again: bool) {
     b.missing = false
-    if b.query.value.is_empty() { return }
+    if b.query.value.is_empty() { b.range = code_caret(b.range.start()); return }
     let text = b.doc.text()
     let needle = raw_literal(b.query.value)
     let start = if again { b.range.end() } else { b.range.start() }
     let result = if back { code_match(text, needle, 0, b.range.start(), true) }
         else { code_match(text, needle, start, text.len(), false) }
     if result.is_none() { result = code_match(text, needle, 0, text.len(), back) }
-    let .Some(at) = result else { b.missing = true; return }
+    let .Some(at) = result else { code_miss(mut b); return }
     code_focus(mut b)
     b.range = ui.FieldSelection { anchor: at, caret: at + needle.len() }
     // Keep surrounding definitions and callers on screen, including
@@ -145,11 +156,16 @@ priv fn code_find(mut b: CodeBuffer, back: bool, again: bool) {
 
 priv fn code_start_find(mut b: CodeBuffer) {
     b.locating = false
-    if !b.finding && !b.range.empty() && b.range.end() - b.range.start() <= 512 {
-        let selected = b.doc.text()[b.range.start()..b.range.end()]
-        b.query.set(visible_literal(selected))
-    }
+    if b.finding { b.query.select_all(); return }
     b.finding = true
+    b.missing = false
+    if !b.range.empty() {
+        // Opening Find is not a navigation. Preserve the original direction,
+        // viewport and even selections too long to seed the query.
+        let selected = if b.range.end() - b.range.start() <= 512 {
+            visible_literal(b.doc.text()[b.range.start()..b.range.end()])
+        } else { "" }
+        b.query.set(selected)
+    } else if !b.query.value.is_empty() { code_find(mut b, false, false) }
     b.query.select_all()
-    code_find(mut b, false, false)
 }

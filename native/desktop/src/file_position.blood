@@ -40,18 +40,24 @@ priv fn file_indices(files: Explorer) -> Vec<u64> {
     let filter = file_position(files)
     let query = std.text.lower(filter.query)
     let result: Vec<u64> = []
+    let folded_paths: Vec<u64> = []
     let names: Vec<u64> = []
+    let folded_names: Vec<u64> = []
     let other: Vec<u64> = []
     for i in 0..files.data.files.len() {
         let file = files.data.files[i]
         let path = std.text.lower(file.path)
         if filter.address.is_empty() {
             if query.is_empty() || path.contains(query) || std.text.lower(file.previous).contains(query) { result.push(i) }
-        } else if path == query { result.push(i) }
-        else if path.ends_with("/$query") { names.push(i) }
+        } else if file.path == filter.query { result.push(i) }
+        else if path == query { folded_paths.push(i) }
+        else if file.path.ends_with("/${filter.query}") { names.push(i) }
+        else if path.ends_with("/$query") { folded_names.push(i) }
         else if path.contains(query) { other.push(i) }
     }
+    for i in folded_paths { result.push(i) }
     for i in names { result.push(i) }
+    for i in folded_names { result.push(i) }
     for i in other { result.push(i) }
     result
 }

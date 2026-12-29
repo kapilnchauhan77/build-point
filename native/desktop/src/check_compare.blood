@@ -12,6 +12,7 @@ priv struct RunOutput {
     truncated: bool = false
     output: str = ""
     tail: Vec<str> = []
+    transition: CheckTransition = CheckTransition {}
 }
 
 priv fn check_tail(text: str) -> Vec<str> {
@@ -52,6 +53,7 @@ priv fn remember_run(mut s: State) {
         run.output = s.review.buffer.doc.to_str()
         run.tail = check_tail(run.output)
     }
+    if n != 0 { run.transition = check_transition(s.check.runs[n-1], run) }
     if n == CHECK_RUN_LIMIT { let _ = s.check.runs.remove(0) catch { std.NotFound => return } }
     s.check.shown = s.check.runs.len()
     s.check.runs.push(move run)

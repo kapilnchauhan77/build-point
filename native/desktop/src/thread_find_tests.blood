@@ -1,0 +1,49 @@
+namespace studio
+
+test "find starts at the newest complete occurrence and keeps embedded substrings reachable" {
+    let lines: Vec<wire.Line> = [wire.Line { id: 1, body: "Q3" }, wire.Line { id: 8, body: "Q3, q3, Q34, XQ3, Q3_old" }]
+    let hits = find_hits(lines, "Q3")
+    assert hits.len() == 6 && hits[0].id == 8 && hits[0].range.start() == 4
+    assert hits[1].range.start() == 0 && hits[2].range.start() == 18
+    assert hits[3].range.start() == 14 && hits[4].range.start() == 8 && hits[5].id == 1
+    let mixed = find_hits([wire.Line { id: 1, body: "a/b aa/b" }], "/b")
+    assert mixed.len() == 2 && mixed[0].range.start() == 6
+    let exact = find_hits([wire.Line { id: 1, body: "Straße … Straße!" }], "STRASSE")
+    assert exact.len() == 2 && exact[0].range.start() == 12 && exact[0].range.end() == 19
+}
+
+test "long logs retain recent matches and do not hide an explicitly fetched earlier page" {
+    let log = ""
+    for _ in 0..RESULT_LIMIT+19 { log.push("v ") }
+    let s = State { project: 1, thread: 3, live: true, reload: false }
+    s.snapshot = wire.Response { thread: 3, lines: [
+        wire.Line { id: 4, body: "v before" }, wire.Line { id: 17, body: move log },
+        wire.Line { id: 18, body: "tail v" }] }
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("v"))
+    assert s.lookup.limited && s.lookup.matches.len() == RESULT_LIMIT && s.passage.id == 18
+    event(mut s, .Hit(true))
+    assert s.passage.id == 17 && s.passage.range.start() == (RESULT_LIMIT+18)*2
+    assert s.lookup.matches[RESULT_LIMIT-1].range.start() == 40
+    found_previous(mut s, 17)
+    assert s.passage.id == 4 && !s.lookup.limited && s.lookup.matches.len() == 1
+}
+
+test "the cap cannot bury a complete term or cut off a newly requested page" {
+    let prefixes = "Q30 ".repeat(RESULT_LIMIT+2)
+    let found = find_hits([wire.Line { id: 1, body: "Q3 $prefixes" }], "q3")
+    assert found.len() == RESULT_LIMIT && found[0].range.start() == 0
+    assert found[1].range.start() == 3 + (RESULT_LIMIT+1)*4
+    let s = State { thread: 3, project: 1, live: true, reload: false }
+    s.snapshot = wire.Response { thread: 3, lines: [
+        wire.Line { id: 1, body: "Q3 Q3 Q3" }, wire.Line { id: 3, body: "Q3 ".repeat(RESULT_LIMIT-1) }] }
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("Q3"))
+    assert s.lookup.limited
+    found_previous(mut s, 3)
+    assert s.lookup.matches.len() == 3 && s.passage.id == 1 && s.passage.range.start() == 6
+    event(mut s, .Hit(true))
+    assert s.passage.range.start() == 3 && s.passage.id == 1
+    event(mut s, .Hit(true))
+    assert s.passage.range.start() == 0 && s.passage.id == 1
+}

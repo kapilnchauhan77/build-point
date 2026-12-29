@@ -1,0 +1,121 @@
+namespace studio
+
+priv fn diff_fragment(b: CodeBuffer, line: u64, index: u64 = 0) -> str {
+    let mark = b.patch[line].marks[index]
+    if mark.start == mark.end { return "" }
+    assert mark.start > b.rows[line].start && mark.end <= b.rows[line].end
+    assert ui.doc.boundary(b.doc.text(), mark.start, .Before) == mark.start
+    assert ui.doc.boundary(b.doc.text(), mark.end, .After) == mark.end
+    b.doc.text()[mark.start..mark.end].clone()
+}
+
+priv fn diff_example(text: str) -> CodeBuffer {
+    let b = code_open(text.clone(), "change.diff", 1)
+    let margins: Vec<Margin> = []
+    for line in b.rows {
+        let kind: MarginKind = match text.byte(line.start) { 45 => .Remove, 43 => .Add, _ => .Hunk }
+        margins.push(Margin { old: 0, new: 0, kind })
+    }
+    attach_patch(mut b, move margins)
+    b
+}
+
+test "inline diff matches a replacement among removals and leaves adjacent hunk controls and source intact" {
+    let s = sample_project(true)
+    stop_browse(mut s)
+    let q = wire.ProjectRequest { op: "diff", project: 8, path: "order.py", start: 1, mode: "unstaged" }
+    let data = wire.ProjectResponse { ok: true, comparison: "a".repeat(64), hunks: [1, 6], lines: [
+        wire.ProjectLine { kind: "hunk", text: "@@ -3,3 +3 @@" },
+        wire.ProjectLine { kind: "remove", old: 3, text: "    note = audit_snapshot()" },
+        wire.ProjectLine { kind: "remove", old: 4, text: "    publish_debug(note)" },
+        wire.ProjectLine { kind: "remove", old: 5, text: "    if count < limit:" },
+        wire.ProjectLine { kind: "add", new: 3, text: "    if count > limit:" },
+        wire.ProjectLine { kind: "hunk", text: "@@ -14 +12 @@" },
+        wire.ProjectLine { kind: "remove", old: 14, text: "        return \"pending\"" },
+        wire.ProjectLine { kind: "add", new: 12, text: "        return \"dispatched\"" },
+    ] }
+    read_project(mut s, q, move data)
+    assert s.reader.buffer.read_only && active_hunk(s) == 1
+    let b = s.reader.buffer
+    for i in [0u64, 1, 2, 5] { assert diff_fragment(b, i).is_empty() }
+    assert diff_fragment(b, 3) == "<" && diff_fragment(b, 4) == ">"
+    assert diff_fragment(b, 6) == "pending" && diff_fragment(b, 7) == "dispatched"
+    assert code_location(s.reader, 4, 5) == "old 5 → new 3"
+    let next_hunk = b.rows[7].start
+    s.reader.buffer.range = ui.FieldSelection { anchor: b.rows[3].start, caret: b.rows[4].end }
+    let .Some(pick) = code_pick(s.reader.buffer) else { assert false; return }
+    assert pick.first == 4 && pick.last == 5 && pick.text == "-    if count < limit:\n+    if count > limit:"
+    s.reader.buffer.range = code_caret(next_hunk)
+    assert active_hunk(s) == 6
+}
+
+test "inline diff grouped review quotes original signs and path without adding authority" {
+    let s = review_sample()
+    event(mut s, .Browse(.ReviewAll(s.file_stamp)))
+    browse_reply(mut s, configure(s, "browse"), std.json.encode(group_sample()))
+    assert multi_diff(s.reader) && active_hunk(s) == 0 && s.reader.buffer.read_only
+    let b = s.reader.buffer
+    assert diff_fragment(b, 2) == "2" && diff_fragment(b, 3) == "9"
+    for i in [0u64, 1, 4, 5, 6] { assert diff_fragment(b, i).is_empty() }
+    s.reader.buffer.range = ui.FieldSelection { anchor: b.rows[2].start, caret: b.rows[3].end }
+    event(mut s, .QuoteCode(s.serial))
+    assert s.draft.contains("-let n = 2\n+let n = 9") && s.draft.contains("day/cart.ts")
+    assert s.page == .Chat && s.pending.op.is_empty() && s.targets.is_empty()
+}
+
+test "inline diff projects full graphemes and tabs through wrap seams and side scrolling" {
+    let head = "\tif order.items_ready_for_delivery "
+    let old = "$head< limit:\tCafe\u{301} 👩🏾‍💻"
+    let new = "$head> limit:\tCafé 👨🏾‍💻"
+    let b = diff_example("-$old\n+$new")
+    assert diff_fragment(b, 0) == "<" && diff_fragment(b, 1) == ">"
+    assert diff_fragment(b, 0, 1) == "e\u{301}" && diff_fragment(b, 1, 1) == "é"
+    assert diff_fragment(b, 0, 2) == "👩🏾‍💻" && diff_fragment(b, 1, 2) == "👨🏾‍💻"
+    let f = code_frame(b, 362.0, 390.0, 8.0)
+    let flow = review_rows(b, flow_columns(b, f.width, f.cell))
+    let spans = 0u64
+    for row in flow.lines {
+        let part = code_slice(b, row, f)
+        let mark = b.patch[row.number - 1].marks[0]
+        if mark.start < part.start || mark.end > part.end { continue }
+        let a = code_byte(part, mark.start)
+        let z = code_byte(part, mark.end)
+        assert row.offset != 0 && part.value[a..z] == b.doc.text()[mark.start..mark.end]
+        assert code_source_byte(part, a) == mark.start && code_source_byte(part, z) == mark.end
+        spans += 1
+    }
+    assert spans == 2
+    let mark = b.patch[0].marks[1]
+    f.left = code_cols(b, b.rows[0], mark.start) + 1
+    let tail = code_slice(b, b.rows[0], f)
+    assert code_byte(tail, mark.start) == 0 && tail.value == " 👩🏾‍💻"
+    assert b.doc.text() == "-$old\n+$new"
+}
+
+test "inline diff isolates disjoint edits and one-sided insertions without inventing a removed character" {
+    let b = diff_example("-return ship(\"pickup\", 1024)\n+return ship(\"delivery\", 1025)\n@@\n-if n > 4\n+if n >= 4")
+    assert diff_fragment(b, 0) == "pickup" && diff_fragment(b, 1) == "delivery"
+    assert diff_fragment(b, 0, 1) == "4" && diff_fragment(b, 1, 1) == "5"
+    assert diff_fragment(b, 3).is_empty() && diff_fragment(b, 4) == "="
+}
+
+test "inline diff declines ambiguous pairs, reordered lines, unrelated blocks and expensive edits" {
+    let huge = "n".repeat(513)
+    for raw in ["-foo\n+bar", "-    hello()\n+    world()", "-old_name()\n@@\n+old_name(1)",
+        "-id = 1\n-id = 2\n+id = 3", "-aCount = 1\n-bCount = 1\n+bCount = 2\n+aCount = 2",
+        "-$huge < y\n+$huge > y", "-\u{301} n < y\n+\u{301} n > y"] {
+        let b = diff_example(raw)
+        for i in 0..b.rows.len() { assert diff_fragment(b, i).is_empty() }
+    }
+    let large = "-n = 0\n".repeat(24)
+    let b = diff_example("$large+n = 3")
+    assert diff_fragment(b, 24).is_empty()
+}
+
+test "inline diff repeated separators preserve order and more than four edits fall back to row colors" {
+    let four = diff_example("-aggregate_value = 1 + 2 + 3 + 4\n+aggregate_value = a + b + c + d")
+    assert diff_fragment(four, 0) == "1" && diff_fragment(four, 1) == "a"
+    assert diff_fragment(four, 0, 3) == "4" && diff_fragment(four, 1, 3) == "d"
+    let five = diff_example("-aggregate_value = 1 + 2 + 3 + 4 + 5\n+aggregate_value = a + b + c + d + e")
+    assert diff_fragment(five, 0).is_empty() && diff_fragment(five, 1).is_empty()
+}

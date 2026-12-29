@@ -1,0 +1,129 @@
+namespace studio
+
+priv fn missing_find_draw(b: CodeBuffer, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    let width = v.width()
+    v.col("frame", ui.Box { h: .Fill }) { mut v => code_view(b, mut v, 0, width, 260.0) }
+}
+
+test "narrow and wide Find signal a miss, keep typing local, then return a caret to the editor" {
+    provide { ui.WindowHost } {
+        for width in [312.0f32, 358.0, 439.0, 680.0] {
+            let original = "head\nalpha\nomega"
+            let b = code_open(original.clone(), "sample.md", 62)
+            let w = ui.Scene.open<Msg>(128, width, 260.0)
+            let shell = ui.Window.headless(.Dark)
+            let parent = ui.key("frame")
+            let id = code_id(parent)
+            let query = code_query_id(parent)
+            let find = parent.child("code").child("find")
+            w.prefer(.Instant)
+            let _ = w.step_with(b, mut shell, ui.OutlineText {}, missing_find_draw)
+            w.input_with(mut b, .Focus { id }, missing_find_draw, code_test_on)
+            w.input_with(mut b, .Key { key: .Char('f'), mods: ui.Mods { cmd: true } }, missing_find_draw, code_test_on)
+            let _ = w.step_with(b, mut shell, ui.OutlineText {}, missing_find_draw)
+            assert w.focused() == query
+            w.input_with(mut b, .Commit { text: "alpha" }, missing_find_draw, code_test_on)
+            assert b.range.start() == 5 && b.range.end() == 10
+            w.input_with(mut b, .Commit { text: "Z" }, missing_find_draw, code_test_on)
+            let _ = w.step_with(b, mut shell, ui.OutlineText {}, missing_find_draw)
+            let .Some(info) = w.rect_of(find.child("result")) else { assert false; return }
+            let .Some(field) = w.rect_of(query) else { assert false; return }
+            let .Some(done) = w.rect_of(find.child("close")) else { assert false; return }
+            assert field.w > 64.0 && field.right() <= info.x && info.right() <= done.x && done.right() <= width
+            w.input_with(mut b, .Key { key: .Enter }, missing_find_draw, code_test_on)
+            w.input_with(mut b, .Commit { text: "more" }, missing_find_draw, code_test_on)
+            assert w.focused() == query && code_missed(b) && b.query.value == "alphaZmore"
+            assert b.doc.text() == original && b.doc.rev() == 0 && b.range.empty()
+            w.input_with(mut b, .Key { key: .Escape }, missing_find_draw, code_test_on)
+            let _ = w.step_with(b, mut shell, ui.OutlineText {}, missing_find_draw)
+            assert !b.finding && w.focused() == id && b.range.empty()
+            w.input_with(mut b, .Commit { text: "!" }, missing_find_draw, code_test_on)
+            assert b.doc.text() == "head\n!alpha\nomega"
+        }
+    }
+}
+
+test "untouched Find preserves long and backward selections, including their direction" {
+    provide { ui.WindowHost } {
+        let tail = "z".repeat(710)
+        let b = code_open("αβ\n$tail", "text", 3)
+        let cmds = ui.Cmds.new<Msg>()
+        for end in [4u64, 620] {
+            b.range = ui.FieldSelection { anchor: end, caret: 0 }
+            b.query.set("zzz")
+            code_dispatch(mut b, 0, .Find, mut cmds, ui.key("frame"))
+            code_dispatch(mut b, 0, .Escape, mut cmds, ui.key("frame"))
+            assert b.range.anchor == end && b.range.caret == 0 && b.doc.rev() == 0
+        }
+    }
+}
+
+priv fn reader_query_test(mut s: State, serial: u64, move query: str) needs { ui.WindowHost } {
+    let cmds = ui.Cmds.new<Msg>()
+    dispatch(mut s, .Code { serial, edit: .Find }, mut cmds)
+    let range = if review_page(s) || s.page == .Checks { s.review.buffer.query.selection }
+        else if serial == s.serial { s.reader.buffer.query.selection } else { s.reference.buffer.query.selection }
+    let change = ui.FieldChange { operation: .Paste, text: move query, selection: range }
+    dispatch(mut s, .Code { serial, edit: .Query(move change) }, mut cmds)
+}
+
+test "a failed multiline query cannot copy or quote a stale source, snapshot or grid hit" {
+    provide { ui.WindowHost } {
+        for mode in 0..5 {
+            let s = if mode == 0 { split_fixture() } else if mode == 1 { grid_sample("rows.csv", "hello,there\né,2\n") }
+                else if mode == 2 { review_fixture("hello\né") } else { sample_file(true) }
+            if mode == 1 { grid_show(mut s); assert grid_active(s) }
+            if mode == 2 { read_message(mut s, 8, 0, 0); assert s.page == .Reader }
+            if mode == 3 { event(mut s, .BeginEdit(s.serial)); assert !s.reader.buffer.read_only }
+            let serial = if mode == 0 { s.reference.buffer.serial } else { s.serial }
+            reader_query_test(mut s, serial, "ell")
+            event(mut s, .CopySource(serial))
+            assert s.copy_now == "ell"
+            s.copy_now = ""
+            reader_query_test(mut s, serial, "ell\nnot there")
+            event(mut s, .CopySource(serial))
+            event(mut s, .QuoteCode(serial))
+            assert s.copy_now.is_empty() && s.draft.is_empty() && s.pending.op.is_empty() && s.page == .Reader
+            assert !file_dirty(s) && !saving_file(s)
+            reader_query_test(mut s, serial, "hello")
+            event(mut s, .CopySource(serial))
+            assert s.copy_now == "hello"
+        }
+    }
+}
+
+test "review, outgoing prompt and check misses cannot fall back to transferring the full text" {
+    provide { ui.WindowHost } {
+        for mode in 0..3 {
+            let text = "before\nA\tB\r\nC\nafter"
+            let s = if mode == 2 { check_sample() } else { review_fixture(text) }
+            if mode == 1 {
+                show(mut s, .Chat)
+                s.draft = text.clone()
+                show(mut s, .Preview)
+            }
+            if mode == 2 { check_finish(mut s, wire.CheckResponse { project: 1, state: "passed", output: text.clone() }) }
+            let draft = s.draft.clone()
+            let page = s.page
+            reader_query_test(mut s, s.serial, "A\tB\r\nC")
+            assert s.review.buffer.range.start() == 7 && s.review.buffer.range.end() == 13
+            for missing in ["A\tB\nC", "x".repeat(2049)] {
+                reader_query_test(mut s, s.serial, missing.clone())
+                assert code_missed(s.review.buffer)
+                if mode == 2 {
+                    event(mut s, check_cmd(s, .Copy))
+                    event(mut s, check_cmd(s, .Quote))
+                } else {
+                    event(mut s, review_cmd(s, .Copy))
+                    event(mut s, review_cmd(s, .Quote))
+                    event(mut s, review_confirm(s))
+                }
+                assert s.page == page && s.draft == draft && s.copy_now.is_empty() && s.pending.op.is_empty()
+            }
+            reader_query_test(mut s, s.serial, "A\tB\r\nC")
+            if mode == 2 { event(mut s, check_cmd(s, .Copy)) }
+            else { event(mut s, review_cmd(s, .Copy)) }
+            assert s.copy_now == "A\tB\r\nC"
+        }
+    }
+}

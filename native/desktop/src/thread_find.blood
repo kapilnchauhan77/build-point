@@ -16,19 +16,64 @@ priv struct ThreadFind {
 
 priv const RESULT_LIMIT: u64 = 512
 
-priv fn find_hits(lines: Vec<wire.Line>, query: str) -> Vec<Passage> {
+priv fn identifier_pair(a: u8, b: u8) -> bool {
+    (a == '_' || std.text.is_ascii_alnum(a)) && (b == '_' || std.text.is_ascii_alnum(b))
+}
+
+// Prefer a complete identifier over a prefix inside the same message.
+// Always keep substring matches and the original, unfolded UTF-8 span.
+priv fn inside_identifier(text: str, span: ui.FieldSelection) -> bool {
+    let a = span.start()
+    let b = span.end()
+    (a > 0 && identifier_pair(text.byte(a-1), text.byte(a))) ||
+        (b < text.len() && identifier_pair(text.byte(b-1), text.byte(b)))
+}
+
+priv struct RecentHits {
+    ranges: Vec<ui.FieldSelection> = []
+    count: u64 = 0
+}
+
+priv fn retain_hit(mut recent: RecentHits, span: ui.FieldSelection, cap: u64) {
+    if recent.count < cap { recent.ranges.push(span) } else { recent.ranges[recent.count % cap] = span }
+    recent.count += 1
+}
+
+priv fn append_hits(mut hits: Vec<Passage>, id: u64, recent: RecentHits, cap: u64) {
+    for i in 0..recent.ranges.len() {
+        if hits.len() >= RESULT_LIMIT { break }
+        let range = recent.ranges[(recent.count - 1 - i) % cap]
+        hits.push(Passage { id, search: true, range })
+    }
+}
+
+priv fn find_hits(lines: Vec<wire.Line>, query: str, before: u64 = 0) -> Vec<Passage> {
     let hits: Vec<Passage> = []
     if query.is_empty() || query.len() > 256 { return hits }
     let term = wire.literal(query)
+    let full = RecentHits {}
+    let partial = RecentHits {}
     let n = lines.len()
     while n > 0 && hits.len() < RESULT_LIMIT {
         n -= 1
         let row = lines[n]
+        if before != 0 && row.id >= before { continue }
         let cursor = wire.occurrences(row.body, term)
-        while hits.len() < RESULT_LIMIT {
+        // Separate bounded rings so a long run of prefixes cannot hide
+        // a complete identifier. Most recent first within each group.
+        let cap = RESULT_LIMIT - hits.len()
+        full.ranges.clear()
+        full.count = 0
+        partial.ranges.clear()
+        partial.count = 0
+        loop {
             let .Some((at, offset)) = wire.next_literal(mut cursor) else { break }
-            hits.push(Passage { id: row.id, search: true, range: ui.FieldSelection { anchor: at, caret: offset } })
+            let span = ui.FieldSelection { anchor: at, caret: offset }
+            if inside_identifier(row.body, span) { retain_hit(mut partial, span, cap) }
+            else { retain_hit(mut full, span, cap) }
         }
+        append_hits(mut hits, row.id, full, cap)
+        append_hits(mut hits, row.id, partial, cap)
     }
     hits
 }
@@ -73,9 +118,14 @@ priv fn search_previous(mut s: State) {
 priv fn found_previous(mut s: State, boundary: u64) {
     let text = s.lookup.text.clone()
     let hits = find_hits(s.snapshot.lines, text)
+    // A full page of newer hits must not conceal an explicit Search older.
     let index = for i in 0..hits.len() {
         if hits[i].id < boundary { break i }
     } else { hits.len() }
+    if hits.len() == RESULT_LIMIT && index > 0 {
+        let older = find_hits(s.snapshot.lines, text, boundary)
+        if older.len() > hits.len() - index { hits = move older; index = 0 }
+    }
     s.lookup.cursor = 0
     s.lookup.earlier = false
     s.lookup.limited = hits.len() == RESULT_LIMIT

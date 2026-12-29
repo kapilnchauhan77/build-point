@@ -1,5 +1,27 @@
 namespace studio
 
+test "line addresses prefer the exact file spelling on case-sensitive volumes" {
+    for delayed in [false, true] {
+        let s = sample_project(true)
+        let list = wire.ProjectResponse { ok: true, total: 4, files: [
+            wire.ProjectFile { path: "Src/Theme.css" },
+            wire.ProjectFile { path: "src/theme.css" },
+            wire.ProjectFile { path: "test/THEME.css" },
+            wire.ProjectFile { path: "view/theme.css" },
+        ] }
+        if !delayed { browse_reply(mut s, configure(s, "browse"), std.json.encode(list)) }
+        event(mut s, .Browse(.Filter("src/theme.css:14")))
+        event(mut s, .Browse(.Activate))
+        if delayed {
+            assert s.files.queued.query == "src/theme.css" && s.files.queued.op == "tree"
+            browse_reply(mut s, configure(s, "browse"), std.json.encode(list))
+        }
+        assert s.files.queued.path == "src/theme.css" && s.files.queued.op == "open"
+        event(mut s, .Browse(.Filter("theme.css:14")))
+        assert file_indices(s.files) == [1u64, 3, 0, 2]
+    }
+}
+
 priv fn file_position_sample() -> State {
     let s = sample_project(true)
     let results = wire.ProjectResponse { ok: true, total: 5, files: [

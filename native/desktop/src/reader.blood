@@ -84,11 +84,13 @@ priv fn read_message(mut s: State, id: u64, start: u64, end: u64) {
 
 priv fn copy_source(mut s: State, serial: u64) {
     if reference_allowed(s, serial) {
+        if code_missed(s.reference.buffer) { return }
         if code_pick(s.reference.buffer) is .Some(pick) { s.copy_now = pick.text.clone() }
         else { s.copy_now = s.reference.buffer.doc.to_str() }
         return
     }
     if s.page != .Reader || !reader_allowed(s, serial) || !s.reader.buffer.supported { return }
+    if code_missed(s.reader.buffer) { return }
     if code_pick(s.reader.buffer) is .Some(pick) { s.copy_now = pick.text.clone() }
     else { s.copy_now = s.reader.buffer.doc.to_str() }
 }
@@ -98,7 +100,11 @@ priv fn quote_code(mut s: State, serial: u64) {
         let .Some(pick) = code_pick(s.reference.buffer) else { return }
         let label = Excerpt { source: s.reference.path.clone(), where: code_location(s.reference, pick.first, pick.last),
             lang: s.reference.language.clone() }
+        // Leaving a split normally remembers its current pane. Only a
+        // successful snapshot quote should return to the pinned source.
+        let mark = source_visit(s, s.reference)
         insert_excerpt(mut s, label, pick.text)
+        if s.page == .Chat { s.recent_file = move mark }
         return
     }
     if s.page != .Reader || !reader_allowed(s, serial) || !can_post(s) || locked(s) { return }
@@ -191,12 +197,14 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
                 icon_button(mut v, "wrap", "wrap-text", "Wrap long lines", .WrapSource(s.serial),
                     if s.reader.wrapping { .Active } else { .Quiet })
             }
+            if code_missed(b) { return }
             icon_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" }, .CopySource(s.serial), .Plain)
         } else {
             if !grid {
                 command_button(mut v, "wrap", "wrap-text", "Wrap", .WrapSource(s.serial),
                     if s.reader.wrapping { .Active } else { .Quiet }, .Hug, 32.0)
             }
+            if code_missed(b) { return }
             command_button(mut v, "copy", "copy", if selected { "Copy selection" } else { "Copy all" },
                 .CopySource(s.serial), .Plain, .Hug, 32.0, true)
         }

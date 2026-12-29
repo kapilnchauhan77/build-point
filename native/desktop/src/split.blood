@@ -173,8 +173,10 @@ priv fn reference_tools(s: State, mut v: ui.View<Msg>, width: f32) {
         if quote { icon_button(mut v, "quote", "quote", "Add snapshot selection to draft", .QuoteCode(serial), .Active, 26.0, 14.0) }
         icon_button(mut v, "search", "search", "Find in snapshot", .Code { serial, edit: .Find },
             if b.finding { .Active } else { .Quiet }, 26.0, 14.0)
-        icon_button(mut v, "copy", "copy", if pick { "Copy snapshot selection" } else { "Copy snapshot" },
-            .CopySource(serial), .Quiet, 26.0, 14.0)
+        if !code_missed(b) {
+            icon_button(mut v, "copy", "copy", if pick { "Copy snapshot selection" } else { "Copy snapshot" },
+                .CopySource(serial), .Quiet, 26.0, 14.0)
+        }
         icon_button(mut v, "close", "x", "Close snapshot", .Split { serial, action: .Close }, .Plain, 26.0, 14.0)
     }
 }
