@@ -5,6 +5,48 @@ namespace studio
 @derive(Copy, Eq)
 priv enum SplitAction { Choose, Swap, Close, Restore }
 
+@derive(Copy, Eq)
+priv struct PairSelection {
+    snapshot: u64, current: u64
+    left_start: u64, left_end: u64
+    right_start: u64, right_end: u64
+}
+
+priv fn pair_selection(s: State) -> PairSelection {
+    let left = s.reference.buffer
+    let right = s.reader.buffer
+    PairSelection { snapshot: left.serial, current: right.serial, left_start: left.range.start(),
+        left_end: left.range.end(), right_start: right.range.start(), right_end: right.range.end() }
+}
+
+priv fn can_quote_pair(s: State) -> bool {
+    reference_allowed(s, s.reference.buffer.serial) && can_post(s) && !file_dirty(s) &&
+        !saving_file(s) && !s.reference.buffer.range.empty() && !s.reader.buffer.range.empty() &&
+        s.reader.buffer.mark.is_empty() && s.reader.buffer.supported && s.files.queued.op.is_empty()
+}
+
+priv fn quoted_part(r: Reader, pick: CodePick) -> str {
+    let label = Excerpt { source: r.source.clone(), where: code_location(r, pick.first, pick.last),
+        lang: if r.language == "Code" { "" } else { r.language.clone() } }
+    format_excerpt(label, pick.text)
+}
+
+// Capture exactly what was selected at the click. Appending as one edit
+// also makes a single Undo remove both snippets without touching the prompt.
+priv fn quote_pair(mut s: State, selection: PairSelection) {
+    if !can_quote_pair(s) || locked(s) || pair_selection(s) != selection { return }
+    let size = selection.left_end - selection.left_start + (selection.right_end - selection.right_start)
+    if size + s.draft.len() > wire.PROMPT_LIMIT {
+        s.notice = "Both selections won’t fit in the draft. Select fewer lines."
+        return
+    }
+    let .Some(first) = code_pick(s.reference.buffer) else { return }
+    let .Some(second) = code_pick(s.reader.buffer) else { return }
+    let text = "${quoted_part(s.reference, first)}\n${quoted_part(s.reader, second)}"
+    append_excerpts(mut s, text)
+    if s.page == .Chat { s.expanded_draft = true }
+}
+
 priv fn has_reference(s: State) -> bool {
     let r = s.reference
     file_scope(s) && s.remote.is_empty() && !s.deferred_archive && r.project == s.project &&
@@ -141,9 +183,16 @@ priv fn source_pair(s: State, mut v: ui.View<Msg>, w: f32, h: f32) needs { ui.Wi
         let style = fill(mut v, PANEL, 6.0)
         v.row("current", ui.Box { h: .Fixed(32.0), gap: 8.0, style, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             icon(mut v, "file", if s.reader.diff { "file-diff" } else { "file-code" }, 15.0, PRIMARY)
-            file_caption(mut v, s.reader.title, w - 135.0, PRIMARY)
+            let pair = can_quote_pair(s)
+            let short = pair && w < 500.0
+            let room = if short { 176.0 } else if pair { 241.0 } else { 135.0 }
+            file_caption(mut v, s.reader.title, w - room, PRIMARY)
             gap(mut v, "space")
-            command_button(mut v, "choose", "files", "Change", .Show(.Files), .Quiet, .Hug, 27.0)
+            if pair {
+                command_button(mut v, "both", "quote", "Add both", .QuotePair(pair_selection(s)), .Active, .Hug, 27.0)
+            }
+            if short { icon_button(mut v, "choose", "files", "Change file", .Show(.Files), .Quiet, 27.0, 14.0) }
+            else { command_button(mut v, "choose", "files", "Change", .Show(.Files), .Quiet, .Hug, 27.0) }
         }
         flow_sheet(s.reader.buffer, mut v, s.host, w, h - 35.0, s.reader.wrapping, s.reader.top, "Find in file")
     }

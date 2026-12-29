@@ -187,6 +187,9 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
             v.key(.Char('p'), ui.Mods { cmd: true, shift: true }, .Split { serial: s.reference.buffer.serial, action: .Close })
         }
         let undo = active_hunk(s)
+        if can_quote_pair(s) {
+            v.key(.Char('i'), ui.Mods { cmd: true, shift: true }, .QuotePair(pair_selection(s)))
+        }
         if undo != 0 {
             v.key(.Char('u'), ui.Mods { cmd: true, shift: true }, .Browse(.UndoHunk { serial: s.serial, hunk: undo }))
         }

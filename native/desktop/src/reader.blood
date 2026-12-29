@@ -122,8 +122,12 @@ priv fn format_excerpt(label: Excerpt, body: str) -> str {
 }
 
 priv fn insert_excerpt(mut s: State, label: Excerpt, body: str) {
+    append_excerpts(mut s, format_excerpt(label, body))
+}
+
+priv fn append_excerpts(mut s: State, text: str) {
     let prefix = if s.draft.is_empty() || s.draft.ends_with("\n") { "" } else { "\n" }
-    let insert = "$prefix${format_excerpt(label, body)}"
+    let insert = "$prefix$text"
     if s.draft.len() + insert.len() > wire.PROMPT_LIMIT {
         s.notice = "That selection won’t fit in your draft. Choose fewer lines."
         return
@@ -177,9 +181,10 @@ priv fn reader_view(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Window
         if fork && width < 550.0 { icon_button(mut v, "fork", "square-pen", "New thread", .ForkSource(s.serial), .Plain) }
         else if fork { command_button(mut v, "fork", "square-pen", "New thread", .ForkSource(s.serial), .Plain, .Hug, 32.0, true) }
         if can_post(s) && selected {
+            let caption = if can_quote_pair(s) { "Add current" } else { "Add to draft" }
             if width < 405.0 || (s.reader.diff && width < 520.0) {
-                icon_button(mut v, "quote", "quote", "Add to draft", .QuoteCode(s.serial), .Primary)
-            } else { command_button(mut v, "quote", "quote", "Add to draft", .QuoteCode(s.serial), .Primary, .Hug, 32.0) }
+                icon_button(mut v, "quote", "quote", caption, .QuoteCode(s.serial), .Primary)
+            } else { command_button(mut v, "quote", "quote", caption, .QuoteCode(s.serial), .Primary, .Hug, 32.0) }
         }
     }
     if has_reference(s) { paired_sources(s, mut v, width, height) }

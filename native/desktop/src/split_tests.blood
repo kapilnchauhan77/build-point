@@ -1,5 +1,46 @@
 namespace studio
 
+test "one reversible edit adds both cited selections in display order without sending" {
+    let s = split_fixture()
+    s.draft = "Check both"
+    s.targets = ["review"]
+    assert !can_quote_pair(s)
+    s.reader.buffer.range = ui.FieldSelection { anchor: 4, caret: 0 }
+    assert can_quote_pair(s)
+    let pair = pair_selection(s)
+    event(mut s, .QuotePair(pair))
+    assert s.page == .Chat && s.expanded_draft && !has_reference(s) && s.pending.op.is_empty() && s.targets == ["review"]
+    let text = "Check both\nsrc/large.ts, line 1\n```TypeScript\nell\n```\n\ntest/large.test.ts, line 1\n```TypeScript\ntest\n```\n"
+    assert s.draft == text
+    compose_edit(mut s, s.thread, .Undo)
+    assert s.draft == "Check both"
+    compose_edit(mut s, s.thread, .Redo)
+    assert s.draft == text && s.pending.op.is_empty()
+}
+
+test "changed ranges, editing, stale serials and excess citation overhead keep both picks local" {
+    let s = split_fixture()
+    s.reader.buffer.range = ui.FieldSelection { anchor: 0, caret: 4 }
+    let old = pair_selection(s)
+    s.reader.buffer.range.caret = 5
+    event(mut s, .QuotePair(old))
+    assert s.draft.is_empty() && s.page == .Reader
+    let current = pair_selection(s)
+    s.draft = "x".repeat(wire.PROMPT_LIMIT - 16)
+    event(mut s, .QuotePair(current))
+    assert s.page == .Reader && s.draft.len() == wire.PROMPT_LIMIT - 16 && s.notice.contains("fit")
+    assert s.reference.buffer.range.caret == 4 && s.reader.buffer.range.caret == 5
+    s.draft = ""
+    event(mut s, .Split { serial: s.reference.buffer.serial, action: .Swap })
+    event(mut s, .QuotePair(current))
+    assert s.draft.is_empty() && s.page == .Reader && can_quote_pair(s)
+    event(mut s, .BeginEdit(s.serial))
+    code_replace(mut s.reader.buffer, code_caret(0), "// unsaved\n")
+    assert !can_quote_pair(s) && file_dirty(s)
+    event(mut s, .QuotePair(pair_selection(s)))
+    assert s.draft.is_empty() && s.pending.op.is_empty() && s.page == .Reader && file_dirty(s)
+}
+
 priv fn split_fixture() -> State {
     let s = sample_file(true)
     s.reader.buffer.range = ui.FieldSelection { anchor: 1, caret: 4 }
