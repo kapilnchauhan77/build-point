@@ -105,6 +105,7 @@ priv fn apply_snapshot(mut s: State, move r: wire.Response) -> bool {
         if !present { forget_code(mut s) }
     }
     let changed = s.snapshot.revision != r.revision || s.snapshot.thread != r.thread ||
+        s.snapshot.read_only_agents != r.read_only_agents ||
         s.snapshot.active_tasks != r.active_tasks ||
         s.snapshot.role != r.role || grants_changed(s.snapshot.grants, r.grants) ||
         jobs_changed(s.snapshot.jobs, r.jobs)
@@ -217,7 +218,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             switch_to(mut s, r.project, r.thread)
             s.reload = true
         },
-        "fork_draft" => {
+        "fork_draft" | "parallel_draft" => {
             s.reload = true
             if !created_handoff(mut s, q, r) { s.notice = "Reopen the new thread to review the saved draft." }
         },

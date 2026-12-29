@@ -14,6 +14,7 @@ priv enum Msg {
     Code { serial: u64, edit: CodeEdit },
     WrapSource { serial: u64 },
     ForkSource { serial: u64 }, PrivateThread { thread: u64 }, HandoffLogin { name: str },
+    ParallelDraft { source: Visit },
     ReadSource { id: u64, start: u64, end: u64 }, QuoteCode { serial: u64 }, CopySource { serial: u64 },
     Split { serial: u64, action: SplitAction },
     QuotePair { selection: PairSelection },
@@ -530,7 +531,7 @@ priv fn locked(s: State) -> bool {
 priv fn approval_mode(s: State) -> Option<bool> {
     if guest(s) || s.thread == 0 || !s.snapshot.ok || s.snapshot.project != s.project { return .None }
     for p in s.catalog.projects {
-        if p.id == s.project { return .Some(p.write && s.targets.contains("codex")) }
+        if p.id == s.project { return .Some(p.write && !s.snapshot.read_only_agents && s.targets.contains("codex")) }
     }
     .None
 }
@@ -591,6 +592,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .QuotePair { selection } => quote_pair(mut s, selection),
         .ForkSource { serial } => fork_source(mut s, serial, mut cmds),
         .PrivateThread { thread } => if s.thread == thread { private_thread(mut s, mut cmds) },
+        .ParallelDraft { source } => if source == current_visit(s) { parallel_draft(mut s, mut cmds) },
         .HandoffLogin { name } => handoff_login(mut s, name),
         .WrapSource { serial } => if s.page == .Reader && reader_allowed(s, serial) {
             s.reader.wrapping = !s.reader.wrapping

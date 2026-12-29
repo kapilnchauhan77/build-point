@@ -1,0 +1,72 @@
+namespace studio
+
+priv fn parallel_sample() -> State {
+    let s = State { thread: 8, project: 3, draft: "Look for races.\nKeep this unsent.", catalog: visit_catalog(),
+        accounts: ["codex/work"], codex: "work", targets: ["codex"], live: true }
+    s.catalog.projects[0].write = true
+    s.snapshot = wire.Response { ok: true, thread: 8, project: 3, jobs: [
+        wire.Job { thread: 8, project: 3, id: 9, agent: "codex", state: "running", account: "work" }] }
+    s
+}
+
+test "parallel draft copies one owner prompt and login while requiring a second send in an isolated session" {
+    let s = parallel_sample()
+    assert parallel_available(s) && approval_mode(s) == .Some(true)
+    event(mut s, .ParallelDraft(Visit { project: 3, thread: 8 }))
+    assert s.page == .Thread && s.handoff.parallel && s.handoff.from_prompt && preparing(s)
+    assert !s.title.contains("races") && s.handoff.agents == ["codex"] && s.pending.op.is_empty()
+    event(mut s, .Agent("codex"))
+    event(mut s, .CreateThread)
+    assert s.pending.op.is_empty() && s.notice.contains("agent")
+    event(mut s, .Agent("codex"))
+    event(mut s, .Title("Test cases"))
+    event(mut s, .CreateThread)
+    let q = next_request(mut s, 0)
+    assert q.op == "parallel_draft" && q.agents == ["codex"] && q.body == s.draft
+    assert q.codex_account == "work" && q.token.is_empty() && q.session.is_empty() && !q.write
+    let r = wire.Response { ok: true, thread: 10, project: 3, draft_version: 1 }
+    assert !created_handoff(mut s, q, r)
+    r.read_only_agents = true
+    assert receive(mut s, q, move r, 101)
+    assert s.thread == 10 && s.expanded_draft && s.draft == q.body && s.targets == ["codex"]
+    assert s.codex == "work" && s.snapshot.grants.is_empty() && s.pending.op.is_empty()
+    let fresh = wire.Response { ok: true, project: 3, thread: 10, read_only_agents: true }
+    assert apply_snapshot(mut s, move fresh)
+    assert approval_mode(s) == .Some(false)
+    switch_to(mut s, 3, 8)
+    assert s.draft == q.body && s.codex == "work" && s.targets == ["codex"]
+}
+
+test "parallel thread creation rejects guests, stale drafts and composition changes" {
+    let s = parallel_sample()
+    event(mut s, .ParallelDraft(Visit { project: 4, thread: 8 }))
+    assert s.page == .Chat && s.pending.op.is_empty()
+    s.loading_logins = true
+    assert !parallel_available(s)
+    s.loading_logins = false
+    s.editor.marked = "試"
+    assert !parallel_available(s)
+    s.editor.marked = ""
+    s.accounts = []
+    assert !parallel_available(s)
+    s.accounts = ["codex/work"]
+    s.targets = []
+    assert !parallel_available(s)
+    s.targets = ["codex"]
+    s.snapshot.grants = [wire.Grant { id: 3 }]
+    assert parallel_available(s)
+    s.token = "shared-only"
+    s.snapshot.role = "contributor"
+    event(mut s, .ParallelDraft(Visit { project: 3, thread: 8 }))
+    assert !parallel_available(s) && s.page == .Chat && s.pending.op.is_empty()
+}
+
+test "queue hint distinguishes a busy agent session from a project writer or other account" {
+    let s = parallel_sample()
+    assert queue_hint(s, 1, 710.0).contains("Parallel")
+    s.snapshot.jobs[0].account = "other"
+    assert !queue_hint(s, 1, 710.0).contains("Parallel")
+    s.snapshot.jobs[0].write = true
+    assert queue_hint(s, 1, 710.0).contains("editing")
+    assert !queue_hint(s, 1, 350.0).contains("Parallel")
+}

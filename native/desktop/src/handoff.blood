@@ -4,6 +4,7 @@ namespace studio
 // submits a job. Account and recipient choices are local to this new draft.
 priv struct Handoff {
     from_prompt: bool = false
+    parallel: bool = false
     project: u64 = 0
     source: u64 = 0
     label: str = ""
@@ -95,7 +96,11 @@ priv fn create_thread(mut s: State) {
     let q = wire.Request { op: "thread", project: s.project, title: s.title.trim() }
     if !s.handoff.body.is_empty() {
         if !preparing(s) { return }
-        q.op = "fork_draft"
+        if s.handoff.parallel && s.handoff.agents.is_empty() {
+            s.notice = "Choose at least one agent for the parallel thread."
+            return
+        }
+        q.op = if s.handoff.parallel { "parallel_draft" } else { "fork_draft" }
         q.thread = s.thread
         q.body = s.handoff.body.clone()
         q.agents = s.handoff.agents.clone()
@@ -112,6 +117,7 @@ priv fn create_thread(mut s: State) {
 }
 
 priv fn created_handoff(mut s: State, q: wire.Request, r: wire.Response) -> bool {
+    if s.handoff.parallel != (q.op == "parallel_draft") || s.handoff.parallel != r.read_only_agents { return false }
     if !preparing(s) || q.thread != s.thread || q.project != s.project || q.body != s.handoff.body ||
         q.project != r.project || r.thread == q.thread || r.thread == 0 || r.draft_version != 1 ||
         !q.token.is_empty() || draft_index(s, r.thread) < s.local_notes.len() { return false }
@@ -139,7 +145,10 @@ priv fn new_login(s: State, mut v: ui.View<Msg>, provider_id: str, account: str)
 priv fn handoff_view(s: State, mut v: ui.View<Msg>) {
     let info = fitted(mut v, s.handoff.label, 490.0, 13.0, ui.FACE_MONO)
     label(mut v, "from", info, 13.0, PRIMARY, ui.FACE_MONO)
-    if s.handoff.from_prompt {
+    if s.handoff.parallel {
+        help(mut v, "private", "Copy this draft to an independent session. Agents can read the project only. The original stays unsent.")
+        help(mut v, "timing", "Read-only tasks can run together. Project writes take turns. Review the copy before sending.")
+    } else if s.handoff.from_prompt {
         help(mut v, "private", "Copy the whole draft into a new thread with no guests or shared history. The original stays unsent. Choose any agents again.")
     } else {
         help(mut v, "private", "Only your selection goes into the new draft. Nothing sends until you review it.")

@@ -147,7 +147,7 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
     v.row("route", ui.Box { gap: 5.0, h: .Fixed(27.0), align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
         if paid {
             if !compact { login_strip(s, mut v, aliases) }
-            if shared || compact { label(mut v, "shared", audience_label(s), 12.0, MUTED) }
+            if shared || (compact && !s.snapshot.read_only_agents) { label(mut v, "shared", audience_label(s), 12.0, MUTED) }
             if writable {
                 icon(mut v, "write", "triangle-alert", 13.0, WARNING)
                 label(mut v, "scope", "Codex can edit", 12.0, WARNING, ui.FACE_MEDIUM)
@@ -155,6 +155,10 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
         } else {
             icon(mut v, "scope", if shared { "users" } else if s.targets.is_empty() { "message-square" } else { "bot" }, 13.0, SUBTLE)
             label(mut v, "delivery", audience_label(s), 12.0, SUBTLE)
+        }
+        if s.snapshot.read_only_agents && !guest(s) {
+            icon(mut v, "limited", "lock", 13.0, PRIMARY)
+            label(mut v, "access", "Read only", 12.0, PRIMARY, ui.FACE_MEDIUM)
         }
         if separate {
             if named {
@@ -187,7 +191,7 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
         } else {
             let accounts = if paid && !compact { 219.0 + aliases * 2.0 } else { 0.0 }
             let audience = if shared { 165.0 } else if paid && !compact { 0.0 } else { 130.0 }
-            let reserved = accounts + audience + (if writable { 118.0 } else { 0.0 }) + 15.0
+            let reserved = accounts + audience + (if writable { 118.0 } else if s.snapshot.read_only_agents { 96.0 } else { 0.0 }) + 15.0
             let extra = if !separate { 0.0 } else if named { 151.0 } else { 30.0 }
             enter_choice(s, mut v, width - reserved - extra - if show_saved { 101.0 } else { 0.0 })
         }
@@ -230,6 +234,7 @@ priv fn composer(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHos
                 else if !guest(s) { label(mut v, "options", "Add context", 12.5, MUTED) }
                 gap(mut v, "gap")
                 if !s.draft.trim().is_empty() {
+                    parallel_button(s, mut v, width)
                     if width >= 680.0 { command_button(mut v, "preview", "eye", "Preview", .Show(.Preview), .Quiet, .Hug, 31.0) }
                     else { icon_button(mut v, "preview", "eye", "Preview draft", .Show(.Preview), .Quiet, 31.0) }
                 }

@@ -67,7 +67,7 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Windo
         let text = if active == 1 { "1 active task on the host" } else { "$active active tasks on the host" }
         label(mut v, "shared-activity", text, 12.5, PRIMARY)
     } else if active > 0 {
-        label(mut v, "running", "$active active · Work continues after you close this window.", 12.5, PRIMARY)
+        label(mut v, "running", queue_hint(s, active, width), 12.5, PRIMARY)
     }
     composer(s, mut v, width)
 }

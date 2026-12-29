@@ -1,0 +1,54 @@
+namespace studio
+
+// A separate thread gives providers distinct resumable sessions. Regular
+// sends keep their place in the existing conversation, even while busy.
+priv fn parallel_available(s: State) -> bool {
+    s.page == .Chat && can_post(s) && !s.ended && !guest(s) && s.remote.is_empty() &&
+        s.project != 0 && s.snapshot.ok && s.snapshot.project == s.project && s.snapshot.thread == s.thread &&
+        !s.loading_logins && !s.targets.is_empty() && !s.draft.trim().is_empty() &&
+        s.draft.len() <= wire.PROMPT_LIMIT && s.editor.marked.is_empty() &&
+        !context_open(s) && !draft_finding(s) && missing_provider(s).is_empty()
+}
+
+priv fn parallel_draft(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if locked(s) || !parallel_available(s) { return }
+    for name in s.targets { if !can_run(s, name) { return } }
+    let title = "Parallel · ${recipient_names(s)} · ${s.catalog.threads.len() + 1}"
+    let plan = Handoff { from_prompt: true, parallel: true, project: s.project, source: s.thread,
+        label: "Unsent prompt · ${s.draft.len()} bytes", body: s.draft.clone(),
+        agents: s.targets.clone(), claude: s.claude.clone(), codex: s.codex.clone() }
+    show(mut s, .Thread)
+    s.handoff = move plan
+    s.title = move title
+    focus_entry(s, mut cmds)
+}
+
+priv fn parallel_button(s: State, mut v: ui.View<Msg>, width: f32) {
+    if !parallel_available(s) { return }
+    let cmd = Msg.ParallelDraft(current_visit(s))
+    let tone = if total_active(s.snapshot) == 0 { Tone.Quiet } else { Tone.Active }
+    if width >= 724.0 || (width < 412.0 && width >= 340.0) {
+        command_button(mut v, "parallel", "git-fork", "Parallel", move cmd, tone, .Hug, 31.0)
+    } else {
+        icon_button(mut v, "parallel", "git-fork", "New parallel thread with read-only agents", move cmd, tone, 31.0)
+    }
+}
+
+priv fn queue_hint(s: State, active: u64, width: f32) -> str {
+    let normal = "$active active · Work continues after you close this window."
+    if !parallel_available(s) { return normal }
+    let busy = ""
+    for j in s.snapshot.jobs {
+        if j.thread != s.thread || j.project != s.project || (j.state != "running" && j.state != "queued") { continue }
+        if j.write {
+            return if width >= 520.0 { "$active active · Other agents wait for Codex to finish editing this project." }
+                else { "$active active · Waiting for Codex to finish editing." }
+        }
+        if !s.targets.contains(j.agent) { continue }
+        if (j.agent == "codex" && j.account != s.codex) || (j.agent == "claude" && j.account != s.claude) { continue }
+        busy = agent_label(j.agent)
+    }
+    if busy.is_empty() { return normal }
+    if width < 520.0 { return "$busy is busy. Use Parallel for a new session." }
+    "$busy is busy. Send queues here. Parallel opens a separate read-only session."
+}
