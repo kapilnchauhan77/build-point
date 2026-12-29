@@ -16,6 +16,7 @@ priv struct ComposeMetrics {
 }
 
 priv struct Composer {
+    pin: SnippetPin = SnippetPin {}
     issue: DraftIssue = .None
     // Sending starts a fresh composer. A later failure must not take it
     // over once the user has started the next message, even if now empty.
@@ -111,6 +112,7 @@ priv fn compose_range(s: State) -> ui.FieldSelection {
 }
 
 priv fn compose_sync(mut s: State, delta: ui.doc.EditDelta) {
+    track_snippet(mut s, delta)
     accept_edit(mut s)
     s.editor.started = true
     if s.loading_logins { s.early_input = true }

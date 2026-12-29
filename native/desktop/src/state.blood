@@ -37,6 +37,7 @@ priv enum Msg {
     Draft { text: str },
     Compose { thread: u64, edit: ComposeEdit },
     FocusComposer, RecoverDraft { thread: u64 },
+    HideComparison { thread: u64 },
     Name { text: str },
     Account { text: str }, Login { action: LoginAction },
     Address { text: str },
@@ -810,9 +811,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CopyText { id } => for line in s.snapshot.lines {
             if line.id == id { s.copy_now = line.body.clone(); break }
         },
+        .HideComparison { thread } => if thread == s.thread { s.editor.pin = SnippetPin {} },
         .CopyPart { id, start, end } => for line in s.snapshot.lines {
             if line.id == id && start < end && end <= line.body.len() {
                 s.copy_now = slice_text(line.body, start, end)
+                s.editor.pin = copied_snippet(s, id, start, end)
                 break
             }
         },

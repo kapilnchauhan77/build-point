@@ -65,7 +65,7 @@ priv fn replay_draft(mut s: State, redo: bool) {
         let rev = s.editor.doc.rev()
         let op = if redo { ui.doc.Edit.Redo } else { ui.doc.Edit.Undo }
         let .Some(delta) = s.editor.doc.apply(rev, op) else { return }
-        if i + 1 != count { continue }
+        if i + 1 != count { track_snippet(mut s, delta); continue }
         compose_sync(mut s, delta)
         // The last undo delta reverses the first keystroke or paste. Its
         // restored byte span covers the actual selection, even when the

@@ -1,0 +1,94 @@
+namespace studio
+
+priv fn snippet_session() -> State {
+    let s = State { thread: 3, project: 7, live: true }
+    s.snapshot = wire.Response { thread: 3, lines: [wire.Line { id: 29, body: "```py\nbook(14, 88)\n```" }] }
+    let code = read_blocks(s.snapshot.lines[0].body).blocks[0]
+    event(mut s, .CopyPart { id: 29, start: code.start, end: code.end })
+    assert s.copy_now == "book(14, 88)"
+    s
+}
+
+test "copied code comparison follows the pasted bytes through editing, undo and redo" {
+    let s = snippet_session()
+    compose_edit(mut s, s.thread, .Insert("Change the first value.\n"))
+    assert snippet_pair(s) is .None
+    compose_edit(mut s, s.thread, .Insert("book(14, 88)"))
+    let .Some(a) = snippet_pair(s) else { assert false; return }
+    assert a.before == a.after && a.before == "book(14, 88)"
+    let start = s.editor.pin.from
+    s.editor.range = ui.FieldSelection { anchor: start + 7, caret: start + 5 }
+    compose_edit(mut s, s.thread, .Type { text: "2", when: 1000 })
+    compose_edit(mut s, s.thread, .Type { text: "7", when: 2000 })
+    let .Some(b) = snippet_pair(s) else { assert false; return }
+    assert b.before == "book(14, 88)" && b.after == "book(27, 88)"
+    compose_edit(mut s, s.thread, .Undo)
+    assert (snippet_pair(s) ?? SnippetPair {}).after == "book(14, 88)"
+    compose_edit(mut s, s.thread, .Redo)
+    assert (snippet_pair(s) ?? SnippetPair {}).after == "book(27, 88)"
+    let end = s.draft.len()
+    s.editor.range = ui.FieldSelection { anchor: end, caret: end }
+    compose_edit(mut s, s.thread, .Insert("\nWhy?"))
+    s.editor.range = ui.FieldSelection {}
+    compose_edit(mut s, s.thread, .Insert("Please: "))
+    assert (snippet_pair(s) ?? SnippetPair {}).after == "book(27, 88)"
+    assert s.draft == "Please: Change the first value.\nbook(27, 88)\nWhy?"
+    event(mut s, .CopyDraft)
+    assert s.copy_now == s.draft && s.pending.op.is_empty()
+    event(mut s, .HideComparison(3))
+    assert snippet_pair(s) is .None && s.copy_now == s.draft
+}
+
+test "copied code comparison vanishes on removal, redaction, scope change or a stale message" {
+    let s = snippet_session()
+    compose_edit(mut s, s.thread, .Insert("book(14, 88)"))
+    assert snippet_pair(s) is .Some(_)
+    s.snapshot.lines[0].body = "```py\nbook(67, 88)\n```"
+    assert snippet_pair(s) is .None
+    s.snapshot.lines[0].body = "```py\nbook(14, 88)\n```"
+    s.project = 8
+    assert snippet_pair(s) is .None
+    s.project = 7
+    s.thread = 4
+    assert snippet_pair(s) is .None
+    s.thread = 3
+    s.ended = true
+    assert snippet_pair(s) is .None
+    s.ended = false
+    s.snapshot.role = "viewer"
+    s.token = "guest"
+    assert snippet_pair(s) is .None
+    s.token = ""
+    s.snapshot.role = "owner"
+    compose_edit(mut s, s.thread, .Undo)
+    assert snippet_pair(s) is .None && s.draft.is_empty()
+    compose_edit(mut s, s.thread, .Insert("a different draft"))
+    assert snippet_pair(s) is .None
+}
+
+test "copied code comparison refuses misleading multi-line and stale pasted text" {
+    let s = snippet_session()
+    compose_edit(mut s, s.thread, .Insert("book(15, 88)"))
+    assert snippet_pair(s) is .None
+    compose_edit(mut s, s.thread, .Undo)
+    compose_edit(mut s, s.thread, .Insert("book(14, 88)"))
+    s.editor.range = ui.FieldSelection { anchor: 4, caret: 4 }
+    compose_edit(mut s, s.thread, .Insert("\n"))
+    assert snippet_pair(s) is .None
+}
+
+test "copied code comparison shows a replacement of the last token and ignores the next line" {
+    let s = State { thread: 1, project: 1, live: true }
+    s.snapshot = wire.Response { thread: 1, lines: [wire.Line { id: 8, body: "limit = 3" }] }
+    event(mut s, .CopyPart { id: 8, start: 0, end: 9 })
+    compose_edit(mut s, 1, .Insert("limit = 3"))
+    s.editor.range = ui.FieldSelection { anchor: 8, caret: 9 }
+    compose_edit(mut s, 1, .Type { text: "4", when: 1 })
+    compose_edit(mut s, 1, .Type { text: "1", when: 2 })
+    assert (snippet_pair(s) ?? SnippetPair {}).after == "limit = 41"
+    compose_edit(mut s, 1, .Undo)
+    assert (snippet_pair(s) ?? SnippetPair {}).after == "limit = 3"
+    compose_edit(mut s, 1, .Redo)
+    compose_edit(mut s, 1, .Insert("\nExplain."))
+    assert (snippet_pair(s) ?? SnippetPair {}).after == "limit = 41"
+}

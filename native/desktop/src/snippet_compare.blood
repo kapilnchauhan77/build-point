@@ -1,0 +1,117 @@
+namespace studio
+
+// A clipboard write is not evidence of a paste. Only attach the comparison
+// to an exact insertion. Keep offsets, never extra text in a saved draft.
+priv struct SnippetPin {
+    visit: Visit = Visit {}
+    message: u64 = 0
+    start: u64 = 0
+    end: u64 = 0
+    digest: str = ""
+    from: u64 = 0
+    until: u64 = 0
+}
+
+priv struct SnippetPair {
+    before: str = ""
+    after: str = ""
+}
+
+priv fn snippet_hash(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+}
+
+priv fn short_snippet(text: str) -> bool {
+    text.len() <= 240 && !text.trim().is_empty() && !text.contains("\n") &&
+        !text.contains("\r") && !text.contains("\t") && !text.contains("\0")
+}
+
+priv fn copied_snippet(s: State, id: u64, start: u64, end: u64) -> SnippetPin {
+    if s.page != .Chat || s.thread == 0 || s.thread != s.snapshot.thread || !s.live || s.ended ||
+        !can_post(s) || !short_snippet(s.copy_now) { return SnippetPin {} }
+    SnippetPin { visit: current_visit(s), message: id, start, end, digest: snippet_hash(s.copy_now) }
+}
+
+// Update on every committed splice, including intermediate undo operations.
+// If a replacement crosses the boundary, drop the reference instead of
+// associating it with unrelated text or guessing from a similar line.
+priv fn track_snippet(mut s: State, d: ui.doc.EditDelta) {
+    if s.editor.pin.message == 0 { return }
+    let pin = s.editor.pin.clone()
+    if pin.visit != current_visit(s) { s.editor.pin = SnippetPin {}; return }
+    let end = d.at + d.deleted_len
+    if pin.until == 0 {
+        if d.inserted_len != pin.end - pin.start { return }
+        let pasted = slice_text(s.editor.doc.text(), d.at, d.at + d.inserted_len)
+        if snippet_hash(pasted) != pin.digest { return }
+        s.editor.pin.from = d.at
+        s.editor.pin.until = d.at + d.inserted_len
+    } else if d.deleted_len == 0 && (d.at == pin.until || d.at == pin.from) {
+        // An edit at the edge may extend the first or last token. A line
+        // break begins a separate part of the prompt instead.
+        let tail = slice_text(s.editor.doc.text(), d.at, d.at + d.inserted_len)
+        if tail.contains("\n") {
+            if d.at == pin.from {
+                s.editor.pin.from += d.inserted_len
+                s.editor.pin.until += d.inserted_len
+            }
+        } else if pin.until - pin.from + d.inserted_len > 240 || tail.contains("\t") {
+            s.editor.pin = SnippetPin {}
+        } else { s.editor.pin.until += d.inserted_len }
+    } else if end <= pin.from {
+        s.editor.pin.from = pin.from - d.deleted_len + d.inserted_len
+        s.editor.pin.until = pin.until - d.deleted_len + d.inserted_len
+    } else if d.at >= pin.until { return }
+    else if d.at < pin.from || end > pin.until { s.editor.pin = SnippetPin {} }
+    else {
+        let stop = pin.until - d.deleted_len + d.inserted_len
+        if stop == pin.from {
+            // Undoing the original paste can be followed by an exact redo.
+            s.editor.pin.from = 0
+            s.editor.pin.until = 0
+        } else if stop - pin.from > 240 || !short_snippet(slice_text(s.editor.doc.text(), pin.from, stop)) {
+            s.editor.pin = SnippetPin {}
+        } else { s.editor.pin.until = stop }
+    }
+}
+
+priv fn snippet_pair(s: State) -> Option<SnippetPair> {
+    let pin = s.editor.pin
+    if pin.message == 0 || pin.until <= pin.from || pin.until > s.draft.len() || s.page != .Chat ||
+        !s.live || s.ended || !can_post(s) || s.snapshot.thread != s.thread || pin.visit != current_visit(s) ||
+        s.draft != s.editor.doc.text() || s.expanded_draft || context_open(s) || s.lookup.open { return .None }
+    for line in s.snapshot.lines {
+        if line.id != pin.message { continue }
+        let before = slice_text(line.body, pin.start, pin.end)
+        if !short_snippet(before) || snippet_hash(before) != pin.digest { return .None }
+        let after = slice_text(s.draft, pin.from, pin.until)
+        if !short_snippet(after) { return .None }
+        return .Some(SnippetPair { before: move before, after: move after })
+    }
+    .None
+}
+
+priv fn snippet_strip(mut v: ui.View<Msg>, pair: SnippetPair, width: f32, thread: u64) {
+    let style = fill(mut v, CODE, 8.0)
+    let left = source_face(pair.before)
+    let right = source_face(pair.after)
+    let old = v.measure_text(pair.before, ui.Font.sized(13.0, left))
+    let new = v.measure_text(pair.after, ui.Font.sized(13.0, right))
+    let both = pair.before != pair.after && old + new + 153.0 <= width
+    let named = old + new + 206.0 <= width
+    let text = fitted(mut v, pair.before, width - 124.0, 13.0, left)
+    v.row("comparison", ui.Box { h: .Fixed(33.0), style, pad: ui.Insets.xy(9.0, 0.0),
+        gap: 8.0, align: .Center }) { mut v =>
+        label(mut v, "from", "Copied", 12.0, MUTED, ui.FACE_MEDIUM)
+        label(mut v, "original", text, 13.0, if both { 0xffb49b } else { TEXT }, left)
+        if both {
+            icon(mut v, "arrow", "arrow-right", 14.0, FAINT)
+            if named { label(mut v, "to", "Draft", 12.0, MUTED, ui.FACE_MEDIUM) }
+            label(mut v, "edited", pair.after, 13.0, PRIMARY, right)
+        }
+        gap(mut v, "rest")
+        icon_button(mut v, "dismiss", "x", "Hide copied code", .HideComparison(thread), .Quiet, 26.0, 14.0)
+    }
+    if both { v.describe(0u8, "Copied ${pair.before}. Draft ${pair.after}") }
+}
