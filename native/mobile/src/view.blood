@@ -7,6 +7,12 @@ priv fn html(value: str) -> str {
         .replace("\"", "&quot;").replace("'", "&#39;")
 }
 
+// HTML drops a newline immediately after a textarea start tag. Preserve
+// leading blank lines when re-opening a question or correcting input.
+priv fn textarea_text(body: str) -> str {
+    if body.starts_with("\n") { "\n${html(body)}" } else { html(body) }
+}
+
 priv fn frame(content: str, live: bool = false, seconds: u64 = 12) -> str {
     let refresh = if live { "<meta http-equiv=\"refresh\" content=\"$seconds\">" } else { "" }
     """
@@ -183,7 +189,7 @@ priv fn compose(view: wire.Response, csrf: str, draft: Form, error: str, scope: 
         <input type="hidden" name="client" value="${draft.client}">
         <label for="message">New message</label>
         <textarea id="message" name="body" dir="auto" rows="4" maxlength="${wire.PROMPT_LIMIT}" required
-            placeholder="Share a note with the thread…">${html(draft.body)}</textarea>
+            placeholder="Share a note with the thread…">${textarea_text(draft.body)}</textarea>
         $agents<button class="button" type="submit">$submit <span aria-hidden="true">↑</span></button>
         <a class="quiet" href="/mobile/">Cancel</a></form>
         """)

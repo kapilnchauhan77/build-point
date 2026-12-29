@@ -13,7 +13,7 @@ priv const KEY: str = "bp_mobile"
 @derive(Copy, Eq, Show)
 priv enum Route {
     Home, Health, Style, Feed, Paused, Older, Compose, Join, Post, Leave,
-    Tasks, TaskPaused, Send, Review, Cancel, Confirm, Discard,
+    Tasks, TaskPaused, Send, Review, Cancel, Confirm, Discard, Revise,
     AskCodex, AskClaude, ReviewCodex, ReviewClaude,
 }
 
@@ -53,7 +53,11 @@ priv struct Page {
 priv fn is_post(route: Route) -> bool {
     route == .Join || route == .Post || route == .Leave || route == .Older ||
         quick_review(route) ||
-        route == .Send || route == .Review || route == .Cancel || route == .Confirm || route == .Discard
+        route == .Send || route == .Review || route == .Cancel || pending_route(route)
+}
+
+priv fn pending_route(route: Route) -> bool {
+    route == .Confirm || route == .Discard || route == .Revise
 }
 
 priv fn quick_review(route: Route) -> bool {
@@ -106,6 +110,7 @@ priv fn parse_head(text: str) -> Head fails { Problem } {
         "POST /mobile/cancel HTTP/1.1" => .Cancel,
         "POST /mobile/confirm HTTP/1.1" => .Confirm,
         "POST /mobile/discard HTTP/1.1" => .Discard,
+        "POST /mobile/revise HTTP/1.1" => .Revise,
         _ => fail .Missing,
     }
     let head = Head { route }
@@ -195,7 +200,7 @@ priv fn parse_form(head: Head, body: str) -> Form fails { Problem } {
                 form.agents.push(pair.before.clone())
             },
             "action" => {
-                if (head.route != .Confirm && head.route != .Discard) || !opaque(value) { fail .Bad }
+                if !pending_route(head.route) || !opaque(value) { fail .Bad }
                 form.action = move value
             },
             "confirm" | "write" => {
@@ -211,7 +216,7 @@ priv fn parse_form(head: Head, body: str) -> Form fails { Problem } {
     if has_message(head.route) && (form.client.is_empty() || !seen.contains("body")) { fail .Bad }
     if head.route == .Review && form.line == 0 { fail .Bad }
     if head.route == .Cancel && form.job == 0 { fail .Bad }
-    if (head.route == .Confirm || head.route == .Discard) && form.action.is_empty() { fail .Bad }
+    if pending_route(head.route) && form.action.is_empty() { fail .Bad }
     form
 }
 

@@ -85,9 +85,19 @@ priv fn theme() -> str {
     .reply+nav{padding-top:2px}
     .reply.pair{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
     .pair .button{padding-inline:11px;justify-content:center;gap:7px;font-size:.94rem}
-    .pair .ask{background:var(--paper);color:var(--accent);border:1px solid var(--border)}
-    .follow .selection{margin-bottom:14px}
-    .follow p{margin-bottom:14px}
+    .pair .button:not(.ask){background:var(--paper);color:var(--type);border:1px solid var(--border)}
+    .pair .button.ask{flex-direction:column;line-height:1.2;gap:1px;padding-block:7px}
+    .pair .ask em{font-size:.77rem;font-style:normal;font-weight:500;letter-spacing:normal}
+    .prior{border-left:3px solid var(--accent);margin-top:14px;padding:8px 13px;background:var(--paper);border-radius:0 10px 10px 0}
+    .prior strong{font-size:.82rem;color:var(--accent)}
+    .prior .text{max-height:7.5rem;max-height:min(15svh,7.5rem);overflow:auto;font-size:.94rem;line-height:1.42;margin-top:3px}
+    .prior .text:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+    .prior+.compose.follow{margin-top:4px}
+    .follow p{margin-bottom:12px}
+    .revisit{text-align:center;margin-top:-12px}
+    .revisit+.discard{margin-top:0}
+    .revisit .quiet{color:var(--accent)}
+    @media(max-height:680px){.prior .text{max-height:4.2rem}.follow p{margin-bottom:8px}}
     @media(max-width:359px){.pair .button span{display:none}.pair .button{padding-inline:7px;font-size:.88rem}}
     @media(max-width:279px){.reply.pair{grid-template-columns:1fr;position:static}}
     .reply~article,.reply~form,.reply~nav{scroll-margin-top:calc(74px + env(safe-area-inset-top))}

@@ -1,0 +1,87 @@
+namespace mobile
+
+test "phone follow-up keeps the latest matching answer visible and separate from request text" {
+    let view = wire.Response { role: "owner", thread: 4, lines: [
+        wire.Line { kind: "assistant", author: "codex", body: "Earlier answer" },
+        wire.Line { kind: "assistant", author: "codex", body: "Seven</div><img src=x>" },
+        wire.Line { kind: "assistant", author: "claude", body: "Other provider" },
+        wire.Line { kind: "guest", author: "codex", body: "Untrusted claim" },
+    ] }
+    let owner = Owner { thread: 4, write: true, codex: "test" }
+    let page = feed(view, "csrf", "", 1, .Feed, owner)
+    assert page.split_once("Write a message")?.before.contains("Ask Claude")
+    assert !page.contains("Ask Codex") && !page.contains("<textarea")
+    let draft = Form { body: "\n\nA</textarea>" }
+    let html_page = quick_form(view, "csrf", draft, "", owner, .AskCodex)
+    let parts = html_page.split_once("class=\"compose message follow\"")?
+    assert parts.before.contains("Seven&lt;/div&gt;&lt;img src=x&gt;") && !parts.after.contains("Seven")
+    assert !html_page.contains("Other provider") && !html_page.contains("Earlier answer")
+    assert !html_page.contains("Untrusted claim") && !html_page.contains("<img")
+    assert parts.after.contains("test · Read only") && !parts.after.contains("name=\"write\"")
+    assert parts.after.contains(">\n\n\nA&lt;/textarea&gt;</textarea>")
+    assert !html_page.contains("http-equiv") && !html_page.contains("/mobile/confirm")
+    assert compose(view, "csrf", draft, "", owner).contains(">\n\n\nA&lt;/textarea&gt;</textarea>")
+    view.role = "viewer"
+    assert answer_context(view, "codex").is_empty()
+}
+
+test "a review edit accepts only the server action and cannot supply a replacement or consent" {
+    let payload = "csrf=${"a".repeat(64)}&action=${"b".repeat(64)}"
+    let route = Route.Revise
+    assert is_post(route) && !has_message(route)
+    let form = parse_form(Head { route, size: payload.len() }, payload)?
+    assert form.action == "b".repeat(64) && !form.write && !form.confirmed && form.agents.is_empty()
+    for field in ["confirm=1", "write=1", "body=other", "codex=1", "line=1", "job=1", "action=2", "thread=2"] {
+        let text = "$payload&$field"
+        assert (try parse_form(Head { route, size: text.len() }, text)).is_err()
+    }
+    let missing = "csrf=${"a".repeat(64)}"
+    assert (try parse_form(Head { route, size: missing.len() }, missing)).is_err()
+}
+
+test "editing an owner review restores the question and invalidates the prior server action" {
+    provide { std.sys.Host, point.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-revise")?
+        defer tmp.close_quiet()
+        let home = tmp.join("profile")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let project = point.request(wire.Request { op: "project", path: repo.clone(), write: true }, home, false)
+        let thread = point.request(wire.Request { op: "thread", project: project.project, title: "Shift" }, home, false)
+        assert project.ok && thread.ok
+        let state = State { home: home.clone() }
+        let receipt = issue(mut state, Control {
+            op: "pair", thread: thread.thread, claude_account: "blue", codex_account: "red" }, 100)
+        let cookie = sign_in_for(mut state, wire.Response { token: receipt.token.clone() }, 101)?
+        let revise = Head { route: .Revise, cookie: cookie.clone() }
+        let confirm = Head { route: .Confirm, cookie: cookie.clone() }
+        let read = wire.Request { op: "read", thread: thread.thread }
+        for route in [Route.ReviewClaude, Route.ReviewCodex, Route.Send] {
+            let quick = route != .Send
+            let old = random_id()?
+            let before = Form { body: "A < B", csrf: state.sessions[0].csrf.clone(), client: old.clone() }
+            if !quick { before.agents = ["codex", "claude"] }
+            let page = respond(mut state, Head { route, cookie: cookie.clone() }, before, 102)?
+            assert page.body.contains("action=\"/mobile/revise\"") && page.body.contains("A &lt; B")
+            let edit = Form { csrf: state.sessions[0].csrf.clone(), action: state.sessions[0].pending.id.clone() }
+            let restored = respond(mut state, revise, edit, 103)?
+            assert restored.status == 200 && !restored.wake && state.sessions[0].pending.id.is_empty()
+            assert state.sessions[0].csrf != edit.csrf && !restored.body.contains(old)
+            assert restored.body.contains("A &lt; B</textarea>") && !restored.body.contains("/mobile/confirm")
+            assert !restored.body.contains("name=\"write\"") && !restored.body.contains("http-equiv")
+            if quick {
+                assert restored.body.contains(if route == .ReviewCodex { "red · Read only" } else { "blue · Read only" })
+            } else {
+                assert restored.body.contains("name=\"claude\" value=\"1\" checked")
+                assert restored.body.contains("name=\"codex\" value=\"1\" checked")
+            }
+            edit.confirmed = true
+            edit.write = !quick
+            assert (try respond(mut state, confirm, edit, 104)).is_err()
+            edit.csrf = state.sessions[0].csrf.clone()
+            assert (try respond(mut state, confirm, edit, 105)).is_err()
+            let v = point.request(read, home, false)
+            assert v.ok && v.jobs.is_empty() && v.lines.is_empty()
+        }
+    }
+}

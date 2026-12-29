@@ -187,9 +187,17 @@ priv fn confirmation(view: wire.Response, csrf: str, pending: Pending) -> str {
         """
     } else { "" }
     let kind = if q.op == "cancel" { "button stop" } else { "button" }
+    let revise = if q.op == "post" || q.op == "post_read_only" {
+        let title = if q.op == "post" { "Edit message" } else { "Edit question" }
+        """
+        <form method="post" action="/mobile/revise" class="revisit">$token
+        <button class="quiet" type="submit">$title</button></form>
+        """
+    } else { "" }
     content.push("""
         <form method="post" action="/mobile/confirm" class="compose">$token$consent
         <button class="$kind" name="confirm" value="1" type="submit">$submit</button></form>
+        $revise
         <form method="post" action="/mobile/discard" class="discard">$token
         <button class="quiet" type="submit">Go back without changes</button></form>
         """)

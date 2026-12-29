@@ -96,6 +96,22 @@ priv fn confirm(home: str, view: wire.Response, mut session: Session, form: Form
     let back_to_tasks = pending.request.op == "cancel"
     if route == .Discard { return Page { status: 303, back_to_tasks } }
     let q = pending.request
+    // Consume this exact server-side review. Re-entering the composer mints
+    // a new client id and never carries a permission checkbox or approval.
+    if route == .Revise {
+        if q.thread != session.owner.thread || form.confirmed || form.write { fail .Forbidden }
+        let draft = Form { client: random_id()?, body: q.body.clone() }
+        if q.op == "post_read_only" && q.agents.len() == 1 && !q.write {
+            let ask = match q.agents[0] {
+                "claude" => Route.AskClaude, "codex" => Route.AskCodex, _ => fail .Forbidden,
+            }
+            return Page { body: quick_form(view, session.csrf, draft, "", session.owner, ask) }
+        }
+        if q.op != "post" { fail .Forbidden }
+        draft.agents = q.agents.clone()
+        return Page { body: compose(view, session.csrf, draft, "", session.owner) }
+    }
+    if route != .Confirm { fail .Forbidden }
     if !form.confirmed || q.write != form.write || q.thread != session.owner.thread { fail .Forbidden }
     if q.op == "cancel" {
         let current = task_for(view, q.job)?
@@ -151,7 +167,7 @@ priv fn owner_page(home: str, mut session: Session, route: Route, form: Form, no
         .AskCodex | .AskClaude => {
             return Page { body: quick_form(view, session.csrf, Form { client: random_id()? }, "", scope, route) }
         },
-        .Confirm | .Discard => {
+        .Confirm | .Discard | .Revise => {
             session.csrf = random_id()?
             return confirm(home, view, mut session, form, route, now)?
         },

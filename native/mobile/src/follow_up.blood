@@ -31,15 +31,32 @@ priv fn reply_actions(view: wire.Response, scope: Owner) -> str {
             let line = view.lines[i]
             if line.kind != "assistant" { continue }
             let ask = match line.author {
-                "codex" => r#"<a class="button ask" href="/mobile/ask-codex">Ask Codex</a>"#,
-                "claude" => r#"<a class="button ask" href="/mobile/ask-claude">Ask Claude</a>"#,
+                "codex" => r#"<a class="button ask" href="/mobile/ask-codex">Ask Codex<em>Read only</em></a>"#,
+                "claude" => r#"<a class="button ask" href="/mobile/ask-claude">Ask Claude<em>Read only</em></a>"#,
                 _ => "",
             }
             if ask.is_empty() { break }
-            return "<div class=\"reply pair\">$write$ask</div>"
+            return "<div class=\"reply pair\">$ask$write</div>"
         }
     }
     "<div class=\"reply\">$write</div>"
+}
+
+// Render only the newest answer from the requested provider in this thread.
+// The paired login can differ. This excerpt is never submitted with the form.
+priv fn answer_context(view: wire.Response, agent: str) -> str {
+    if view.role != "owner" || (agent != "codex" && agent != "claude") { return "" }
+    let i = view.lines.len()
+    while i > 0 {
+        i -= 1
+        let line = view.lines[i]
+        if line.kind != "assistant" || line.author != agent { continue }
+        return """
+            <section class="prior"><strong id="last">Last ${display_agent(agent)} reply</strong>
+            <div class="text" dir="auto" tabindex="0" role="region" aria-labelledby="last">${html(line.body)}</div></section>
+            """
+    }
+    ""
 }
 
 priv fn quick_form(view: wire.Response, csrf: str, draft: Form, error: str, scope: Owner, route: Route) -> str {
@@ -48,15 +65,15 @@ priv fn quick_form(view: wire.Response, csrf: str, draft: Form, error: str, scop
     let account = assignment(agent, scope.claude, scope.codex, false)
     let path = if agent == "codex" { "/mobile/ask-codex" } else { "/mobile/ask-claude" }
     frame("""
-        ${bar(csrf)}${heading(view)}${flash(error)}
+        ${bar(csrf)}${heading(view)}${flash(error)}${answer_context(view, agent)}
         <form method="post" action="$path" autocomplete="off" class="compose message follow">
         <input type="hidden" name="csrf" value="$csrf">
         <input type="hidden" name="client" value="${draft.client}">
         <p class="selection"><strong>Ask $name</strong><span>$account</span></p>
         <label for="message">Follow-up question</label>
-        <textarea id="message" name="body" dir="auto" rows="4" maxlength="${wire.PROMPT_LIMIT}" required
-            placeholder="What would you like to know?">${html(draft.body)}</textarea>
-        <p>Uses your paired login. Other logins have separate sessions. $name may send project data to the provider.</p>
+        <textarea id="message" name="body" dir="auto" rows="4" maxlength="${wire.PROMPT_LIMIT}" required autofocus
+            placeholder="What would you like to know?">${textarea_text(draft.body)}</textarea>
+        <p>Uses your paired login. Each login has its own session. $name may receive project data.</p>
         <button type="submit" class="button">Review question <span aria-hidden="true">↑</span></button>
         <a class="quiet" href="/mobile/">Cancel</a></form>
         """)

@@ -265,6 +265,7 @@ def paired(binaries, temp):
             ("send", dict(client=secrets.token_hex(32), body="attempt", claude=1)),
             ("ask-claude", dict(client=secrets.token_hex(32), body="attempt")),
             ("ask-codex", dict(client=secrets.token_hex(32), body="attempt")),
+            ("revise", dict(action=secrets.token_hex(32))),
             ("confirm", dict(action=secrets.token_hex(32), confirm=1, write=1)),
             ("join", dict(token=token)),
         ):
@@ -290,6 +291,7 @@ def paired(binaries, temp):
             preview = owner.send(ROOT + "review", dict(dispatch, claude=1, codex=1))
             check("Check &lt;first&gt; &amp; keep this\nline exactly ★  " in preview and
                   'name="write"' in preview and "http-equiv" not in preview, "exact review and consent")
+            check(ROOT + "revise" not in Forms(preview).forms, "guest approval may not be rewritten")
             return Forms(preview).forms[ROOT + "confirm"]
 
         first = plan()
@@ -342,13 +344,29 @@ def paired(binaries, temp):
         check("Task cancelled." not in owner.send(ROOT + "tasks"), "stale cancellation notice")
         check("active task" not in visitor.send(), "guest activity persisted after cancellation")
         posted = Forms(owner.send(ROOT + "compose")).forms[ROOT + "send"]
-        outgoing = owner.send(ROOT + "send", dict(posted, body="Owner task", claude=1))
+        prior_lines = core("read", thread=thread)["lines"]
+        outgoing = owner.send(ROOT + "send", dict(posted, body="Initial <draft> ★", claude=1))
+        first_review = Forms(outgoing).forms
+        revision = first_review[ROOT + "revise"]
+        for extra in (dict(body="replacement"), dict(write=1), dict(confirm=1), dict(codex=1)):
+            owner.send(ROOT + "revise", dict(revision, **extra), 400)
+        revised = owner.send(ROOT + "revise", revision)
+        restored = Forms(revised).forms[ROOT + "send"]
+        check("Initial &lt;draft&gt; ★</textarea>" in revised and 'name="claude" value="1" checked' in revised
+              and restored["client"] != posted["client"] and restored["csrf"] != revision["csrf"],
+              "revision lost the original text, target or fresh request id")
+        owner.send(ROOT + "confirm", dict(first_review[ROOT + "confirm"], confirm=1), 403)
+        owner.send(ROOT + "revise", revision, 403)
+        check(core("read", thread=thread)["lines"] == prior_lines, "draft escaped before confirmation")
+        outgoing = owner.send(ROOT + "send", dict(restored, body="Owner task", claude=1))
         consent = Forms(outgoing).forms[ROOT + "confirm"]
         owner.send(ROOT + "confirm", dict(consent, confirm=1), 303)
         check("<bdi>You</bdi>" in owner.send() and "<bdi>Host</bdi>" in visitor.send(), "owner speaker labels")
         tasks = owner.send(ROOT + "tasks")
         queued = Forms(tasks).forms[ROOT + "cancel"]
-        confirm = Forms(owner.send(ROOT + "cancel", queued)).forms[ROOT + "confirm"]
+        cancelling = Forms(owner.send(ROOT + "cancel", queued)).forms
+        check(ROOT + "revise" not in cancelling, "a cancellation cannot be edited into a question")
+        confirm = cancelling[ROOT + "confirm"]
         owner.send(ROOT + "confirm", dict(confirm, confirm=1), 303, redirect=ROOT + "tasks")
         check(core("read", thread=thread)["jobs"][0]["state"] == "cancelled", "queued cancel failed")
         pending = dict(plan(), confirm=1, write=1)
@@ -380,7 +398,14 @@ def paired(binaries, temp):
             owner.send(ROOT + "confirm", dict(consent, write=1), 403)
             owner.send(ROOT + "confirm", consent, 403)
             check(not core("claim")["job"]["id"], "unconfirmed question ran")
-            ask = dict(Forms(owner.send(path)).forms[path], body="Which day?")
+            prior_question = dict(Forms(owner.send(path)).forms[path], body="\nWhere is <lunch>?")
+            revise_page = Forms(owner.send(path, prior_question)).forms
+            editing = owner.send(ROOT + "revise", revise_page[ROOT + "revise"])
+            check(">\n\nWhere is &lt;lunch&gt;?</textarea>" in editing and alias + " · Read only" in editing
+                  and 'name="write"' not in editing and "http-equiv" not in editing, "lost question on edit")
+            owner.send(ROOT + "confirm", dict(revise_page[ROOT + "confirm"], confirm=1), 403)
+            check(not core("claim")["job"]["id"], "old question issued on edit")
+            ask = dict(Forms(editing).forms[path], body="Which day?")
             page = owner.send(path, ask)
             consent = dict(Forms(page).forms[ROOT + "confirm"], confirm=1)
             owner.send(ROOT + "confirm", consent, 303)
