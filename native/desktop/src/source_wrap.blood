@@ -5,8 +5,11 @@ namespace studio
 priv fn visual_event(e: ui.InputEvent) -> bool {
     match e.kind {
         .Key { key, .. } => {
-            if key is .PageUp | .PageDown | .Up | .Down | .Home | .End { return true }
-            ui.edit_key(key, e.mods) is .Move
+            if key is .PageUp | .PageDown | .Up | .Down { return true }
+            // Home, End and native line shortcuts refer to the physical
+            // source line. A soft break adds no byte or line terminator.
+            if ui.edit_key(key, e.mods) is .Move { unit, .. } { return !(unit is .Line) }
+            false
         },
         .Move | .Down | .Up | .Wheel | .Cancel => true,
         _ => false,

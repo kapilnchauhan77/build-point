@@ -1,6 +1,7 @@
 namespace studio
 
-priv fn source_gesture(mut r: Reader, move kind: ui.InputKind, x: f32 = 0.0, y: f32 = 0.0)
+priv fn source_gesture(mut r: Reader, move kind: ui.InputKind, x: f32 = 0.0, y: f32 = 0.0,
+                       mods: ui.Mods = ui.Mods {})
         needs { ui.WindowHost } {
     let view = r.buffer.clone()
     let width = 396.0
@@ -12,7 +13,7 @@ priv fn source_gesture(mut r: Reader, move kind: ui.InputKind, x: f32 = 0.0, y: 
     view.left = 0
     let f = code_frame(view, width, 190.0, 8.0)
     let input = ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(0.0, 0.0, width, 190.0),
-        mods: ui.Mods {}, time_ns: 1 }
+        mods, time_ns: 1 }
     let cmds = ui.Cmds.new<Msg>()
     source_dispatch(mut r, 0, .Input { frame: move f, event: move input }, mut cmds, ui.key("reader-test"))
 }
@@ -83,4 +84,83 @@ test "soft wrap keeps source coordinates for tabs, grapheme clusters and a two-s
     assert code_destination(b, 20) == .Some(1)
     let .Some(sel) = code_address(b, "20-20") else { assert false; return }
     assert b.doc.text()[sel.start()..sel.end()] == line
+}
+
+priv fn source_key(mut r: Reader, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { ui.WindowHost } {
+    source_gesture(mut r, .Key { key, repeat: false }, 0.0, 0.0, mods)
+}
+
+test "Home and End select the physical source line in a wrapped reader and editor" {
+    provide { ui.WindowHost } {
+        let head = "before();\r\n"
+        let words = "cafe\u{301} 界 👩🏾‍💻 ".repeat(36)
+        let line = "\tassert.equal(getDescription(), '$words');"
+        let text = "$head$line\r\nafter();"
+        let start = head.len()
+        let end = start + line.len()
+        let shift = ui.Mods { shift: true }
+        for locked in [true, false] {
+            let r = Reader { buffer: code_open(text.clone(), "spec.ts", 1) }
+            r.buffer.read_only = locked
+            let flow = review_rows(r.buffer, flow_columns(r.buffer, 396.0, 8.0))
+            assert flow.lines.len() > 10
+            let seam = flow.lines[5].start
+            r.buffer.range = code_caret(seam)
+            r.buffer.trailing = true
+            source_key(mut r, .End)
+            assert r.buffer.range.empty() && r.buffer.range.caret == end
+            source_key(mut r, .Home, shift)
+            assert r.buffer.range.anchor == end && r.buffer.range.caret == start
+            let .Some(pick) = code_pick(r.buffer) else { assert false; return }
+            assert pick.text == line && pick.first == 2 && pick.last == 2
+            source_key(mut r, .End, shift)
+            assert r.buffer.range.empty() && r.buffer.range.caret == end
+            source_key(mut r, .Home)
+            source_key(mut r, .End, shift)
+            assert r.buffer.range.anchor == start && r.buffer.range.caret == end
+            source_gesture(mut r, .Text("replaced();"))
+            if !locked {
+                assert r.buffer.doc.text() == "${head}replaced();\r\nafter();"
+                code_replay(mut r.buffer, false)
+                assert r.buffer.range.anchor == start && r.buffer.range.caret == end
+            }
+            assert r.buffer.doc.text() == text
+            code_expect_index(r.buffer, "spec.ts")
+        }
+    }
+}
+
+test "Wrapped line commands preserve the anchor, word moves, document edges and empty lines" {
+    provide { ui.WindowHost } {
+        let line = "assert.deepEqual(result, expected); ".repeat(16)
+        let text = "$line\n\ntail\n"
+        let r = Reader { buffer: code_open(text.clone(), "test.ts", 3) }
+        let shift = ui.Mods { shift: true }
+        let anchor = 139u64
+        r.buffer.range = code_caret(anchor)
+        source_key(mut r, .Home, shift)
+        assert r.buffer.range.anchor == anchor && r.buffer.range.caret == 0
+        source_key(mut r, .End, shift)
+        assert r.buffer.range.anchor == anchor && r.buffer.range.caret == line.len()
+        for pos in [line.len() + 1, text.len()] {
+            r.buffer.range = code_caret(pos)
+            source_key(mut r, .End)
+            source_key(mut r, .Home, shift)
+            assert r.buffer.range.empty() && r.buffer.range.caret == pos
+        }
+        source_key(mut r, .Home, ui.Mods { cmd: true, shift: true })
+        assert r.buffer.range.anchor == text.len() && r.buffer.range.caret == 0
+        source_key(mut r, .End, ui.Mods { cmd: true })
+        assert r.buffer.range.empty() && r.buffer.range.caret == text.len()
+        r.buffer.range = code_caret(anchor)
+        let word = ui.Mods { cmd: !std.os.macos(), opt: std.os.macos(), shift: true }
+        source_key(mut r, .Left, word)
+        assert r.buffer.range.anchor == anchor && text[r.buffer.range.caret..anchor] == "expect"
+        if std.os.macos() {
+            source_key(mut r, .Right, ui.Mods { cmd: true })
+            source_key(mut r, .Left, ui.Mods { cmd: true, shift: true })
+            assert r.buffer.range.anchor == line.len() && r.buffer.range.caret == 0
+        }
+        assert r.buffer.doc.text() == text && r.buffer.rows.len() == 4
+    }
 }
