@@ -50,11 +50,15 @@ Type **@** at a word boundary in a local project to find a file. Select a match 
 
 Select text in a reply or open a code block in the reader. **Add to draft** carries the selection back to your prompt with its source. For a local project, open **Files & changes** to read a file, inspect a staged or unstaged diff, or search across files. Open a search result to select the match in the source. Use Escape to go back.
 
+**Editing an example?** Choose **Copy code** on a short, single-line block and paste it into the same thread. The compact prompt keeps the original in view. If both versions fit, you can compare them as you type. The comparison works for up to 240 bytes without tabs. Hide it with **×**. Only the text in your draft goes into the message.
+
 If you already have a line number, press Ctrl+J and type `src/main.py:96` in **Files**. Press Enter to open the matching file. A single line opens near the center of the editor so you can see the surrounding code. Add a column with `:96:5` or select a range with `:96-105`. Long ranges open at their start. If several files match, pick the one you mean. In an open file, choose **Go to line** in the footer or press Ctrl+G.
 
 **Writing with a file open?** Choose **Thread** in a project file to return to your draft. Click the filename near the thread title to go back to the selection. A narrow window shows a file icon. Ctrl+Shift+L switches both ways.
 
-**Moving between a test and its implementation?** Open both files in turn in one thread. Click the other filename in the header or press Ctrl+Shift+O to switch between them. The window remembers two positions. Each switch reads the file again. A changed file opens at the start for review. Save edits before switching. Switching threads clears the positions.
+**Moving between a test and its implementation?** Open both files in turn. Click the other filename in the header or press Ctrl+Shift+O to switch between them. Save edits before switching. Each switch reads the file again. A changed file opens at the start for review.
+
+**Returning after a restart?** Choose **Reopen** in the thread header or press Ctrl+Shift+L. Build Point checks access and opens the current file read-only. For one local project at a time, the owner's profile remembers up to two relative file paths, content hashes and reading positions. These shortcuts can follow you to other threads in that project. **Files → Forget positions** clears the saved locations. Unsaved file edits are never part of this shortcut.
 
 To check a fix in a trusted writable project, choose **Checks** above the file. Review and run your command. Click the filename by **Project checks** to reopen the same lines. Look below the source for the last result. It describes an earlier run and can be out of date. **Back to check** restores the output and its selection. After saving a fix, press Ctrl+R to review the command again. Each new run still needs approval.
 
@@ -62,7 +66,9 @@ When space allows, two earlier short runs appear side by side above the current 
 
 Paste a phrase into **Find** to search across line breaks and tabs in a thread, expanded draft or file. The search field shows line breaks as `\n` and tabs as `\t`. Pasting the two literal characters `\n` instead searches for those characters. Search across all threads takes a single line.
 
-Thread search starts in the newest matching message. Within a message, whole identifiers come first, from the last occurrence up. For example, `P2` comes before the substring in `P20`. All substring matches are still eligible. The search retains up to 512 results. Choose **Search older** to look beyond the loaded messages. A failed search in the file reader clears the highlighted selection.
+Thread search starts in the newest matching message. Look for the current match in amber and neighboring matches in teal. Within a message, whole identifiers come first, from the last occurrence up. For example, `P2` comes before the substring in `P20`. All substring matches are still eligible. The search retains up to 512 results. Choose **Search older** to look beyond the loaded messages. A failed search in the file reader clears the highlighted selection.
+
+When local projects share a name, look for a folder hint or project number. Press Ctrl+K and type part of the folder name to narrow the list.
 
 In a split view, adding a selection from the pinned file to your draft makes Ctrl+Shift+L return to that file. In Git changes, a stronger highlight marks changed words, numbers and operators inside paired lines. Long or ambiguous edits keep their line colors. Copy and quote actions use the original patch text.
 
