@@ -58,8 +58,7 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.Windo
         composer(s, mut v, width)
         return
     }
-    if s.lookup.open { lookup_bar(s, mut v) }
-    else if recall_active(s) { message_context_bar(s, mut v, width) }
+    if !s.lookup.open && recall_active(s) { message_context_bar(s, mut v, width) }
     transcript(s, mut v, width)
     if s.thread == 0 { return }
     let active = total_active(s.snapshot)

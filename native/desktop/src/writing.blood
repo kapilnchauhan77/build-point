@@ -58,14 +58,24 @@ priv fn writing_header(s: State, mut v: ui.View<Msg>, width: f32) {
 }
 
 priv fn draft_sizing(s: State, mut v: ui.View<Msg>, width: f32) -> ComposeLayout {
-    let cap = if v.height() < 675.0 { 5u64 } else if v.height() < 860.0 { 7u64 } else { 10u64 }
-    if s.context.kind == .Paths && context_open(s) { cap = std.num.min(cap, 4u64) }
-    if !s.expanded_draft { return compose_size(s, mut v, width - 10.0, cap) }
+    let height = v.height()
     let notice_space = if !s.notice.is_empty() { 47.0 } else { 0.0 }
     let held_space = if s.held.is_empty() { 0.0 } else { 41.0 }
     let login_space = if compact_logins(s, width) { 30.0 } else { 0.0 }
     let agent_space = if width < 412.0 { 40.0 } else { 0.0 }
-    let available = std.num.max(90.0, v.height() - 223.0 - notice_space - held_space - menu_height(s, v.height()) - login_space - agent_space)
+    let room = height - 178.0 - notice_space - held_space - menu_height(s, height) - login_space - agent_space
+    if !s.expanded_draft {
+        // Grow only as the draft wraps. Keep roughly a third of the window
+        // for the conversation, even with a long paste at the caret.
+        let lookup = if !s.lookup.open && recall_active(s) { 57.0 } else { 0.0 }
+        let activity = if total_active(s.snapshot) > 0 { 31.0 } else { 0.0 }
+        let free = std.num.max(0.0, room - lookup - activity)
+        let transcript = std.num.min(height * 0.30, free * 0.58)
+        let rows = (std.num.max(COMPOSE_LINE, free - transcript - 2.0 * COMPOSE_Y) / COMPOSE_LINE).to_u64()
+        let cap = if s.context.kind == .Paths && context_open(s) { 4u64 } else { 20u64 }
+        return compose_size(s, mut v, width - 10.0, std.num.min(rows, cap))
+    }
+    let available = std.num.max(90.0, room - 45.0)
     let rows = ((available - 2.0 * COMPOSE_Y) / COMPOSE_LINE).to_u64()
     let layout = compose_size(s, mut v, width - 10.0, rows)
     layout.height = available

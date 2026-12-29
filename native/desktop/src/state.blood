@@ -615,7 +615,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             } else {
                 s.expanded_draft = false
                 s.lookup.open = true
-                cmds.focus(chat_id().child("lookup").child("text"))
+                cmds.focus(lookup_field())
             }
         },
         .SearchText { text } => search_thread(mut s, move text),

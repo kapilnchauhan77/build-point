@@ -1,0 +1,32 @@
+namespace studio
+
+test "long prompts grow into available chat space and leave the recent conversation visible" {
+    let s = State { project: 2, thread: 3 }
+    let v = ui.View.empty<Msg>(941.0, 700.0)
+    compose_edit(mut s, 3, .Insert("begin"))
+    assert draft_sizing(s, mut v, 676.0).count == 1
+    let rows = "Lot 012 | Mūna | plate 19 | keep original NFC labels\n".repeat(96)
+    let tail = "End public queue.\nStaff only · VIOLET-99"
+    compose_edit(mut s, 3, .Insert("\n$rows$tail"))
+    let draft = s.draft.clone()
+    let normal = draft_sizing(s, mut v, 676.0)
+    assert normal.count == 13 && normal.first + 13 == normal.lines.len()
+    assert normal.height <= 315.0
+    s.expanded_draft = true
+    let expanded = draft_sizing(s, mut v, 676.0)
+    assert expanded.count >= 20 && expanded.first + expanded.count == expanded.lines.len()
+    s.expanded_draft = false
+    s.editor.range = ui.FieldSelection { anchor: draft.len(), caret: draft.len() - 9 }
+    compose_edit(mut s, 3, .Insert("[redacted]"))
+    let corrected = s.draft.clone()
+    assert corrected.ends_with("Staff only · [redacted]") && !corrected.contains("VIOLET-99")
+    compose_edit(mut s, 3, .Undo)
+    assert s.draft == draft
+    compose_edit(mut s, 3, .Redo)
+    assert s.draft == corrected && s.pending.op.is_empty()
+    s.notice = "Notice"
+    s.lookup.open = true
+    let small = draft_sizing(s, mut v, 358.0)
+    assert small.count < normal.count && small.first + small.count == small.lines.len()
+    assert s.draft == corrected
+}

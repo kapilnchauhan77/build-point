@@ -7,7 +7,8 @@ priv fn tiled(width: f32) -> bool { width < 900.0 }
 priv fn rail_toggle(width: f32) -> Msg { if tiled(width) { .Drawer } else { .Sidebar } }
 
 priv fn drawer_layout(s: State, width: f32) -> bool {
-    tiled(width) || (width < 1250.0 && has_reference(s) && s.page == .Reader)
+    tiled(width) || (width < 1250.0 && ((has_reference(s) && s.page == .Reader) ||
+        (s.page == .Chat && s.expanded_draft && can_post(s))))
 }
 
 priv fn toggle_navigation(s: State, width: f32) -> Msg {

@@ -195,13 +195,43 @@ priv fn paragraph_height(p: Paragraph) -> f32 {
     p.height + p.source.space + if p.source.kind == .Code { CODE_TITLE + CODE_PAD * 2.0 } else { 0.0 }
 }
 
-priv fn history_row(_s: State, line: wire.Line, width: f32, metrics: TextWidths = TextWidths {}) -> HistoryRow {
+// Keep a large sent prompt from pushing the surrounding conversation
+// off screen. Only the presentation is shortened. Find, full message and
+// Copy all read the original, including text below the visible excerpt.
+priv fn fold_prompt(s: State, line: wire.Line, blocks: u64) -> bool {
+    line.kind == "user" && !guest(s) && !s.lookup.open &&
+        (line.body.len() >= 2048 || blocks >= 20) && line.id != s.passage.id &&
+        !(s.history.id == line.id && s.history.find_byte != 0)
+}
+
+priv fn history_row(s: State, line: wire.Line, width: f32, metrics: TextWidths = TextWidths {}) -> HistoryRow {
     let formatted = read_blocks(line.body)
+    let preview = fold_prompt(s, line, formatted.blocks.len())
     let row = HistoryRow { height: MSG_HEAD + MSG_AFTER, width, truncated: formatted.truncated }
     let runs = 0u64
     for block in formatted.blocks {
-        if runs >= 1500 || row.height > 8000.0 { row.truncated = true; break }
+        if runs >= 1500 || row.height > 8000.0 || (preview && row.height >= 190.0) {
+            row.truncated = true
+            break
+        }
         let p = layout_block(block, line.body, width - MSG_INDENT, metrics)
+        if s.lookup.open && p.source.kind == .Prose {
+            p.source.space = std.num.min(p.source.space, 4.0)
+        }
+        if preview && row.height + paragraph_height(p) > 240.0 &&
+            (p.source.kind != .Code || !row.parts.is_empty()) {
+            if p.source.kind == .Code {
+                // Never label a partial snippet as a whole code block.
+                row.truncated = true
+                break
+            }
+            let height = p.line_h * std.num.max(1.0, ((221.0 - row.height) / p.line_h).to_u64().to_f32())
+            let visible = 0u64
+            while visible < p.runs.len() && p.runs[visible].y < height { visible += 1 }
+            p.runs.truncate(visible)
+            p.height = height
+            p.truncated = true
+        }
         row.height += paragraph_height(p)
         runs += p.runs.len()
         let truncated = p.truncated

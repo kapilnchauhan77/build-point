@@ -92,10 +92,27 @@ priv fn result_position(s: State) -> str {
     else { "${s.lookup.cursor + 1} of $n" }
 }
 
-priv fn lookup_bar(s: State, mut v: ui.View<Msg>) {
+priv fn lookup_field() -> ui.Id {
+    ui.key("desktop").child("window").child("main").child("find-header").child("lookup").child("text")
+}
+
+priv fn lookup_header(s: State, mut v: ui.View<Msg>, width: f32) {
+    v.row("find-header", ui.Box { h: .Fixed(54.0), gap: 12.0, align: .Center,
+        pad: ui.Insets.xy(if width < 500.0 { 8.0 } else { 16.0 }, 0.0) }) { mut v =>
+        if width >= 680.0 {
+            let cap = std.num.min(245.0, width - 546.0)
+            let name = fitted(mut v, heading(s), cap, 14.0, ui.FACE_SEMIBOLD)
+            label(mut v, "where", name, 14.0, TEXT, ui.FACE_SEMIBOLD)
+        }
+        lookup_bar(s, mut v, width)
+    }
+}
+
+priv fn lookup_bar(s: State, mut v: ui.View<Msg>, width: f32) {
     let style = card(mut v)
-    v.row("lookup", ui.Box { h: .Fixed(46.0), style, gap: 7.0, align: .Center,
-                            pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+    let compact = width < 580.0
+    v.row("lookup", ui.Box { w: .Fill, h: .Fixed(40.0), style, gap: if compact { 3.0 } else { 7.0 }, align: .Center,
+                            pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         icon(mut v, "glass", "search", 16.0)
         let face = v.style(ui.Style { color: .Some(rgb(TEXT)), bg: .Some(rgb(PANEL)), caret_ink: .Some(rgb(PRIMARY)),
             font: ui.Font.sized(14.5, ui.FACE_REGULAR), pad: ui.Insets.xy(3.0, 8.0) })
@@ -106,11 +123,14 @@ priv fn lookup_bar(s: State, mut v: ui.View<Msg>) {
         v.on_key(.Escape, ui.Mods {}, .FindThread)
         let count = result_position(s)
         if !count.is_empty() {
-            label(mut v, "n", count, 12.5, MUTED)
+            let status = if compact && count == "Use a shorter phrase" { "Too long" }
+                else if compact && count == "No matches here" { "No matches" } else { count.clone() }
+            label(mut v, "n", status, 12.5, MUTED)
             v.describe_live_polite()
         }
         if s.snapshot.before != 0 && !s.lookup.text.is_empty() && !s.lookup.earlier {
-            command_button(mut v, "earlier", "history", "Search older", .SearchOlder, .Quiet, .Hug, 30.0)
+            if compact { icon_button(mut v, "earlier", "history", "Search older", .SearchOlder, .Quiet, 28.0) }
+            else { command_button(mut v, "earlier", "history", "Search older", .SearchOlder, .Quiet, .Hug, 30.0) }
         }
         if s.lookup.earlier {
             command_button(mut v, "stop", "square", "Stop", .StopSearch, .Plain, .Hug, 30.0)
@@ -118,9 +138,13 @@ priv fn lookup_bar(s: State, mut v: ui.View<Msg>) {
             icon_button(mut v, "prev", "chevron-up", "Previous match", .Hit(false), .Quiet, 28.0)
             icon_button(mut v, "next", "chevron-down", "Next match", .Hit(true), .Quiet, 28.0)
         }
-        if !guest(s) && !s.lookup.earlier && (s.snapshot.before == 0 || v.width() >= 1040.0) {
-            command_button(mut v, "all", "message-square", "All threads", .SearchMessages(s.lookup.text.clone()),
-                .Quiet, .Hug, 30.0)
+        if !guest(s) && !s.lookup.earlier {
+            if compact || (s.snapshot.before != 0 && width < 930.0) {
+                icon_button(mut v, "all", "message-square", "All threads", .SearchMessages(s.lookup.text.clone()), .Quiet, 28.0)
+            } else {
+                command_button(mut v, "all", "message-square", "All threads", .SearchMessages(s.lookup.text.clone()),
+                    .Quiet, .Hug, 30.0)
+            }
         }
         icon_button(mut v, "close", "x", "Close find", .FindThread, .Quiet, 28.0)
     }

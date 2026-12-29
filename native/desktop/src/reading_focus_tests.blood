@@ -1,0 +1,67 @@
+namespace studio
+
+test "large owner prompts fold in history but remain exact in Find, Copy and full review" {
+    let s = history_sample(1)
+    let txt = "Proof of a restock\n\n".repeat(34)
+    s.snapshot.lines[0].body = "${txt}Include the dernière quote."
+    let item = s.snapshot.lines[0].clone()
+    let folded = history_row(s, item, 690.0)
+    assert folded.truncated && folded.height <= 298.0
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("dernière"))
+    let visible = history_row(s, item, 690.0)
+    assert !visible.truncated && visible.parts.len() == 35 && visible.height > folded.height
+    assert s.passage.id == item.id && s.passage.search && s.history.find_byte > 0
+    event(mut s, .FindThread)
+    assert !history_row(s, item, 690.0).truncated
+    event(mut s, .Latest)
+    assert history_row(s, item, 690.0).truncated
+    event(mut s, .Detail(item.id))
+    assert s.page == .Detail && s.review.buffer.doc.text() == item.body
+    assert s.draft.is_empty() && s.pending.op.is_empty()
+    s.token = "guest"
+    assert !history_row(s, item, 690.0).truncated
+}
+
+test "wrapping a long posted prompt and tightening blank search gaps preserve the original text" {
+    let s = history_sample(1)
+    let prose = "αβγ δ. ".repeat(320)
+    let item = wire.Line { kind: "user", id: 22, body: prose.clone() }
+    let row = history_row(s, item, 500.0)
+    assert row.truncated && row.height < 280.0 && !row.parts[0].runs.is_empty()
+    let reply = wire.Line { kind: "agent", id: 23, body: "two blocks\n\nwith a gap" }
+    let h = history_row(s, reply, 540.0)
+    s.lookup.open = true
+    assert history_row(s, item, 500.0).height > row.height
+    assert item.body == prose && reply.body == "two blocks\n\nwith a gap"
+    let compact = history_row(s, reply, 540.0)
+    assert compact.height < h.height && compact.parts[1].source.start == h.parts[1].source.start
+}
+
+test "Find shows definitions before a match and the caller after the selected expression" {
+    let top = "fact = 10\n".repeat(73)
+    let below = "value = calculate()\n".repeat(77)
+    let b = code_open("${top}return min(amount, 18)\n$below", "count.py", 71)
+    b.query.set("amount, 18")
+    code_find(mut b, false, false)
+    let active = code_active(b)
+    let frame = code_frame(b, 654.0, 450.0, 8.0)
+    assert active == 73 && frame.first == 64 && frame.first + frame.rows > 80
+    assert b.doc.text()[b.range.start()..b.range.end()] == "amount, 18"
+    b.query.set("fact")
+    code_find(mut b, false, false)
+    assert b.first == 0 && code_active(b) == 0
+}
+
+test "thread action from a reader preserves a draft and an explicit back action returns to Files" {
+    let s = sample_file(true)
+    s.draft = "Quote the exact return value."
+    event(mut s, .Show(.Chat))
+    assert s.page == .Chat && s.draft == "Quote the exact return value." && s.pending.op.is_empty()
+    let other = sample_file(true)
+    event(mut other, .Back)
+    assert other.page == .Files
+    assert !drawer_layout(s, 941.0)
+    s.expanded_draft = true
+    assert drawer_layout(s, 941.0) && !drawer_layout(s, 1450.0)
+}

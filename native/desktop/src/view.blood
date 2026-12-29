@@ -67,7 +67,10 @@ priv fn header_actions(s: State, mut v: ui.View<Msg>) {
             command_button(mut v, "checks", "list-checks", if saved { "Back to check" } else { "Checks" },
                 .Show(.Checks), if saved { .Plain } else { .Quiet }, .Hug, 32.0, saved)
         }
-        if !small { command_button(mut v, "back", "x", "Close", .Back, .Quiet, .Hug, 32.0) }
+        if file_scope(s) && can_post(s) && !s.deferred_archive {
+            if small { icon_button(mut v, "prompt", "message-square", "Return to thread", .Show(.Chat), .Plain) }
+            else { command_button(mut v, "prompt", "message-square", "Thread", .Show(.Chat), .Plain, .Hug, 32.0) }
+        } else if !small { command_button(mut v, "back", "x", "Close", .Back, .Quiet, .Hug, 32.0) }
     } else if guest(s) {
         icon_button(mut v, "lookup", "search", "Find in thread", .FindThread, if s.lookup.open { .Active } else { .Quiet })
         let role = if !s.live { "Reconnecting" } else if can_post(s) { "Contributor" } else { "Viewer" }
@@ -104,6 +107,10 @@ priv fn header_actions(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) {
+    if s.page == .Chat && s.thread != 0 && s.lookup.open && !s.expanded_draft {
+        lookup_header(s, mut v, available)
+        return
+    }
     let body = available - 40.0
     let reading = s.page == .Chat && !s.expanded_draft && s.thread != 0 && (s.history.id != 0 || s.previous)
     if reading { body -= if available > 658.0 { 102.0 } else { 41.0 } }
@@ -136,7 +143,8 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) {
             icon_button(mut v, "expand", "panel-left-open", "Show sidebar", move open, .Quiet, 32.0, 17.0)
         }
         if s.page != .Chat {
-            icon_button(mut v, "prev", "arrow-left", "Back to workspace", .Back, .Quiet, 31.0, 17.0)
+            icon_button(mut v, "prev", "arrow-left", if s.page == .Reader && file_scope(s) { "Back to files" }
+                else { "Back" }, .Back, .Quiet, 31.0, 17.0)
         } else if returning { thread_back_button(s, mut v) }
         // Inline status keeps the next click and the selected code in place.
         let copied = s.copied && s.copy_until != 0 && s.page != .Mobile

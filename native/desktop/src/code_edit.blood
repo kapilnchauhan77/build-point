@@ -136,6 +136,11 @@ priv fn code_find(mut b: CodeBuffer, back: bool, again: bool) {
     let .Some(at) = result else { b.missing = true; return }
     code_focus(mut b)
     b.range = ui.FieldSelection { anchor: at, caret: at + needle.len() }
+    // Keep surrounding definitions and callers on screen, including
+    // when the search field closes. Physical lines survive soft wraps.
+    let row = code_index(b.rows, at)
+    b.first = row - std.num.min(row, 9u64)
+    b.left = 0
 }
 
 priv fn code_start_find(mut b: CodeBuffer) {
