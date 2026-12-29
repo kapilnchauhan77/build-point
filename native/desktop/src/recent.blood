@@ -7,6 +7,7 @@ priv struct RecentThread {
     doc: ui.doc.Document = ui.doc.Document.new("", ui.doc.HistoryLimit {})
 }
 
+@derive(Copy)
 priv struct DraftPosition {
     range: ui.FieldSelection
     first: u64
