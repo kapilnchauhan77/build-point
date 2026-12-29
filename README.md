@@ -48,6 +48,8 @@ Everyone in a shared thread can see what you send, even when no agent is selecte
 
 **Working on two tasks with the same agent?** Select the agent, type the second prompt and choose **Parallel** or press Ctrl+Shift+R. Confirm the title, recipients and accounts, then choose **Create with draft**. Check the copy and press Ctrl+Enter to send it. The new thread has its own provider sessions and no guests. Agents in that thread always have read-only access, even in projects where Codex can edit. The original draft stays unsent. Use **Fleet & tasks** to monitor or cancel either job. Concurrent readers can run together. A project write waits for readers and blocks later readers. Messages to the same agent and login in one thread still run in order.
 
+**Splitting a draft?** Cut text in the local prompt and choose **New thread with cut text** or press **Ctrl+Shift+D** while that option is visible. The text becomes an unsent private draft in the same project, with a neutral title and no agents. For a custom name, press Ctrl+N after the cut, enter a title, then choose **New thread with cut text**. The action uses the text you just cut here, even if the system clipboard later changes. Use × to dismiss it. Undo in the original thread restores the selection and leaves the new thread intact.
+
 **Interrupted while writing?** Click the back arrow in the chat header or press **Ctrl+[** to switch between the current and previous local thread. Build Point remembers the expanded editor, selection and scroll position in this window. You can undo edits in the most recent draft when you return. After restarting, check the agent chips as well as the account. Explicit choices persist even in an empty prompt. A changed login clears the saved recipients and prompts you to review them.
 
 Type **@** at a word boundary in a local project to find a file. Select a match with the arrow keys and press Tab to insert its relative path. Press Escape to keep the text as written. The menu leaves file contents and agent selections alone. Open **Preview** to search, wrap or copy the full draft.
@@ -62,7 +64,7 @@ If you already have a line number, press Ctrl+J and type `src/main.py:96` in **F
 
 **Moving between a test and its implementation?** Open both files in turn. Click the other filename in the header or press Ctrl+Shift+O to switch between them. Save edits before switching. Each switch reads the file again. A changed file opens at the start for review.
 
-**Returning after a restart?** Choose **Reopen** in the thread header or press Ctrl+Shift+L. Build Point checks access and opens the current file read-only. For one local project at a time, the owner's profile remembers up to two relative file paths, content hashes and reading positions. These shortcuts can follow you to other threads in that project. **Files → Forget positions** clears the saved locations. Unsaved file edits are never part of this shortcut.
+**Returning after a restart?** Choose a file in the thread header or press Ctrl+Shift+L to reopen the last one. When space allows, the header shows up to two filenames and line numbers. The thread keeps focus until you choose a file. Build Point checks access and opens the current file read-only. For one local project at a time, the owner's profile remembers up to two relative file paths, content hashes and reading positions. These shortcuts can follow you to other threads in that project. **Files → Forget positions** clears the saved locations. Unsaved file edits are never part of this shortcut.
 
 To check a fix in a trusted writable project, choose **Checks** above the file. Review and run your command. Click the filename by **Project checks** to reopen the same lines. Look below the source for the last result. It describes an earlier run and can be out of date. **Back to check** restores the output and its selection.
 
@@ -108,6 +110,7 @@ After running a local check, choose **Review rerun** to see the command and fold
 | Ctrl+G | Go to a line, column or range in the reader, or advance an open search |
 | Ctrl+L, Ctrl+Enter in the reader | Select a line, then add the selection to the draft |
 | Ctrl+Shift+N | Start a private thread from a shared prompt, selected source or selected check output |
+| Ctrl+Shift+D after cutting prompt text | Put the cut text in a new private draft |
 | Ctrl+Shift+P in a project file | Pick a second file or close the snapshot |
 | Ctrl+Shift+I with two selections | Add both cited excerpts to the draft |
 | Ctrl+Shift+L | Switch between a thread’s draft and its last project file, or return to that file from a completed check |
