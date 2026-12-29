@@ -189,6 +189,8 @@ class TestOwner(unittest.TestCase):
         self.assertNotIn("BUILD_POINT_HOME", os.environ)
         self.assertTrue(all(os.path.isabs(p) for p in os.environ["PATH"].split(":")))
         self.assertNotIn(os.getcwd(), os.environ["PATH"].split(":"))
+        # Exercise a quiet startup longer than the 400 ms reporting interval.
+        time.sleep(.55)
         print("Starting owner tests", flush=True)
         time.sleep(.92)
         print("Finished owner tests", file=sys.stderr, flush=True)
@@ -199,7 +201,11 @@ class TestOwner(unittest.TestCase):
         assert not plan["argv"][0].startswith(str(repo))
         helper.write(op="run", ticket=plan["ticket"])
         done, progress = helper.finish("passed")
-        assert len(progress) >= 1 and "Starting owner tests" in progress[0]["output"]
+        # A running frame may precede the first write and omit empty output.
+        # Require a live frame with the expected text before the final result.
+        assert any("Starting owner tests" in frame.get("output", "") for frame in progress)
+        assert all(0 < frame["elapsed_ms"] <= done["elapsed_ms"] for frame in progress)
+        assert all(a["elapsed_ms"] < b["elapsed_ms"] for a, b in zip(progress, progress[1:]))
         assert done["code"] == 0 and not done["signal"] and not done["truncated"]
         for term in ["Starting owner tests", "Finished owner tests", "Ran 1 test", "OK"]:
             assert term in done["output"]
