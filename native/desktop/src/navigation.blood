@@ -260,9 +260,8 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     }
     if s.project != 0 { v.key(.Char('j'), mods, .Show(.Files)) }
     if file_scope(s) && can_post(s) && !s.deferred_archive {
-        // Ctrl+L selects the physical line in a file. Keep that behavior
-        // separate from the same back shortcut used between threads.
-        v.key(.Char('['), mods, .Show(.Chat))
+        // Keep Ctrl+L for the physical line and Ctrl+[ for outdent.
+        v.key(.Char('l'), ui.Mods { cmd: true, shift: true }, .Show(.Chat))
     }
     if file_scope(s) && check_owner(s) {
         v.key(.Char('j'), ui.Mods { cmd: true, shift: true }, .Show(.Checks))
