@@ -51,6 +51,40 @@ priv fn without_cr(text: str, start: u64, end: u64) -> u64 {
     if end > start && text.byte(end - 1) == '\r' { end - 1 } else { end }
 }
 
+// Both the editor and the transcript recognize fences at a physical line
+// boundary. Never treat a soft break or a shorter nested fence as a delimiter.
+@derive(Copy)
+priv struct CodeFence {
+    marker: u8 = 0u8
+    length: u64 = 0
+    after: u64 = 0
+}
+
+priv fn code_fence(text: str, at: u64) -> CodeFence {
+    let i = at
+    while i < text.len() && i - at < 3 && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+    if i + 3 > text.len() { return CodeFence {} }
+    let b = text.byte(i)
+    if b != '`' && b != '~' { return CodeFence {} }
+    let start = i
+    while i < text.len() && text.byte(i) == b { i += 1 }
+    if i - start < 3 { return CodeFence {} }
+    CodeFence { marker: b, length: i - start, after: i }
+}
+
+priv fn closes_fence(text: str, opened: CodeFence, candidate: CodeFence) -> bool {
+    if opened.length == 0 || candidate.marker != opened.marker || candidate.length < opened.length {
+        return false
+    }
+    let i = candidate.after
+    while i < text.len() && text.byte(i) != '\n' {
+        let b = text.byte(i)
+        if b != ' ' && b != '\t' && b != '\r' { return false }
+        i += 1
+    }
+    true
+}
+
 priv fn read_blocks(text: str, max_blocks: u64 = 128) -> Formatted {
     let out = Formatted {}
     let pos = 0u64
@@ -66,32 +100,22 @@ priv fn read_blocks(text: str, max_blocks: u64 = 128) -> Formatted {
             if !out.blocks.is_empty() { gap_size = 10.0 }
             continue
         }
-        let trimmed = line.trim_start()
-        let fence = if trimmed.starts_with("```") { "```" } else if trimmed.starts_with("~~~") { "~~~" } else { "" }
+        let fence = code_fence(text, at)
         let between: f32 = if out.blocks.is_empty() { 0.0 } else { 9.0 }
-        if !fence.is_empty() && line.len() - trimmed.len() < 4 {
-            let len = 3u64
-            while len < trimmed.len() && trimmed.byte(len) == fence.byte(0) { len += 1 }
+        if fence.length != 0 {
             let start = std.num.min(pos, text.len())
             let stop = text.len()
             while pos < text.len() {
                 let next = line_end(text, pos)
-                let code_line = text[pos..next]
-                let marker = code_line.trim()
-                if marker.len() >= len && marker.byte(0) == fence.byte(0) &&
-                    code_line.len() - code_line.trim_start().len() < 4 {
-                    let i = 0u64
-                    while i < marker.len() && marker.byte(i) == fence.byte(0) { i += 1 }
-                    if i == marker.len() {
-                        stop = pos
-                        if stop > start && text.byte(stop - 1) == '\n' { stop = without_cr(text, start, stop - 1) }
-                        pos = next + 1
-                        break
-                    }
+                if closes_fence(text, fence, code_fence(text, pos)) {
+                    stop = pos
+                    if stop > start && text.byte(stop - 1) == '\n' { stop = without_cr(text, start, stop - 1) }
+                    pos = next + 1
+                    break
                 }
                 pos = next + 1
             }
-            out.blocks.push(Block { kind: .Code, start, end: stop, language: fence_hint(trimmed[len..trimmed.len()]),
+            out.blocks.push(Block { kind: .Code, start, end: stop, language: fence_hint(text[fence.after..end]),
                 space: std.num.max(gap_size, between) })
             gap_size = 9.0
             continue

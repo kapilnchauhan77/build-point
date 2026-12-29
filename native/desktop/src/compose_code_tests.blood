@@ -1,0 +1,45 @@
+namespace studio
+
+test "draft and transcript agree on indentation, nesting and closing code fences" {
+    let f = CodeFence {}
+    assert draft_part("inline ``` note", 0, mut f) == .Prose
+    assert draft_part("    ```ts", 0, mut f) == .Prose
+    assert draft_part("   ````ts", 0, mut f) == .Marker
+    assert draft_part("\tlet x = '思'", 0, mut f) == .Code
+    assert draft_part("```", 0, mut f) == .Code
+    assert draft_part("~~~~", 0, mut f) == .Code
+    assert draft_part("```` more", 0, mut f) == .Code
+    assert draft_part("    ````", 0, mut f) == .Code
+    assert draft_part("  `````\t\r\nnext", 0, mut f) == .Marker
+    assert draft_part("after", 0, mut f) == .Prose
+    assert draft_part("~~~", 0, mut f) == .Marker
+    assert draft_part("", 0, mut f) == .Code
+    let sample = "caption\n   ````ts\r\n\tlet x = '思'\n```\n~~~~\n```` more\n    ````\n  `````\t\r\nafter"
+    let blocks = read_blocks(sample)
+    assert blocks.blocks.len() == 3 && blocks.blocks[1].language == "TypeScript"
+    let b = blocks.blocks[1]
+    assert sample[b.start..b.end] == "\tlet x = '思'\n```\n~~~~\n```` more\n    ````"
+}
+
+test "large code quotations keep soft rows monospace without changing text or positions" {
+    let v = ui.View.empty<Msg>(700.0, 420.0)
+    let line = "WWWiiii\télève 界 👩🏾‍💻 á "
+    let sample = "text $line\n~~~py\n${line.repeat(1350)}\n~~~\nprose"
+    let start = "text $line\n~~~py\n".len()
+    let end = sample.len() - "\n~~~\nprose".len()
+    let layout = compose_layout(mut v, sample, end, Composer {}, 118.0, 6)
+    assert layout.lines.len() > 500
+    assert layout.lines[layout.active].end == end
+    let bytes = 0u64
+    for r in layout.lines {
+        if r.start >= start && r.start < end {
+            assert r.part == .Code
+            assert r.start == start + bytes
+            bytes += r.end - r.start
+            assert draft_face(r.part, "界") == source_face("界")
+            assert draft_face(r.part, "hello") == code_face()
+        }
+    }
+    assert bytes == end - start && layout.lines[0].part == .Prose
+    assert layout.lines[layout.lines.len() - 1].part == .Prose
+}

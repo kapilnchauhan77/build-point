@@ -33,10 +33,34 @@ priv enum ComposeEdit {
     Delete { span: ui.FieldSelection }
 }
 
+@derive(Copy, Eq)
+priv enum DraftPart { Prose, Marker, Code }
+
+priv fn draft_part(text: str, at: u64, mut opened: CodeFence) -> DraftPart {
+    let f = code_fence(text, at)
+    if opened.length == 0 {
+        if f.length == 0 { return .Prose }
+        opened = f
+    } else {
+        if !closes_fence(text, opened, f) { return .Code }
+        opened = CodeFence {}
+    }
+    .Marker
+}
+
+priv fn draft_face(part: DraftPart, text: str) -> u8 {
+    if part == .Prose { prompt_face(text) } else { source_face(text) }
+}
+
+priv fn draft_ink(part: DraftPart) -> ui.Color {
+    match part { .Prose => rgb(TEXT), .Marker => rgb(BLUE), .Code => rgb(0xe2ebf7) }
+}
+
 @derive(Copy)
 priv struct ComposeLine {
     start: u64
     end: u64
+    part: DraftPart = .Prose
 }
 
 priv struct ComposeLayout {
@@ -204,35 +228,42 @@ priv fn compose_edit(mut s: State, thread: u64, move edit: ComposeEdit) {
 
 priv fn compose_layout(mut v: ui.View<Msg>, text: str, caret: u64, editor: Composer,
                        width: f32, max_lines: u64) -> ComposeLayout {
-    let font = ui.Font.sized(COMPOSE_SIZE, text_face())
+    let prose = ui.Font.sized(COMPOSE_SIZE, text_face())
+    let mono = ui.Font.sized(COMPOSE_SIZE, code_face())
     let layout = ComposeLayout { width }
     // Host advances are stable within one layout pass. Reuse single-byte
     // grapheme widths in long drafts without caching across fonts or windows.
-    let widths = if text.len() >= 128 { Vec.filled<f32>(128, -1.0) } else { [] }
+    let widths = if text.len() >= 128 { Vec.filled<f32>(256, -1.0) } else { [] }
+    let opened = CodeFence {}
+    let part = draft_part(text, 0, mut opened)
     let start = 0u64
     let i = 0u64
     let word = 0u64
     let x: f32 = 0.0
     while i < text.len() {
         if text.byte(i) == '\n' {
-            layout.lines.push(ComposeLine { start, end: i })
+            layout.lines.push(ComposeLine { start, end: i, part })
             i += 1
+            part = draft_part(text, i, mut opened)
             start = i
             x = 0.0
             continue
         }
         let end = text.next_grapheme(i)
-        let index = if end == i + 1 { text.byte(i).to_u64() } else { 128u64 }
+        let index = if end == i + 1 { text.byte(i).to_u64() + if part == .Prose { 0u64 } else { 128u64 } }
+            else { 256u64 }
         let w = if index < widths.len() && widths[index] >= 0.0 { widths[index] } else {
+            let font = if part == .Prose { prose } else { mono }
             let advance = if text.byte(i) == '\t' { v.measure_text("    ", font) }
-                else if east_asian(text[i..end]) { v.measure_text(text[i..end], ui.Font.sized(COMPOSE_SIZE, POINT_CJK)) }
+                else if east_asian(text[i..end]) { v.measure_text(text[i..end],
+                    ui.Font.sized(COMPOSE_SIZE, if part == .Prose { POINT_CJK } else { POINT_CJK_MONO })) }
                 else { v.measure_text(text[i..end], font) }
             if index < widths.len() { widths[index] = advance }
             advance
         }
         if i > start && x + w > width - 5.0 {
             i = if word > start { word } else { i }
-            layout.lines.push(ComposeLine { start, end: i })
+            layout.lines.push(ComposeLine { start, end: i, part })
             start = i
             x = 0.0
             continue
@@ -241,7 +272,7 @@ priv fn compose_layout(mut v: ui.View<Msg>, text: str, caret: u64, editor: Compo
         x += w
         i = end
     }
-    layout.lines.push(ComposeLine { start, end: text.len() })
+    layout.lines.push(ComposeLine { start, end: text.len(), part })
     for n in 1..layout.lines.len() {
         let row = layout.lines[n]
         if row.start > caret || (editor.trailing && row.start == caret && layout.lines[n - 1].end == caret) { break }
@@ -279,7 +310,7 @@ priv fn compose_doc_offset(text: str, row: ComposeLine, display: u64) -> u64 {
 
 priv fn compose_line(host: u64, text: str, row: ComposeLine, width: f32) -> ui.TextField needs { ui.WindowHost } {
     let f = ui.TextField { value: text[row.start..row.end].clone().replace("\t", "    ") }
-    f.layout(host, ui.FieldFont { size: COMPOSE_SIZE, face: prompt_face(f.value) }, width)
+    f.layout(host, ui.FieldFont { size: COMPOSE_SIZE, face: draft_face(row.part, f.value) }, width)
     f
 }
 
@@ -438,11 +469,17 @@ priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeL
     let bg = fill(mut v, PANEL, 12.0)
     v.col("document", ui.Box { style: bg, h: .Fixed(height) }) { mut v =>
         for i in layout.first..layout.first + layout.count {
-            if !finding && i == layout.active { continue }
             let row = layout.lines[i]
             let y = COMPOSE_Y + (i - layout.first).to_f32() * COMPOSE_LINE
+            if row.part != .Prose {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(5.0, y, width + 12.0, COMPOSE_LINE),
+                    fill: rgb(CANVAS) })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(5.0, y, 2.0, COMPOSE_LINE),
+                    fill: if row.part == .Marker { rgb(BLUE) } else { rgb(0x526684) } })
+            }
+            if !finding && i == layout.active { continue }
             let content = s.draft[row.start..row.end].clone().replace("\t", "    ")
-            let font = ui.Font.sized(COMPOSE_SIZE, prompt_face(content))
+            let font = ui.Font.sized(COMPOSE_SIZE, draft_face(row.part, content))
             if sel.start() < row.end && sel.end() > row.start {
                 let a = compose_display_offset(s.draft, row.start, std.num.max(sel.start(), row.start))
                 let b = compose_display_offset(s.draft, row.start, std.num.min(sel.end(), row.end))
@@ -452,7 +489,7 @@ priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeL
                     fill: if finding { rgb(0x795221) } else { ui.Color.srgb(88, 132, 255, 0.32) } })
             }
             let _ = v.paint_text(content, ui.PaintText {
-                at: ui.Rect.new(COMPOSE_X, y, width, COMPOSE_LINE), font, color: rgb(TEXT),
+                at: ui.Rect.new(COMPOSE_X, y, width, COMPOSE_LINE), font, color: draft_ink(row.part),
             })
         }
         if layout.lines.len() > layout.count {
@@ -463,13 +500,14 @@ priv fn compose_field(s: State, mut v: ui.View<Msg>, hint: str, layout: ComposeL
                 2.5, thumb), pin_x: .End, fill: rgb(SUBTLE), radius: 1.2 })
         }
         let row = layout.lines[layout.active]
-        let face = if east_asian(s.editor.marked) { POINT_CJK } else { prompt_face(s.draft[row.start..row.end]) }
+        let face = if east_asian(s.editor.marked) { draft_face(row.part, s.editor.marked) }
+            else { draft_face(row.part, s.draft[row.start..row.end]) }
         let font = ui.Font.sized(COMPOSE_SIZE, face)
         let visible = !finding && layout.active >= layout.first && layout.active < layout.first + layout.count
         let top = if visible { COMPOSE_Y + (layout.active - layout.first).to_f32() * COMPOSE_LINE } else { COMPOSE_Y }
         let pad = ui.Insets { left: COMPOSE_X, top, right: COMPOSE_X, bottom: height - top - COMPOSE_LINE }
         let style = v.style(ui.Style {
-            bg: .Some(ui.Color.clear()), color: .Some(if s.draft.is_empty() && s.editor.marked.is_empty() { rgb(MUTED) } else { rgb(TEXT) }),
+            bg: .Some(ui.Color.clear()), color: .Some(if s.draft.is_empty() && s.editor.marked.is_empty() { rgb(MUTED) } else { draft_ink(row.part) }),
             radius: 7.0, font, pad, text_align: .Some(.Left),
             caret_ink: .Some(if visible { rgb(PRIMARY) } else { ui.Color.clear() }),
         })
