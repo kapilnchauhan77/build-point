@@ -1,0 +1,54 @@
+namespace studio
+
+test "thread highlights show neighboring prefixes without changing Find order or Copy" {
+    let line = wire.Line { id: 1, body: "City Northgate, City North and CITY NORTH." }
+    let s = State { thread: 4, project: 1, live: true }
+    s.snapshot = wire.Response { thread: 4, lines: [line.clone(), wire.Line { id: 2, body: "none" }] }
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("City North"))
+    assert s.lookup.matches.len() == 3 && s.passage.range.start() == 31
+    let spans = companion_hits(s.lookup, line, s.passage)
+    assert spans.len() == 2 && spans[0].start() == 0 && spans[1].start() == 16
+    assert companion_hits(s.lookup, s.snapshot.lines[1], s.passage).is_empty()
+    assert first_visible_hit(spans, 0) == 0 && first_visible_hit(spans, 9) == 0
+    assert first_visible_hit(spans, 10) == 1 && first_visible_hit(spans, 26) == 2
+    event(mut s, .Hit(true))
+    assert s.passage.range.start() == 16
+    event(mut s, .CopyMark)
+    assert s.copy_now == "City North"
+    event(mut s, .Hit(true))
+    assert s.passage.range.start() == 0
+    let next = companion_hits(s.lookup, line, s.passage)
+    assert next.len() == 2 && next[0].start() == 16 && next[1].start() == 31
+    close_lookup(mut s)
+    assert s.passage.id == 0 && companion_hits(s.lookup, line, s.passage).is_empty()
+}
+
+test "thread highlights use original Unicode ranges and never expand a manual selection" {
+    let line = wire.Line { id: 5, body: "Straße … Straße!" }
+    let s = State { project: 1, thread: 7, live: true, token: "guest" }
+    s.snapshot = wire.Response { thread: 7, role: "viewer", lines: [line.clone()] }
+    event(mut s, .FindThread)
+    event(mut s, .SearchText("STRASSE"))
+    let other = companion_hits(s.lookup, line, s.passage)
+    assert other.len() == 1 && other[0].start() == 0 && other[0].end() == 7
+    event(mut s, .Highlight(Passage { id: 5, range: ui.FieldSelection { anchor: 12, caret: 7 } }))
+    assert companion_hits(s.lookup, line, s.passage).len() == 2
+    event(mut s, .CopyMark)
+    assert s.copy_now == " … "
+    event(mut s, .QuoteMark)
+    assert s.draft.is_empty() && s.pending.op.is_empty()
+    s.lookup.oversize = true
+    assert companion_hits(s.lookup, line, s.passage).is_empty()
+}
+
+test "thread highlights in a dense result remain capped and ordered for wrapped fragments" {
+    let line = wire.Line { id: 9, body: "ab abc Ab".repeat(RESULT_LIMIT) }
+    let lookup = ThreadFind { open: true, text: "ab", matches: find_hits([line.clone()], "ab") }
+    let spans = companion_hits(lookup, line, Passage {})
+    assert spans.len() == RESULT_LIMIT && first_visible_hit(spans, line.body.len()) == RESULT_LIMIT
+    for i in 1..spans.len() {
+        assert spans[i].start() >= spans[i-1].end()
+        assert first_visible_hit(spans, spans[i].start()) == i
+    }
+}

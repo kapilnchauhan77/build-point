@@ -1,0 +1,29 @@
+namespace studio
+
+// Navigation ranks exact tokens ahead of prefixes. Paint in document order
+// instead, keeping the live selection on top and off the clipboard path.
+priv fn companion_hits(lookup: ThreadFind, line: wire.Line, mark: Passage) -> Vec<ui.FieldSelection> {
+    let spans: Vec<ui.FieldSelection> = []
+    if !lookup.open || lookup.oversize || lookup.text.is_empty() || line.id == 0 { return spans }
+    for hit in lookup.matches {
+        if hit.id != line.id || hit.range.empty() || hit.range.end() > line.body.len() { continue }
+        if mark.search && mark.id == hit.id && mark.range.start() == hit.range.start() &&
+            mark.range.end() == hit.range.end() { continue }
+        spans.push(hit.range)
+    }
+    spans.sort_by(|a: ui.FieldSelection, b: ui.FieldSelection| -> std.Ordering {
+        a.start().cmp(b.start())
+    })
+    spans
+}
+
+// Literal matches never overlap. A wrapped run can begin inside a match.
+priv fn first_visible_hit(spans: Vec<ui.FieldSelection>, start: u64) -> u64 {
+    let lo = 0u64
+    let hi = spans.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if spans[mid].end() <= start { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}

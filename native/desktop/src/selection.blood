@@ -164,12 +164,11 @@ priv fn transcript_input(s: State, width: f32, viewport: f32, metrics: TextWidth
     }
 }
 
-priv fn highlight_run(mut v: ui.View<Msg>, run: TextRun, mark: Passage, body: str, metrics: TextWidths,
-                      offset: f32, line_height: f32) {
-    if mark.range.start() >= run.end || mark.range.end() <= run.start { return }
-    let a = text_position(run, body, mark.range.start(), metrics)
-    let b = text_position(run, body, mark.range.end(), metrics)
-    let color = if mark.search { 0x795221u32 } else { 0x315283u32 }
+priv fn highlight_run(mut v: ui.View<Msg>, run: TextRun, span: ui.FieldSelection, body: str, metrics: TextWidths,
+                      offset: f32, line_height: f32, color: u32) {
+    if span.start() >= run.end || span.end() <= run.start { return }
+    let a = text_position(run, body, span.start(), metrics)
+    let b = text_position(run, body, span.end(), metrics)
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a + offset, run.y, std.num.max(1.0, b - a), line_height),
         fill: rgb(color), radius: 1.5 })
 }

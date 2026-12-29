@@ -75,7 +75,8 @@ priv fn byline(s: State, mut v: ui.View<Msg>, line: wire.Line, width: f32) {
     }
 }
 
-priv fn paint_paragraph(mut v: ui.View<Msg>, p: Paragraph, body: str, mark: Passage, metrics: TextWidths) {
+priv fn paint_paragraph(mut v: ui.View<Msg>, p: Paragraph, body: str, mark: Passage, metrics: TextWidths,
+                        hits: Vec<ui.FieldSelection>) {
     let offset = text_inset(p)
     v.col("body", ui.Box { h: .Fixed(p.height) }) { mut v =>
         if p.source.kind == .Rule {
@@ -96,7 +97,17 @@ priv fn paint_paragraph(mut v: ui.View<Msg>, p: Paragraph, body: str, mark: Pass
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 3.0, fragment.y + 1.0,
                     fragment.width + 6.0, p.line_h - 2.0), fill: rgb(HOVER), radius: 4.0 })
             }
-            if !mark.range.empty() { highlight_run(mut v, fragment, mark, body, metrics, offset, p.line_h) }
+            if !hits.is_empty() {
+                let i = first_visible_hit(hits, fragment.start)
+                while i < hits.len() && hits[i].start() < fragment.end {
+                    highlight_run(mut v, fragment, hits[i], body, metrics, offset, p.line_h, 0x20554f)
+                    i += 1
+                }
+            }
+            if !mark.range.empty() {
+                let color = if mark.search { 0x795221u32 } else { 0x315283u32 }
+                highlight_run(mut v, fragment, mark.range, body, metrics, offset, p.line_h, color)
+            }
             let _ = v.paint_text(fragment.value, ui.PaintText {
                 at: ui.Rect.new(x, fragment.y, fragment.width + 11.0, p.line_h),
                 font: ui.Font.sized(fragment.pt, message_face(fragment.value, fragment.face)), color: rgb(fragment.color),
@@ -105,7 +116,8 @@ priv fn paint_paragraph(mut v: ui.View<Msg>, p: Paragraph, body: str, mark: Pass
     }
 }
 
-priv fn render_code(mut v: ui.View<Msg>, p: Paragraph, line: wire.Line, mark: Passage, metrics: TextWidths) {
+priv fn render_code(mut v: ui.View<Msg>, p: Paragraph, line: wire.Line, mark: Passage, metrics: TextWidths,
+                    hits: Vec<ui.FieldSelection>) {
     let code = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CODE)), border: .Some(rgb(LINE)),
                                   border_w: 1.0, clip_children: true })
     let header = fill(mut v, PANEL)
@@ -123,7 +135,7 @@ priv fn render_code(mut v: ui.View<Msg>, p: Paragraph, line: wire.Line, mark: Pa
             }
         }
         v.spacer("pad", .Fill, .Fixed(CODE_PAD))
-        paint_paragraph(mut v, p, line.body, mark, metrics)
+        paint_paragraph(mut v, p, line.body, mark, metrics, hits)
         v.spacer("after", .Fill, .Fixed(CODE_PAD))
     }
 }
@@ -131,6 +143,7 @@ priv fn render_code(mut v: ui.View<Msg>, p: Paragraph, line: wire.Line, mark: Pa
 priv fn history_message(s: State, mut v: ui.View<Msg>, line: wire.Line, prepared: HistoryRow, metrics: TextWidths) {
     byline(s, mut v, line, prepared.width)
     let mark = if s.passage.id == line.id { s.passage } else { Passage {} }
+    let hits = companion_hits(s.lookup, line, mark)
     v.row("indent", ui.Box {}) { mut v =>
         v.spacer("left", .Fixed(MSG_INDENT), .Fixed(1.0))
         v.col("content", ui.Box {}) { mut v =>
@@ -138,8 +151,8 @@ priv fn history_message(s: State, mut v: ui.View<Msg>, line: wire.Line, prepared
                 let p = prepared.parts[i]
                 v.col_at("part", i, ui.Box { h: .Fixed(paragraph_height(p)) }) { mut v =>
                     if p.source.space > 0.0 { v.spacer("space", .Fill, .Fixed(p.source.space)) }
-                    if p.source.kind == .Code { render_code(mut v, p, line, mark, metrics) }
-                    else { paint_paragraph(mut v, p, line.body, mark, metrics) }
+                    if p.source.kind == .Code { render_code(mut v, p, line, mark, metrics, hits) }
+                    else { paint_paragraph(mut v, p, line.body, mark, metrics, hits) }
                 }
             }
             if prepared.truncated {
