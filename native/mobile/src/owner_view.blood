@@ -149,6 +149,9 @@ priv fn confirmation(view: wire.Response, csrf: str, pending: Pending, error: st
         <input type="hidden" name="csrf" value="$csrf">
         <input type="hidden" name="action" value="${pending.id}">
         """
+    if q.op == "post_read_only" {
+        return question_review(view, csrf, pending, token, error)
+    }
     let content = "${bar(csrf)}${heading(view)}${flash(error)}"
     let submit = ""
     if q.op == "cancel" {
@@ -168,11 +171,7 @@ priv fn confirmation(view: wire.Response, csrf: str, pending: Pending, error: st
             else if q.agents.len() == 1 { "Send to ${display_agent(q.agents[0])}?" } else { "Send to agents?" }
         let name = if guest { pending.author.clone() } else { "You" }
         submit = if guest { "Approve and run" } else { "Send and run" }
-        if q.op == "post_read_only" { submit = "Send read-only question" }
         content.push("<h2 class=\"section\">$title</h2>${preview(name, q.body)}")
-        if q.op == "post_read_only" && pending.reply != 0 {
-            content.push("<p>Following up on reply #${pending.reply}. Only your question is sent.</p>")
-        }
         for agent in q.agents {
             content.push("""
                 <p class="selection"><strong>${display_agent(agent)}</strong>
@@ -191,11 +190,10 @@ priv fn confirmation(view: wire.Response, csrf: str, pending: Pending, error: st
     } else { "" }
     content.push("<p class=\"expiry\">Review lasts up to 2 minutes while paired.</p>")
     let kind = if q.op == "cancel" { "button stop" } else { "button" }
-    let revise = if q.op == "post" || q.op == "post_read_only" {
-        let title = if q.op == "post" { "Edit message" } else { "Edit question" }
+    let revise = if q.op == "post" {
         """
         <form method="post" action="/mobile/revise" class="revisit">$token
-        <button class="quiet" type="submit">$title</button></form>
+        <button class="quiet" type="submit">Edit message</button></form>
         """
     } else { "" }
     content.push("""

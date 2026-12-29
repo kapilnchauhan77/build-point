@@ -279,11 +279,35 @@ def direct_question(browser, shots, latest, core, thread, reply, paired):
           see("document.querySelector('#message').value") == body, "follow-up shortcut replaced a draft")
     browser.key("Tab", 9)
     check(see("document.activeElement.matches('.follow button')"), "Tab did not reach review")
+    old_target = see("document.activeElement.getBoundingClientRect().top")
     browser.navigate(keyboard=True)
     check(see("document.querySelector('.review .text').textContent") == body and
           f"reply #{latest}." in see("document.body.textContent") and
           paired in see("document.querySelector('.selection').textContent") and
           see("!document.querySelector('input[name=write],meta[http-equiv]')"), "review changed target or permissions")
+    check(see("document.querySelector('button[name=confirm]').getBoundingClientRect().bottom") <= old_target,
+          "the next tap on Review could send the question")
+    for width, height in ((320, 568), (390, 462), (568, 320), (844, 390), (390, 844)):
+        browser.size(width, height)
+        check(see("""(() => {
+            if (document.documentElement.scrollWidth > innerWidth) return false;
+            const account = document.querySelector('.selection span');
+            if (account.scrollWidth > account.clientWidth) return false;
+            const target = document.querySelector('button[name=confirm]').getBoundingClientRect();
+            if (target.top < document.querySelector('.review .text').getBoundingClientRect().bottom) return false;
+            for (const s of ['.revisit button', '.discard button', 'button[name=confirm]']) {
+                const e = document.querySelector(s), r = e.getBoundingClientRect();
+                if (r.height < 44 || r.left < 0 || r.right > innerWidth) return false;
+                if (innerHeight >= 450 || innerWidth >= 800) {
+                    if (r.top < 0 || r.bottom > innerHeight ||
+                        !e.contains(document.elementFromPoint(r.left+r.width/2, r.top+r.height/2))) return false;
+                }
+            }
+            return true;
+        })()"""), f"review clipped its recipient or actions at {width} by {height}")
+        check(see("document.querySelector('.review .text').textContent") == body and
+              paired in see("document.querySelector('.selection').textContent"), "rotation changed review")
+        browser.snapshot(shots, f"confirm-{width}x{height}")
     check(not core("claim")["job"]["id"], "review started work")
     browser.navigate("button[name=confirm]")
     check(see("!!document.querySelector('meta[http-equiv=refresh]') && !document.querySelector('textarea')"),

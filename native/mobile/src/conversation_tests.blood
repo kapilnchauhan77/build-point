@@ -77,6 +77,36 @@ test "Mobile formatting has bounded markup and a complete escaped fallback" {
     assert reading_text("````\n```\n````\n**ok**").contains("<code>```\n</code></pre><p><strong>ok</strong></p>")
 }
 
+test "Mobile question review keeps the thread, destination and literal text together without replaying answers" {
+    let view = wire.Response { thread: 9, role: "owner", title: "Vine & Moss", lines: [
+        wire.Line { id: 91, kind: "assistant", author: "claude", body: "Earlier private reply" }] }
+    for agent in ["codex", "claude"] {
+        let q = wire.Request { op: "post_read_only", thread: 9, agents: [agent.clone()],
+            body: "\n  <line> & **words**\n終 ", claude_account: "blue & one", codex_account: "sage" }
+        let pending = Pending { id: "frozen", reply: 91, request: q.clone() }
+        for error in ["", "Check & retry"] {
+            let page = confirmation(view, "fresh", pending, error)
+            assert page.contains("class=\"review-dock\"") && page.contains("Paired owner · Thread #9")
+            assert page.contains("Vine &amp; Moss") && page.contains("Following up on reply #91.")
+            assert page.contains("Send to ${display_agent(agent)}?") && page.contains("Read only")
+            assert page.contains("blue &amp; one") == (agent == "claude")
+            assert page.contains("sage") == (agent == "codex")
+            assert page.contains("Check &amp; retry") == !error.is_empty()
+            assert page.contains(">\n  &lt;line&gt; &amp; **words**\n終 </div>")
+            assert page.contains("Only your question is sent.") && page.contains("Everyone in this thread")
+            assert page.contains("may receive project data.") && page.contains("2 minutes")
+            assert page.contains("Edit question") && page.contains("/mobile/discard")
+            let send = page.split_once("action=\"/mobile/confirm\"")?.after.split_once("</form>")?.before
+            assert send.contains("name=\"action\" value=\"frozen\"") && send.contains("name=\"csrf\" value=\"fresh\"")
+            assert send.contains("name=\"confirm\"") && send.contains("Send read-only question")
+            for hidden in ["<script", "http-equiv", "<textarea", "name=\"body\"", "name=\"write\"",
+                           "name=\"account\"", "Earlier private reply", "autofocus"] {
+                assert !page.contains(hidden)
+            }
+        }
+    }
+}
+
 test "Mobile read-only confirmation resolves the original answer even after new arrivals" {
     let owner = Owner { thread: 2, project: 7, write: true, codex: "paired" }
     let pending = Pending { id: "active", reply: 4, request: wire.Request {

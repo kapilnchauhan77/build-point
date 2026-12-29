@@ -174,3 +174,40 @@ priv fn question_form(csrf: str, draft: Form, error: str, scope: Owner, agent: s
         </form>
         """
 }
+
+// Keep a stationary question in its composer layout. The review contains only
+// the frozen outgoing text. Editing consumes the review before restoring the
+// reply and draft. Neither the question nor its recipient is posted again.
+priv fn question_review(view: wire.Response, csrf: str, pending: Pending, token: str, error: str) -> str {
+    let q = pending.request
+    if view.role != "owner" || view.thread != q.thread || q.write || q.agents.len() != 1 ||
+        (q.agents[0] != "codex" && q.agents[0] != "claude") {
+        return frame("${bar(csrf)}${flash("Reopen the thread to review your question.")}")
+    }
+    let name = display_agent(q.agents[0])
+    let account = assignment(q.agents[0], q.claude_account, q.codex_account, false)
+    let context = if pending.reply == 0 { "" } else { "Following up on reply #${pending.reply}. " }
+    frame("""
+        ${bar(csrf)}
+        <section class="topic"><small>Paired owner · Thread #${view.thread}</small>
+        <h1 dir="auto">${html(view.title)}</h1>
+        <form method="post" action="/mobile/discard" class="discard">$token
+        <button class="quiet" type="submit">Discard question</button></form></section>
+        <section class="review-dock" aria-labelledby="recipient">
+        ${flash(error)}
+        <h2 class="selection" id="recipient"><strong>Send to $name?</strong>
+        <span>$account</span></h2>
+        <p>${context}Only your question is sent.</p>
+        <article class="review">
+        <div class="by"><strong>You</strong><span>${q.body.len()} bytes</span>
+        <form method="post" action="/mobile/revise" class="revisit">$token
+        <button class="quiet" type="submit">Edit question</button></form></div>
+        <div class="text" dir="auto">${html(q.body)}</div></article>
+        <p id="sharing">Everyone in this thread can read your question. $name may receive project data.</p>
+        <form method="post" action="/mobile/confirm" class="question-actions">$token
+        <button class="button" name="confirm" value="1" type="submit"
+            aria-describedby="recipient sharing">Send read-only question</button></form>
+        <p class="expiry">Review lasts up to 2 minutes while paired.</p>
+        </section>
+        """, false, 0, true)
+}
