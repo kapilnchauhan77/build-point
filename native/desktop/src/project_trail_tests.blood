@@ -58,6 +58,7 @@ test "project marks skip attempts without an outcome and do not enter copy or re
     assert !show_trail(s) && s.recent_command.marks == [RunMark.Failed, RunMark.Passed]
     assert run_mark("cancelled").is_none() && run_mark("unconfirmed").is_none()
     assert run_mark("timed_out") == .Some(RunMark.Timeout) && run_mark("limit") == .Some(RunMark.Limit)
+    assert mark_name(.Timeout) != mark_name(.Limit)
 }
 
 test "project marks and current-thread controls fit narrow and full-width results" {

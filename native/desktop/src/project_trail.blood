@@ -24,7 +24,7 @@ priv fn mark_ink(mark: RunMark) -> u32 {
 }
 
 priv fn mark_name(mark: RunMark) -> str {
-    match mark { .Passed => "circle-check", .Failed => "x", _ => "circle-alert" }
+    match mark { .Passed => "circle-check", .Failed => "x", .Timeout => "clock", .Limit => "circle-alert" }
 }
 
 priv fn same_project_command(s: State, c: LocalCheck) -> bool {
