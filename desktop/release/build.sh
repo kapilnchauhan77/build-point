@@ -44,6 +44,7 @@ export TMPDIR="${BUILD_POINT_TOOL_TMP:-$TMPDIR}"
 echo 'Building workspace packages before checking CLI and worker handoff'
 timeout 440 pnpm build:packages
 timeout 60 node --experimental-strip-types "$stage/project/desktop/group-setup/verify.mjs" "$stage/original" "$stage/source"
+timeout 60 node "$stage/project/desktop/group-live/verify-restart.mjs" "$stage/original" "$stage/source"
 timeout 75 node "$stage/project/desktop/dock/verify-renderer.mjs" "$stage/source"
 timeout 45 node "$stage/project/desktop/dock/verify-viewport.mjs" "$stage/source"
 ORCA_BACKGROUND_LAUNCH=1 timeout 60 node "$stage/project/desktop/room-delivery/room-delivery.performance.test.mjs" staged "$stage/source"

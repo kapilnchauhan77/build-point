@@ -47,7 +47,16 @@ To start a new group, give it a name and click **Create**. Claude is the default
 
 Open the group or a discussion within it and use **Share**. From the guest panel, select one or more agents before sending a request. Check the names next to the prompt. If a selected agent disappears or changes names, clear the selection and choose again before sending. Deselect all agents to post a note. Each agent has its own turn. Guests see explicitly public text as it becomes available and each published answer. Private work between tools stays with the host. A project chat always targets its own agent.
 
-Keep Build Point running on the host. If it restarts, reopen the group and check the latest turns before sending again. Use **Resume [name]’s queue** for paused work or **Continue with [name]** on an eligible interrupted turn. Continuing queues a new turn for that agent. Check files and tool effects first, especially if the interruption happened during a write.
+## Resume work after a restart
+
+Keep Build Point running on the host while guests collaborate. **Settings → Chat → Behavior → Resume running agents on restart** controls whether the host asks agents to continue interrupted work automatically. An agent still running in the background can reconnect to its original turn even with this setting off.
+
+If an agent stopped, review its last reply, file changes and other tool effects before sending anything again. Build Point checks each group member separately. An automatic continuation accepted by one member cannot release another member’s paused queue. If recovery is off, refused or unconfirmed, check the affected member’s controls on the host.
+
+- **Resume [name]’s queue** releases waiting prompts for that member. Use it when those prompts can safely run.
+- **Continue with [name]** requests another turn for an eligible interrupted answer. It appears when that member has no queued prompts.
+
+An agent accepting a continuation does not guarantee the previous operation finished. Check external actions such as pushes or deployments before repeating them.
 
 ## Check the workspace
 
