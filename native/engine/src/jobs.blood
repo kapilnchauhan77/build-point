@@ -2,13 +2,69 @@ namespace point
 
 const LEASE_MS: u64 = 60_000
 const MOVED: str = "The original project directory was moved or replaced."
+priv const UNBOUND_JOB: str = "This task no longer matches its project, message or permissions. Check the thread before resending."
+
+// Restored foreign keys can each be valid while referring to different
+// projects. Keep a broken row visible to the claim loop so an earlier writer
+// cannot fence later work indefinitely. Never retarget a task to another root.
+// Decode both account formats from receipt_accounts. Only an owner post
+// supplies the authoritative target list. A guest's line can acquire a
+// different provider or account later through explicit owner approval.
+priv const JOB_LINKS: str = """
+    LEFT JOIN threads t ON t.id=j.thread AND t.project=j.project
+    LEFT JOIN projects p ON p.id=t.project AND (j.writable=0 OR (p.writable=1 AND j.agent='codex'))
+    LEFT JOIN lines l ON l.id=j.line AND l.thread=t.id AND l.kind IN ('user','guest')
+    LEFT JOIN (
+        SELECT line,thread,principal,agents,substr(account,1,6)=':::ro:' AS restricted,
+            CASE WHEN substr(account,1,6)=':::ro:' THEN substr(account,7) ELSE account END AS aliases
+        FROM posts
+    ) receipt ON receipt.line=l.id AND receipt.thread=t.id
+        AND (j.writable=0 OR NOT receipt.restricted)
+        AND ((l.kind='guest' AND receipt.principal>0)
+             OR (l.kind='user' AND receipt.principal=0
+                 AND instr(','||receipt.agents||',', ','||j.agent||',')>0
+                 AND CASE
+                     WHEN j.agent IN ('review','navigator') THEN j.account=''
+                     WHEN instr(receipt.aliases,':')=0 THEN j.account=receipt.aliases
+                     WHEN substr(receipt.aliases,1,1)<>':' OR instr(substr(receipt.aliases,2),':')=0 THEN 0
+                     WHEN j.agent='claude' THEN j.account=substr(receipt.aliases,2,instr(substr(receipt.aliases,2),':')-1)
+                     WHEN j.agent='codex' THEN j.account=substr(receipt.aliases,2+instr(substr(receipt.aliases,2),':'))
+                     ELSE 0 END))
+    """
+priv const JOB_BOUND: str = "(p.id IS NOT NULL AND receipt.line IS NOT NULL)"
+
+// Earlier profiles lack this optional table. Choose a fixed predicate once
+// per transaction so even a blocked, damaged writer can be removed before
+// it holds up other readers. A stored read-only job cannot gain write access.
+priv fn job_scope(db: u64) -> str needs { Native } fails { Issue } {
+    let present = scalar(db, """
+        SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='read_only_agent_threads')
+        """, [])?
+    if present == "0" { return JOB_BOUND }
+    """
+        ($JOB_BOUND AND (j.writable=0 OR NOT EXISTS (
+            SELECT 1 FROM read_only_agent_threads r WHERE r.thread=j.thread
+        )))
+        """
+}
+
+priv fn fail_unbound_job(db: u64, id: str, now: u64) needs { Native } fails { Issue } {
+    apply(db, """
+        UPDATE jobs SET state='failed',updated=?,error=?,lease='',deadline=0
+        WHERE id=? AND state IN ('queued','running')
+        """, ["$now", UNBOUND_JOB, id.clone()])?
+    if Native.changed(db) != 1 { fail .Busy }
+}
 
 // Expiration removes write authority irrevocably. Only an explicit owner retry
 // can put the interrupted job back in the queue, with a fresh random lease.
 priv fn expire(db: u64, now: u64, thread_id: u64 = 0) needs { Native } fails { Issue } {
+    // Keep the actual expiry time for task events. A damaged lease with a
+    // future or noninteger deadline has no reliable expiry timestamp.
     apply(db, """
-        UPDATE jobs SET state='expired',lease='',error='Interrupted. Check the workspace before retrying.'
-        WHERE state='running' AND deadline<=?1 AND (?2='0' OR thread=?2)
+        UPDATE jobs SET state='expired',lease='',error='Interrupted. Check the workspace before retrying.',
+            deadline=CASE WHEN typeof(deadline)='integer' AND deadline<=?1 THEN deadline ELSE 0 END
+        WHERE state='running' AND NOT $LIVE_LEASE AND (?2='0' OR thread=?2)
         """, ["$now", "$thread_id"])?
 }
 
@@ -21,27 +77,40 @@ priv fn same_directory(path: str, device: str, inode: str) -> bool needs { std.s
 
 // Separate read-only sessions can run concurrently. A waiting writer fences
 // later readers in that project, leaving unrelated projects free to progress.
-priv fn ready(db: u64) -> Vec<Vec<str>> needs { Native } fails { Issue } {
+priv fn ready(db: u64, scope: str) -> Vec<Vec<str>> needs { Native } fails { Issue } {
     query(db, """
-            SELECT j.id,j.project,j.thread,j.line,j.agent,j.account,j.writable,p.path,
-                   p.device,p.inode,l.body,coalesce(s.session,'')
-            FROM jobs j JOIN projects p ON j.project=p.id
-            JOIN lines l ON l.id=j.line AND l.thread=j.thread
-            LEFT JOIN sessions s ON s.thread=j.thread AND s.agent=j.agent AND s.account=j.account
-            WHERE j.state='queued' AND j.thread NOT IN (SELECT thread FROM archived_threads) AND NOT EXISTS (
+            SELECT j.id,j.project,j.thread,j.line,j.agent,j.account,j.writable,coalesce(p.path,''),
+                   coalesce(p.device,''),coalesce(p.inode,''),coalesce(l.body,''),coalesce(s.session,''),$scope
+            FROM jobs j INDEXED BY by_state
+            $JOB_LINKS
+            LEFT JOIN sessions s ON s.thread=t.id AND s.agent=j.agent AND s.account=j.account
+            WHERE j.state='queued' AND j.thread NOT IN (SELECT thread FROM archived_threads)
+              AND (NOT $scope OR NOT EXISTS (
                 SELECT 1 FROM jobs x WHERE x.project=j.project AND x.thread NOT IN (SELECT thread FROM archived_threads) AND (
                     (x.state='running' AND (x.writable=1 OR j.writable=1 OR
                      (x.thread=j.thread AND x.agent=j.agent AND x.account=j.account))) OR
                     (x.state='queued' AND x.id<j.id AND x.writable=1)
                 )
-            ) ORDER BY j.id LIMIT 1
+            )) ORDER BY j.id LIMIT 1
             """, [])?
 }
 
 priv fn claim(db: u64, now: u64) -> wire.Response needs { Native, std.sys.Fs, std.sys.Random } fails { Issue } {
     expire(db, now)?
+    let scope = job_scope(db)?
+    // An inconsistent running row can reserve a provider session in one
+    // project and a writer slot in another. Clear its lease before selecting
+    // work so the unique indexes cannot roll back a healthy successor.
+    apply(db, """
+        UPDATE jobs SET state='failed',updated=?,error=?,lease='',deadline=0
+        WHERE id IN (
+            SELECT j.id FROM jobs j INDEXED BY by_state
+            $JOB_LINKS
+            WHERE j.state='running' AND (NOT $scope OR j.thread IN (SELECT thread FROM archived_threads))
+        )
+        """, ["$now", UNBOUND_JOB])?
     for _ in 0..32 {
-        let rows = ready(db)?
+        let rows = ready(db, scope)?
         if rows.is_empty() {
             // The last worker may have exited after claiming a job. Leave a
             // waiting worker only if later work depends on a live lease.
@@ -52,6 +121,10 @@ priv fn claim(db: u64, now: u64) -> wire.Response needs { Native, std.sys.Fs, st
             return wire.Response { ok: true }
         }
         let row = rows[0]
+        if row[12] != "1" {
+            fail_unbound_job(db, row[0], now)?
+            continue
+        }
         if !same_directory(row[7], row[8], row[9]) {
             apply(db, """
                 UPDATE jobs SET state='failed',updated=?,error=?
@@ -76,14 +149,14 @@ priv fn claim(db: u64, now: u64) -> wire.Response needs { Native, std.sys.Fs, st
         // A second worker may start a compatible reader in the very same
         // post. This is only a hint. Each worker must claim its own lease.
         if number(scalar(db, "SELECT count(*) FROM jobs WHERE state='running'", [])?)? < 4 {
-            let more = ready(db)?
+            let more = ready(db, scope)?
             if !more.is_empty() {
                 result.jobs.push(wire.Job { id: number(more[0][0])?, state: "queued" })
             }
         }
         return result
     }
-    // Yield the write transaction between batches of moved project roots.
+    // Yield the write transaction between batches of moved roots or damaged jobs.
     wire.Response { ok: true, job: wire.Job { state: "scan" } }
 }
 
@@ -113,11 +186,16 @@ priv fn lease_snapshot(home: str, job: wire.Job) -> bool
     errdefer rollback(db)
     let now = now_ms()
     if now == 0 { fail .Storage }
+    let scope = if job.write { job_scope(db)? } else { JOB_BOUND }
     let rows = query(db, """
-        SELECT 1 FROM jobs j WHERE j.id=? AND j.thread=? AND j.project=?
-          AND j.state='running' AND j.lease=? AND j.deadline>?
+        SELECT 1 FROM jobs j
+        $JOB_LINKS
+        WHERE j.id=?2 AND j.thread=?3 AND j.project=?4 AND j.writable=?6 AND $scope
+          AND j.line=?7 AND j.agent=?8 AND j.account=?9 AND p.path=?10
+          AND j.state='running' AND j.lease=?5 AND $LIVE_LEASE
           AND NOT EXISTS (SELECT 1 FROM archived_threads WHERE thread=j.thread)
-        """, ["${job.id}", "${job.thread}", "${job.project}", digest(job.lease)?, "$now"])?
+        """, ["$now", "${job.id}", "${job.thread}", "${job.project}", digest(job.lease)?, bit(job.write),
+            "${job.line}", job.agent.clone(), job.account.clone(), job.path.clone()])?
     apply(db, "COMMIT", [])?
     rows.len() == 1
 }
@@ -135,22 +213,31 @@ pub fn lease_current(home: str, job: wire.Job) -> bool needs { Native, std.sys.F
 
 priv fn finish_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native, std.sys.Fs } fails { Issue } {
     if q.job == 0 || q.lease.len() != 64 { fail .Lease }
+    let scope = job_scope(db)?
     let rows = query(db, """
-        SELECT thread,agent,account,session FROM jobs
-        WHERE id=? AND state='running' AND lease=? AND deadline>?
-        """, ["${q.job}", digest(q.lease)?, "$now"])?
+        SELECT j.thread,j.agent,j.account,j.session,$scope,
+               coalesce(p.path,''),coalesce(p.device,''),coalesce(p.inode,''),j.project,j.line,j.writable
+        FROM jobs j
+        $JOB_LINKS
+        WHERE j.id=?2 AND j.state='running' AND j.lease=?3 AND $LIVE_LEASE
+        """, ["$now", "${q.job}", digest(q.lease)?])?
     if rows.len() != 1 { fail .Lease }
     let row = rows[0]
     let thread_id = number(row[0])?
     require_open(db, thread_id)?
+    // The native worker echoes its full claim on renewals and replies.
+    // Legacy callers only provide the job id and its secret lease.
+    let changed = q.project != 0 && (q.thread != thread_id || q.agent != row[1] || q.account != row[2] ||
+        q.path != row[5] || "${q.project}" != row[8] || "${q.line}" != row[9] || bit(q.write) != row[10])
+    if row[4] != "1" || changed {
+        fail_unbound_job(db, "${q.job}", now)?
+        return wire.Response { error: UNBOUND_JOB }
+    }
     let reply = wire.Response { ok: true, thread: thread_id }
     if q.op == "heartbeat" {
         // The worker checks in again after acquiring its file locks. A
         // project may have been replaced during that wait or an earlier run.
-        let project = one(db, """
-            SELECT p.path,p.device,p.inode FROM projects p JOIN jobs j ON j.project=p.id WHERE j.id=?
-            """, ["${q.job}"])?
-        if !same_directory(project[0], project[1], project[2]) {
+        if !same_directory(row[5], row[6], row[7]) {
             apply(db, "UPDATE jobs SET state='failed',updated=?,lease='',deadline=0,error=? WHERE id=?",
                 ["$now", MOVED, "${q.job}"])?
             return wire.Response { error: MOVED }
@@ -174,9 +261,16 @@ priv fn finish_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { 
 
 priv fn retry_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Native } fails { Issue } {
     expire(db, now)?
-    let id = number(scalar(db, "SELECT thread FROM jobs WHERE id=?", ["${q.job}"])?)?
+    let scope = job_scope(db)?
+    let row = one(db, """
+        SELECT j.thread,$scope FROM jobs j
+        $JOB_LINKS
+        WHERE j.id=?
+        """, ["${q.job}"])?
+    let id = number(row[0])?
     if q.thread != 0 && q.thread != id { fail .Missing }
     require_open(db, id)?
+    if row[1] != "1" { return wire.Response { error: UNBOUND_JOB } }
     apply(db, """
         UPDATE jobs SET state='queued',updated=?,started=0,error='',lease='',deadline=0
         WHERE id=? AND state IN ('failed','expired')
@@ -193,7 +287,7 @@ priv fn cancel_job(db: u64, q: wire.Request, now: u64) -> wire.Response needs { 
     // stops on its next lease check while retaining its OS lock until exit.
     apply(db, """
         UPDATE jobs SET state='cancelled',updated=?1,lease='',deadline=0
-        WHERE id=?2 AND (state='queued' OR (state='running' AND deadline>?1))
+        WHERE id=?2 AND (state='queued' OR (state='running' AND $LIVE_LEASE))
         """, ["$now", "${q.job}"])?
     if Native.changed(db) != 1 { fail .Cancel }
     wire.Response { ok: true, thread: id }

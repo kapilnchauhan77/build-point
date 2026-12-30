@@ -74,6 +74,8 @@ Open **Browser** as the local owner. Enter a page such as `http://localhost:5173
 | Phone | 390 × 700 | Ctrl+3 | Command+3 |
 | Refresh the current size | Same size | Ctrl+R | Command+R |
 
+If a snapshot fails, **Try again** repeats the request at the selected size. You can also use the refresh shortcut. The preview stays offline after fetching the page. **Open live** opens the interactive browser separately.
+
 Each size selection or refresh requests one fresh page. **Page text** shows the first 4,096 bytes of rendered text, ending at a character boundary. **Find on page** checks only this excerpt. In a thread, **Add text to draft** quotes the reviewed text and opens the message preview. The address and image stay out of the reference. Inspect the text itself for private details, including any links the page displays. Escape returns to the address.
 
 Quick preview accepts HTTP on `localhost` or `127.0.0.1` at ports 1024–65535. Both use IPv4 loopback. Use simple paths without credentials, hidden files, encoded characters, query strings or fragments. The server must return HTTP 200 and UTF-8 `text/html` up to 512 KiB. Redirects and compressed bodies are rejected.

@@ -9,10 +9,18 @@ priv fn sample_job() -> wire.Job {
 
 test "only a confirmed, lease-bound completion can publish a provider reply" {
     let job = sample_job()
+    job.account = "work"
+    job.path = "/example"
+    job.write = true
+    job.line = 13
     let done = completion(job, .Ok(Answer { body: "Done", session: SESSION }))?
     assert done.op == "complete" && done.job == 42 && done.lease == job.lease
     assert done.session == SESSION && done.body == "Done" && done.error.is_empty()
     let failure = completion(job, .Err(.Failed))?
+    for q in [ticket(job, "heartbeat"), done.clone(), failure.clone()] {
+        assert q.project == job.project && q.thread == job.thread && q.line == job.line && q.path == job.path
+        assert q.agent == job.agent && q.account == job.account && q.write == job.write
+    }
     assert failure.op == "fail" && failure.job == 42 && failure.lease == job.lease
     assert failure.body.is_empty() && !failure.error.contains(job.body) && !failure.error.contains(job.lease)
     assert (try completion(job, .Err(.LostLease))).is_err()

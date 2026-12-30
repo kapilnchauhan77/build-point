@@ -1,0 +1,126 @@
+namespace studio
+
+priv fn unsaved_source() -> State {
+    let s = sample_file(true)
+    event(mut s, .BeginEdit(s.serial))
+    code_replace(mut s.reader.buffer, ui.FieldSelection {}, "//")
+    assert file_dirty(s)
+    s
+}
+
+test "file dialog names the current destination without promising stale or skipped actions" {
+    let s = unsaved_source()
+    s.resume_after = .Some(.Back)
+    assert file_leave_action(s) == "Save & return to Files"
+    s.files.searching = true
+    assert file_leave_action(s) == "Save & return to Search"
+    s.files.searching = false
+    s.files.changes = true
+    assert file_leave_action(s) == "Save & return to Changes"
+    s.resume_after = .Some(.Browse(.Compare { mode: "combined", start: 1 }))
+    assert file_leave_action(s) == "Save & review diff"
+    s.resume_after = .Some(.Browse(.ReviewAll(s.file_stamp)))
+    assert file_leave_action(s) == "Save changes"
+    s.resume_after = .Some(.QuoteCode(s.serial - 1))
+    assert file_leave_action(s) == "Save changes"
+    s.resume_after = .Some(.Show(.Chat))
+    assert file_leave_action(s) == "Save & return to thread"
+    s.deferred_archive = true
+    assert file_leave_action(s) == "Save changes"
+    s.deferred_archive = false
+    s.catalog.projects[0].write = false
+    assert file_leave_action(s) == "Save changes"
+    event(mut s, .SaveFile(s.serial))
+    assert s.resume_after.is_none() && file_dirty(s) && !saving_file(s)
+}
+
+test "file dialog continues the original review or thread action only after a confirmed save" {
+    provide { ui.WindowHost } {
+        for changes in [true, false] {
+            let s = unsaved_source()
+            s.files.changes = true
+            let cmds = ui.Cmds.new<Msg>()
+            if changes { dispatch(mut s, .Back, mut cmds) }
+            else { dispatch(mut s, .Show(.Chat), mut cmds) }
+            assert file_dirty(s) && !saving_file(s) && s.page == .Reader
+            dispatch(mut s, .SaveFile(s.serial), mut cmds)
+            assert saving_file(s) && s.files.queued.text == .Some("//hello\n")
+            let task = configure(s, "browse")
+            dispatch(mut s, .ResumeAfterSave, mut cmds)
+            assert s.page == .Reader && s.resume_after.is_some()
+            browse_reply(mut s, task, std.json.encode(wire.ProjectResponse {
+                ok: true, writable: true, version: "b".repeat(64) }))
+            assert reader_followup(s, task, s.serial) is .Some(.ResumeAfterSave)
+            dispatch(mut s, .ResumeAfterSave, mut cmds)
+            let .Some(.Send { msg }) = cmds.pop() else { assert false; return }
+            dispatch(mut s, move msg, mut cmds)
+            if changes { assert s.page == .Files && s.files.changes && s.files.queued.op == "status" }
+            else { assert s.page == .Chat && s.thread == 4 }
+        }
+    }
+}
+
+test "file dialog fits narrow and desktop windows and cancelling close preserves edits" {
+    provide { ui.WindowHost } {
+        for width in [320.0f32, 390.0, 1123.0] {
+            let s = unsaved_source()
+            s.reader.path = "src/reports/international/exports/monthly/customer-accounts/café.ts"
+            let cmds = ui.Cmds.new<Msg>()
+            dispatch(mut s, .RequestExit, mut cmds)
+            assert s.resume_after is .Some(.RequestExit) && file_leave_action(s) == "Save & continue"
+            let w = ui.Scene.open<Msg>(4096, width, 605.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            let root = ui.key("desktop").child("dimmer").child("confirm")
+            let actions = root.child("actions")
+            let primary = if width < 400.0 { root.child("save") } else { actions.child("save") }
+            let .Some(panel) = w.rect_of(root) else { assert false; return }
+            let .Some(heading) = w.rect_of(root.child("title")) else { assert false; return }
+            let .Some(path) = w.rect_of(root.child("path")) else { assert false; return }
+            let .Some(save) = w.rect_of(primary) else { assert false; return }
+            let .Some(keep) = w.rect_of(actions.child("cancel")) else { assert false; return }
+            let .Some(discard) = w.rect_of(actions.child("discard")) else { assert false; return }
+            assert panel.x >= 15.0 && panel.right() <= width - 15.0 && panel.w <= 476.0
+            assert panel.y > 0.0 && panel.bottom() < 605.0 && heading.bottom() < path.y
+            assert heading.right() < panel.right() && path.right() < panel.right() && path.bottom() < save.y
+            assert discard.x > panel.x && discard.right() < keep.x && keep.right() < panel.right()
+            assert save.x > panel.x && save.right() < panel.right() && save.bottom() < panel.bottom()
+            assert keep.bottom() < panel.bottom() && discard.bottom() < panel.bottom()
+            if width < 400.0 { assert save.bottom() < keep.y && save.w > 220.0 }
+            else { assert keep.right() < save.x && save.y == keep.y }
+            if width == 390.0 {
+                w.input_with(mut s, .Focus { id: actions.child("cancel") }, draft_scene_draw, draft_scene_dispatch)
+                w.input_with(mut s, .Key { key: .Enter }, draft_scene_draw, draft_scene_dispatch)
+            } else { w.input_with(mut s, .Key { key: .Escape }, draft_scene_draw, draft_scene_dispatch) }
+            assert s.resume_after.is_none() && file_dirty(s) && !saving_file(s) && s.exit_draft.phase == .Idle
+            assert s.reader.buffer.doc.text() == "//hello\n"
+            dispatch(mut s, .RequestExit, mut cmds)
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            if width == 320.0 {
+                w.input_with(mut s, .Key { key: .Char('s'), mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+            } else {
+                w.input_with(mut s, .Focus { id: primary }, draft_scene_draw, draft_scene_dispatch)
+                w.input_with(mut s, .Key { key: .Enter }, draft_scene_draw, draft_scene_dispatch)
+            }
+            assert saving_file(s) && s.resume_after is .Some(.RequestExit) && s.exit_draft.phase == .Idle
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            assert w.rect_of(primary).is_none() && w.rect_of(actions).is_none()
+            let task = configure(s, "browse")
+            if width == 390.0 {
+                browse_reply(mut s, task, std.json.encode(wire.ProjectResponse { error: "conflict" }))
+                assert s.resume_after.is_none() && file_dirty(s) && s.notice == "conflict"
+                assert reader_followup(s, task, s.serial).is_none() && s.exit_draft.phase == .Idle
+            } else {
+                browse_reply(mut s, task, std.json.encode(wire.ProjectResponse {
+                    ok: true, writable: true, version: "b".repeat(64) }))
+                assert reader_followup(s, task, s.serial) is .Some(.ResumeAfterSave)
+                dispatch(mut s, .ResumeAfterSave, mut cmds)
+                assert cmds.pop() is .Some(.Send { msg: .RequestExit })
+                assert !file_dirty(s) && s.reader.saved == "//hello\n" && s.resume_after.is_none()
+            }
+        }
+    }
+}

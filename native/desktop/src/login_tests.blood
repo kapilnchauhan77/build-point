@@ -4,15 +4,71 @@ test "the composer keeps the audience visible and flags an unavailable recipient
     let s = State { project: 1, thread: 7, targets: ["review"] }
     assert audience_label(s) == "Local agents" && account_issue(s).is_empty()
     s.snapshot.grants = [wire.Grant { id: 11 }]
-    assert audience_label(s) == "Everyone in this thread"
+    assert audience_label(s) == "Ask Review · shared"
     s.targets = ["claude", "codex"]
     s.codex = "retired"
-    assert account_issue(s) == "Codex login missing" && audience_label(s) == "Everyone in this thread"
+    assert account_issue(s) == "Codex login missing" && audience_label(s) == "Ask 2 agents · shared"
     s.accounts = ["codex/retired"]
     assert account_issue(s).is_empty()
     s.provider_check = true
     s.providers = ["codex"]
     assert account_issue(s) == "Claude CLI missing"
+}
+
+test "Shared drafts distinguish posting a note from asking agents even after typing" {
+    let s = tab_session()
+    s.snapshot.grants = [wire.Grant { id: 9 }]
+    compose_edit(mut s, 8, .Insert("Read this draft"))
+    assert audience_label(s) == "Note to everyone"
+    event(mut s, .Agent("codex"))
+    assert audience_label(s) == "Ask Codex · shared"
+    event(mut s, .Agent("claude"))
+    assert audience_label(s) == "Ask 2 agents · shared"
+    event(mut s, .Agent("codex"))
+    assert audience_label(s) == "Ask Claude · shared"
+    event(mut s, .Agent("claude"))
+    assert s.draft == "Read this draft" && audience_label(s) == "Note to everyone"
+    s.snapshot.grants = []
+    assert audience_label(s) == "Note only"
+    s.token = "guest"
+    s.snapshot.role = "contributor"
+    s.snapshot.agents = ["navigator"]
+    assert audience_label(s) == "Note to everyone"
+    event(mut s, .Agent("navigator"))
+    assert audience_label(s) == "Ask Navigator · shared" && s.pending.op.is_empty()
+}
+
+test "Expanded prompt • Send stays beside Preview and Enter still inserts a line" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 810.0, 941.0, 1123.0, 1440.0] {
+            let s = tab_session()
+            s.instance = "test"
+            s.snapshot.grants = [wire.Grant { id: 9 }]
+            s.targets = ["claude", "codex", "review", "navigator"]
+            s.expanded_draft = true
+            compose_edit(mut s, 8, .Insert("Check the rounding"))
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            let composer = chat_id().child("composer-8")
+            let actions = composer.child("entry").child("actions")
+            let .Some(button) = w.rect_of(actions.child("send")) else { assert false; return }
+            let .Some(previous) = w.rect_of(actions.child("preview")) else { assert false; return }
+            assert previous.right() <= button.x && button.right() <= width
+            let caption = w.rect_of(actions.child("send").child("caption"))
+            if width >= 941.0 {
+                let .Some(text) = caption else { assert false; return }
+                assert text.x >= button.x && text.right() <= button.right()
+            }
+            if width == 390.0 { assert caption.is_none() }
+            w.input_with(mut s, .Focus { id: compose_id(8) }, draft_scene_draw, draft_scene_dispatch)
+            w.input_with(mut s, .Key { key: .Enter }, draft_scene_draw, draft_scene_dispatch)
+            assert s.draft == "Check the rounding\n" && s.pending.op.is_empty()
+            w.input_with(mut s, .Key { key: .Enter, mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+            assert s.pending.op == "post" && s.pending.thread == 8 && s.pending.agents.len() == 4
+        }
+    }
 }
 
 test "saved login choices are ready before posting, approvals or pairing and stay on the open draft" {

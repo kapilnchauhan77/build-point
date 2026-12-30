@@ -130,7 +130,8 @@ priv fn thread_item(s: State, mut v: ui.View<Msg>, t: wire.Thread, width: f32, p
         let target = if project.is_empty() { t.title.clone() } else { "${t.title}, $project" }
         click(mut v, if draft { "$target, draft" } else { target.clone() },
             .Open { id: t.id, project: t.project }, active)
-        let share: Tone = if active && !s.snapshot.grants.is_empty() { .Active } else { Tone.Subtle }
+        let emphasis = active && !s.snapshot.grants.is_empty() && !(mac_window() && s.page == .Chat)
+        let share: Tone = if emphasis { .Active } else { Tone.Subtle }
         icon_button(mut v, "share", "share-2", "Share $target", .Share { id: t.id, project: t.project },
             share, 29.0, 14.0)
     }
@@ -142,14 +143,18 @@ priv fn project_item(s: State, mut v: ui.View<Msg>, i: u64, width: f32) {
     let open = expanded(s, p.id)
     let name = project_label_at(s, i)
     let caption = project_caption(name)
-    let text = fitted_project(mut v, name, width - 114.0, 13.5)
+    let mac = mac_window()
+    let text = fitted_project(mut v, name, width - (if mac { 100.0 } else { 114.0 }), 13.5)
     v.col("project-${p.id}", ui.Box { gap: 1.0 }) { mut v =>
         v.row("heading", ui.Box { h: .Fixed(34.0), align: .Center }) { mut v =>
             icon_button(mut v, "expand", if open { "chevron-down" } else { "chevron-right" },
                 if open { "Collapse $caption" } else { "Expand $caption" }, .Expand(p.id), .Subtle, 25.0, 14.0)
             let style = button_style(mut v, .Quiet)
-            v.row("folder", ui.Box { style, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-                icon(mut v, "folder", if open { "folder-open" } else { "folder" }, 16.0, if active { TEXT } else { FAINT })
+            // On Mac the disclosure arrow already indicates expansion. Keep
+            // the heading to the left of child names without shortening them.
+            let inset = if mac { 10.0 } else { 4.0 }
+            v.row("folder", ui.Box { style, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(inset, 0.0) }) { mut v =>
+                if !mac { icon(mut v, "folder", if open { "folder-open" } else { "folder" }, 16.0, if active { TEXT } else { FAINT }) }
                 label(mut v, "title", text, 13.5, if active { TEXT } else { MUTED }, ui.FACE_MEDIUM)
             }
             click(mut v, caption, if active { .Expand(p.id) } else { .Project(p.id) }, active)

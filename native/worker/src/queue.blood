@@ -15,7 +15,12 @@ priv fn transact(home: str, query: wire.Request) -> wire.Response
 }
 
 priv fn ticket(job: wire.Job, op: str) -> wire.Request {
-    wire.Request { op: op.clone(), job: job.id, lease: job.lease.clone() }
+    // Bind renewal and publication to the work we actually claimed, even
+    // if a restored profile still contains this lease under a changed row.
+    wire.Request {
+        op: op.clone(), job: job.id, lease: job.lease.clone(), thread: job.thread, project: job.project,
+        path: job.path.clone(), line: job.line, agent: job.agent.clone(), account: job.account.clone(), write: job.write,
+    }
 }
 
 priv fn alive(home: str, job: wire.Job) -> bool needs { QueueAccess } {

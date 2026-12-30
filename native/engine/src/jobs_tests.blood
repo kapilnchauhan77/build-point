@@ -48,6 +48,77 @@ test "Point read-only worker checks stay bound to the exact live lease without r
     }
 }
 
+test "Point a restored text deadline fences the old writer before collection and frees the next writer" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-lease-deadline")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, true)
+        let sibling = request(wire.Request { op: "thread", project: 1, title: "Other" }, home, false)
+        let link = request(wire.Request { op: "grant", thread: id, role: "viewer", name: "Guest" }, home, false)
+        assert sibling.ok && link.ok
+        enqueue(home, id, "codex", "first")
+        enqueue(home, sibling.thread, "codex", "next")
+        let first = get_job(home)
+        assert first.write && first.thread == id && get_job(home).state == "waiting"
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        // SQLite can store text in an INTEGER column. The original lease
+        // digest still matches, so every worker action must check the type.
+        apply(db, "UPDATE jobs SET deadline='invalid' WHERE id=?", ["${first.id}"])?
+        let view = request(wire.Request { op: "read", thread: id }, home, false)
+        let guest = request(wire.Request { op: "read", token: link.token.clone() }, home, true)
+        assert view.ok && view.active_tasks == 0 && view.jobs[0].state == "expired"
+        assert guest.ok && guest.active_tasks == 0 && guest.jobs.is_empty()
+        let session = "01234567-89ab-4def-8123-456789abcdef"
+        assert !lease_current(home, first) && !remember_session(home, first, session)
+        assert !completed(home, first, session)
+        for op in ["heartbeat", "fail"] {
+            let stale = wire.Request { op: op.clone(), job: first.id, lease: first.lease.clone(), error: "Late" }
+            assert !request(stale, home, false).ok
+        }
+        assert !request(wire.Request { op: "cancel", job: first.id }, home, false).ok
+        assert scalar(db, "SELECT state FROM jobs WHERE id=?", ["${first.id}"])? == "running"
+        let next = get_job(home)
+        assert next.thread == sibling.thread && next.write && next.project == first.project
+        assert scalar(db, "SELECT count(*) FROM jobs WHERE state='expired' AND lease='' AND session=''", [])? == "1"
+        assert request(wire.Request { op: "cancel", job: next.id }, home, false).ok
+        assert get_job(home).id == 0
+        assert request(wire.Request { op: "retry", job: first.id }, home, false).ok
+        let retry = get_job(home)
+        assert retry.id == first.id && retry.lease != first.lease && retry.session.is_empty()
+        assert !completed(home, first, session) && completed(home, retry, session)
+    }
+}
+
+test "Point a short stored lease expires immediately without inventing a future task event" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-lease-short")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let p = project(db, wire.Request { path: tmp.path() })?
+        let t = thread(db, wire.Request { project: p.project, title: "Work" }, 1)?
+        let who = Principal { thread: t.thread }
+        let _ = post(db, wire.Request { client: "job", body: "Inspect", agent: "review" }, who, 2)?
+        let first = claim(db, 3)?.job
+        apply(db, "UPDATE jobs SET lease='short' WHERE id=?", ["${first.id}"])?
+        let events = wire.Request { op: "task_events", project: p.project }
+        let before = task_events(db, events, 4)?
+        assert before.jobs.len() == 1 && before.jobs[0].state == "expired" && before.jobs[0].updated == 3
+        assert (try cancel_job(db, wire.Request { job: first.id }, 4)).is_err()
+        expire(db, 4, t.thread)?
+        assert scalar(db, "SELECT state FROM jobs", [])? == "expired"
+        assert std.json.encode(task_events(db, events, 4)?) == std.json.encode(before)
+        let _ = retry_job(db, wire.Request { job: first.id }, 5)?
+        let fresh = claim(db, 6)?.job
+        assert fresh.id == first.id && fresh.lease != first.lease
+    }
+}
+
 test "Point a worker probe cannot initialize, migrate or expose the private lease" {
     provide { std.sys.Host, Native } {
         let tmp = std.r#test.TempDir.with_prefix("bp-probe-profile")?

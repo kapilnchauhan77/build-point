@@ -1,0 +1,146 @@
+namespace point
+
+test "Point receipt keeps a read-only follow-up read-only after restoring a writable job" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-receipt-read")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, true)
+        let q = wire.Request {
+            op: "post_read_only", thread: id, client: "first", body: "Explain",
+            agents: ["codex"], codex_account: "work",
+        }
+        let first = request(q, home, false)
+        assert first.ok
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        // The project allows writes. Only the original receipt records this
+        // message's restriction independently of the restored job.
+        apply(db, "UPDATE jobs SET writable=1 WHERE line=?", ["${first.revision}"])?
+        q.client = "second"
+        let second = request(q, home, false)
+        assert second.ok && query(db, "PRAGMA foreign_key_check", [])?.is_empty()
+        let safe = get_job(home)
+        assert safe.line == second.revision && safe.account == "work" && !safe.write
+        let page = request(wire.Request { op: "read", thread: id }, home, false)
+        assert page.ok && page.jobs.len() == 2 && page.active_tasks == 1
+        let broken = page.jobs[1]
+        assert broken.line == first.revision && broken.state == "failed" && broken.started == 0
+        assert broken.error == UNBOUND_JOB
+        assert !request(wire.Request { op: "retry", job: broken.id, thread: id }, home, false).ok
+        assert lease_current(home, safe) && completed(home, safe, "01234567-89ab-4def-8123-456789abcdef")
+        assert get_job(home).id == 0
+    }
+}
+
+test "Point receipt rejects a note, an unselected provider and a changed account in the same thread" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-receipt-targets")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, false)
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        let note = request(wire.Request { op: "post", thread: id, client: "note", body: "No agents" }, home, false)
+        assert note.ok
+        enqueue(home, id, "codex", "original")
+        apply(db, "UPDATE jobs SET line=?", ["${note.revision}"])?
+        enqueue(home, id, "review", "local")
+        apply(db, "UPDATE jobs SET agent='claude' WHERE agent='review'", [])?
+        let pair = request(wire.Request {
+            op: "post", thread: id, client: "pair", body: "Compare",
+            agents: ["codex", "claude"], codex_account: "code", claude_account: "read",
+        }, home, false)
+        assert pair.ok
+        // A valid alias on the same receipt still belongs to the other provider.
+        apply(db, "UPDATE jobs SET account='read' WHERE line=? AND agent='codex'", ["${pair.revision}"])?
+        assert query(db, "PRAGMA foreign_key_check", [])?.is_empty()
+        let safe = get_job(home)
+        assert safe.line == pair.revision && safe.agent == "claude" && safe.account == "read"
+        assert safe.body == "Compare" && !safe.write && lease_current(home, safe)
+        assert scalar(db, """
+            SELECT count(*) FROM jobs WHERE state='failed' AND error=? AND started=0 AND lease=''
+            """, [UNBOUND_JOB])? == "3"
+        assert completed(home, safe, "01234567-89ab-4def-8123-456789abcdef") && get_job(home).id == 0
+    }
+}
+
+test "Point receipt retires a running session in the wrong project before claiming its successor and unrelated work" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-receipt-running")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let one_dir = tmp.join("one")?
+        let two_dir = tmp.join("two")?
+        std.sys.Fs.create_dir(one_dir)?
+        std.sys.Fs.create_dir(two_dir)?
+        let a = setup_test(home, one_dir, true)
+        let b = setup_test(home, two_dir, true)
+        enqueue(home, a, "codex", "initial", "work")
+        let original = get_job(home)
+        assert original.write && lease_current(home, original)
+        enqueue(home, a, "codex", "next", "work")
+        enqueue(home, b, "review", "independent")
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        // The session index still reserves (thread,agent,account) in A,
+        // while the restored running writer appears to block readers in B.
+        apply(db, "UPDATE jobs SET project=(SELECT project FROM threads WHERE id=?) WHERE id=?",
+            ["$b", "${original.id}"])?
+        assert query(db, "PRAGMA foreign_key_check", [])?.is_empty()
+        let next = get_job(home)
+        assert next.id != original.id && next.project == original.project && next.thread == a
+        assert next.agent == "codex" && next.account == "work" && next.write && next.body == "codex request next"
+        let independent = get_job(home)
+        assert independent.thread == b && independent.agent == "review" && !independent.write
+        assert scalar(db, """
+            SELECT count(*) FROM jobs WHERE id=? AND state='failed' AND lease='' AND deadline=0 AND error=?
+            """, ["${original.id}", UNBOUND_JOB])? == "1"
+        let session = "01234567-89ab-4def-8123-456789abcdef"
+        assert !lease_current(home, original) && !completed(home, original, session)
+        assert lease_current(home, next) && lease_current(home, independent)
+        assert completed(home, independent) && completed(home, next, session) && get_job(home).id == 0
+    }
+}
+
+test "Point receipt rejects a changed worker ticket at renewal and completion" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-receipt-worker")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let id = setup_test(home, repo, true)
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        for op in ["heartbeat", "complete"] {
+            enqueue(home, id, "codex", op, "team")
+            let job = get_job(home)
+            assert job.write && lease_current(home, job)
+            let q = wire.Request {
+                op: "heartbeat", job: job.id, lease: job.lease.clone(), thread: id, project: job.project,
+                path: job.path.clone(), line: job.line, agent: job.agent.clone(), account: job.account.clone(), write: true,
+            }
+            assert request(q, home, false).ok
+            // A downgraded job is valid taken alone, but the already-issued
+            // ticket would run a writer under a reader's lease.
+            apply(db, "UPDATE jobs SET writable=0 WHERE id=?", ["${job.id}"])?
+            assert !lease_current(home, job)
+            q.op = op.clone()
+            if op == "complete" {
+                q.body = "Stale answer"
+                q.session = "01234567-89ab-4def-8123-456789abcdef"
+            }
+            let stale = request(q, home, false)
+            assert !stale.ok && stale.error == UNBOUND_JOB
+            assert !request(q, home, false).ok
+        }
+        assert scalar(db, "SELECT count(*) FROM jobs WHERE state='failed' AND lease='' AND deadline=0", [])? == "2"
+        assert scalar(db, "SELECT count(*) FROM lines WHERE kind='assistant'", [])? == "0"
+        assert scalar(db, "SELECT count(*) FROM sessions", [])? == "0"
+    }
+}

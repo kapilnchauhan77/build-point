@@ -112,6 +112,15 @@ If a job fails or expires, inspect the workspace
 before explicitly retrying. The worker does not replay a provider call
 after losing its lease or its acknowledgment.
 
+When you restore a workspace, an unreadable deadline or a truncated lease
+marks the interrupted task as expired. Later tasks can proceed. Check any
+partial edits before retrying. The worker checks the project, thread,
+message and write permissions against the stored request. It also checks
+the provider and account on owner posts. Owners can still approve a
+separate provider for a guest message. If the task or the worker’s original
+assignment no longer matches, the worker stops that task. Check the project
+and permissions before sending a new request.
+
 When a worker exits unexpectedly, the lease can take up to one minute to
 expire. If other queued tasks are waiting on it, one worker stays available
 to pick them up after expiry. The interrupted task itself still requires

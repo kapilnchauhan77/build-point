@@ -9,7 +9,8 @@ priv fn preview_formats(s: State, mut v: ui.View<Msg>, width: f32) {
     let button_width = std.num.min((width - 12.0) / 3.0, 126.0)
     v.row("sizes", row(6.0)) { mut v =>
         for size in ["960x600", "768x640", "390x700"] {
-            let selected = s.local_page.phase == .Ready && s.local_page.viewport == size
+            let selected = (s.local_page.phase == .Ready || s.local_page.phase == .Failed) &&
+                s.local_page.viewport == size
             let label = if size == "390x700" { "Phone" } else if size == "768x640" { "Tablet" } else { "Desktop" }
             let icon = if small { "" } else if size == "390x700" { "smartphone" }
                 else if size == "768x640" { "scan" } else { "monitor" }
@@ -86,8 +87,14 @@ priv fn local_preview_view(s: State, mut v: ui.View<Msg>, width: f32) {
     }
     preview_formats(s, mut v, width)
     if p.phase == .Failed {
-        label(mut v, "problem", p.error, 13.5, WARNING)
+        let columns = std.num.max(16.0, width / 8.2).to_u64()
+        let lines = wrap(p.error, columns, 8)
+        v.col("problem", ui.Box { gap: 3.0, h: .Hug }) { mut v =>
+            for i in 0..lines.len() { label(mut v, "line$i", lines[i], 13.5, WARNING) }
+        }
         v.describe_live_polite()
+        command_button(mut v, "retry", "refresh-cw", "Try again   ${shortcut("R")}",
+            page_control(s, .Read(p.viewport.clone())), .Plain, .Hug, 33.0)
         return
     }
     if !p.title.is_empty() {

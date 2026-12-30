@@ -189,3 +189,37 @@ test "local preview never inserts text beyond the review area" {
         assert s.page == .Browser && s.draft == original && s.pending.op.is_empty()
     }
 }
+
+test "local preview failure offers an explicit retry of the same page and size without touching the draft" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 941.0, 1123.0] {
+            let s = browser_sample()
+            let original = s.draft.clone()
+            let task = snapshot_test_task(mut s, "768x640")
+            let url = s.local_page.url.clone()
+            local_page_error(mut s, task, "engine")
+            assert s.local_page.phase == .Failed && s.aux.queued.is_empty()
+            let retry = page_control(s, .Read(s.local_page.viewport.clone()))
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            let entry = chat_id().child("panel-${heading(s)}").child("entry")
+            let .Some(action) = w.rect_of(entry.child("retry")) else { assert false; return }
+            assert action.x >= 0.0 && action.right() <= width && action.bottom() <= 700.0
+            let .Some(problem) = w.rect_of(entry.child("problem")) else { assert false; return }
+            assert problem.bottom() <= action.y && problem.right() <= width
+            w.input_with(mut s, .Key { key: .Char('r'), mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+            assert s.aux.queued == "local-preview" && s.local_page.phase == .Loading
+            assert s.local_page.url == url && s.local_page.viewport == "768x640" && s.local_page.error.is_empty()
+            let next = s.browser_revision
+            event(mut s, move retry)
+            local_page_error(mut s, task, "fetch")
+            assert s.browser_revision == next && s.local_page.phase == .Loading
+            assert s.draft == original && s.pending.op.is_empty()
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            assert w.rect_of(entry.child("retry")).is_none()
+        }
+    }
+}

@@ -1,6 +1,6 @@
 namespace studio
 
-priv const APP_VERSION: str = "Build Point Native 0.6.0-preview.25"
+priv const APP_VERSION: str = "Build Point Native 0.6.0-preview.26"
 
 priv fn private_window(s: State) -> bool {
     s.page == .Share || s.page == .Join || s.page == .Accounts || s.page == .Mobile ||

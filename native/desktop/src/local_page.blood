@@ -100,7 +100,7 @@ priv fn local_page_error(mut s: State, task: Task, reason: str) {
     s.local_page.phase = .Failed
     s.local_page.error = match reason {
         "fetch" => "Couldn’t load the page. Check the server and use HTML under 512 KiB without redirects.",
-        "engine" => "Blood Browser or its sandbox is unavailable. Check the optional engine installation.",
+        "engine" => "Blood Browser couldn’t render this page. If it keeps failing, check the installation.",
         "output" => "The page didn’t return a usable snapshot. Open the live page to inspect it.",
         _ => "Preview failed or timed out. You can retry or open the live page.",
     }

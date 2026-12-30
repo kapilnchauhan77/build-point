@@ -1,7 +1,7 @@
 namespace point
 
-// Share the deadline test between totals, selection and the displayed state.
-// Only this fixed SQL fragment is interpolated. ?1 is the snapshot time.
+// Reads, worker authority and collection must agree on restored job rows.
+// Only this fixed SQL fragment is interpolated. ?1 is the transaction time.
 priv const LIVE_LEASE: str = "(typeof(deadline)='integer' AND deadline>?1 AND length(lease)=64)"
 
 priv fn active_total(db: u64, thread_id: u64, now: u64) -> u64 needs { Native } fails { Issue } {
@@ -102,9 +102,9 @@ priv fn snapshot(db: u64, who: Principal, after: u64, now: u64, before: u64 = 0)
             SELECT p.path, (
                 SELECT count(*) FROM jobs j
                 WHERE j.project=t.project AND j.thread=t.id AND j.state IN ('queued','running')
-                  AND (j.state='queued' OR (typeof(j.deadline)='integer' AND j.deadline>?2 AND length(j.lease)=64))
-            ) FROM threads t JOIN projects p ON p.id=t.project WHERE t.id=?1
-            """, ["$id", "$now"])?
+                  AND (j.state='queued' OR $LIVE_LEASE)
+            ) FROM threads t JOIN projects p ON p.id=t.project WHERE t.id=?2
+            """, ["$now", "$id"])?
         response.title = "Shared thread"
         response.active_tasks = number(info[1])?
         info[0].clone()

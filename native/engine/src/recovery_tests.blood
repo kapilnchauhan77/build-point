@@ -41,6 +41,156 @@ test "Point a blocked queue wakes only a distinct compatible session and never r
     }
 }
 
+test "Point a restored writer cannot cross projects or block compatible work in the other project" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-job-scope")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let one_dir = tmp.join("one")?
+        let two_dir = tmp.join("two")?
+        std.sys.Fs.create_dir(one_dir)?
+        std.sys.Fs.create_dir(two_dir)?
+        let a = setup_test(home, one_dir, true)
+        let b = setup_test(home, two_dir, true)
+        let session = "01234567-89ab-4def-8123-456789abcdef"
+        enqueue(home, a, "codex", "initial")
+        let initial = get_job(home)
+        assert initial.write && completed(home, initial, session)
+        enqueue(home, b, "review", "active")
+        let active = get_job(home)
+        enqueue(home, a, "codex", "resume")
+        enqueue(home, b, "navigator", "compatible")
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        // Both foreign keys are valid, but this would resume the first
+        // project's writer in the second project's directory.
+        apply(db, "UPDATE jobs SET project=? WHERE thread=? AND state='queued'", ["${active.project}", "$a"])?
+        assert query(db, "PRAGMA foreign_key_check", [])?.is_empty()
+        let next = get_job(home)
+        assert next.thread == b && next.agent == "navigator" && !next.write && lease_current(home, active)
+        let page = request(wire.Request { op: "read", thread: a }, home, false)
+        assert page.ok && page.jobs.len() == 2 && page.jobs[1].state == "complete"
+        let broken = page.jobs[0]
+        assert broken.state == "failed" && broken.error == UNBOUND_JOB && broken.started == 0
+        assert broken.project == active.project && broken.thread == a && broken.session.is_empty()
+        let retry = request(wire.Request { op: "retry", thread: a, job: broken.id }, home, false)
+        assert !retry.ok && retry.error == UNBOUND_JOB
+        assert completed(home, active) && completed(home, next) && get_job(home).id == 0
+        let sent = request(wire.Request { op: "post", thread: a, project: initial.project, client: "safe",
+            agents: ["codex"], body: "Continue", resume_draft: true }, home, false)
+        assert sent.ok && sent.draft_version == 1
+        let safe = get_job(home)
+        assert safe.project == initial.project && safe.path == initial.path && safe.session == session
+        assert safe.id != broken.id && safe.body == "Continue" && completed(home, safe, session)
+        let draft = request(wire.Request { op: "read", thread: a, resume_draft: true }, home, false)
+        assert draft.ok && draft.draft_version == 1 && draft.draft_body.is_empty()
+    }
+}
+
+test "Point a changed thread project fences a claimed turn before launch and publication" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-job-changed")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        let other = tmp.join("other")?
+        std.sys.Fs.create_dir(repo)?
+        std.sys.Fs.create_dir(other)?
+        let id = setup_test(home, repo, true)
+        let target = request(wire.Request { op: "project", path: other, write: true }, home, false)
+        assert target.ok
+        enqueue(home, id, "codex", "first")
+        let job = get_job(home)
+        assert job.write && lease_current(home, job)
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        apply(db, "UPDATE threads SET project=? WHERE id=?", ["${target.project}", "$id"])?
+        let session = "01234567-89ab-4def-8123-456789abcdef"
+        assert !lease_current(home, job) && !remember_session(home, job, session)
+        let beat = request(wire.Request { op: "heartbeat", job: job.id, lease: job.lease.clone() }, home, false)
+        assert !beat.ok && beat.error == UNBOUND_JOB && !completed(home, job, session)
+        let page = request(wire.Request { op: "read", thread: id }, home, false)
+        assert page.ok && page.jobs[0].state == "failed" && page.jobs[0].error == UNBOUND_JOB
+        assert page.lines.len() == 1 && scalar(db, "SELECT count(*) FROM sessions", [])? == "0"
+    }
+}
+
+test "Point a restored write in a read-only thread cannot hold the project reader queue" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-job-policy")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let repo = tmp.join("repo")?
+        std.sys.Fs.create_dir(repo)?
+        let source = setup_test(home, repo, true)
+        let parallel = request(parallel_request(source, 1), home, false)
+        assert parallel.ok && parallel.read_only_agents
+        enqueue(home, parallel.thread, "review", "active")
+        let active = get_job(home)
+        assert active.thread == parallel.thread && !active.write
+        enqueue(home, source, "codex", "bad")
+        enqueue(home, parallel.thread, "codex", "safe")
+        assert get_job(home).state == "waiting"
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        // Simulate a restored policy that disagrees with an older queued
+        // writer. The INSERT and UPDATE guards on jobs are still installed.
+        apply(db, "INSERT INTO read_only_agent_threads(thread) VALUES(?)", ["$source"])?
+        let safe = get_job(home)
+        assert safe.thread == parallel.thread && safe.agent == "codex" && !safe.write
+        assert lease_current(home, active) && lease_current(home, safe)
+        let page = request(wire.Request { op: "read", thread: source }, home, false)
+        assert page.ok && page.read_only_agents && page.jobs[0].state == "failed"
+        assert page.jobs[0].error == UNBOUND_JOB && page.jobs[0].started == 0
+        let retry = request(wire.Request { op: "retry", job: page.jobs[0].id }, home, false)
+        assert !retry.ok && retry.error == UNBOUND_JOB
+        assert completed(home, active) && completed(home, safe, "01234567-89ab-4def-8123-456789abcdef")
+    }
+}
+
+test "Point damaged job links are collected in bounded batches while archived and empty threads stay untouched" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-job-links")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let p = project(db, wire.Request { path: tmp.path(), write: true })?
+        let source = thread(db, wire.Request { project: p.project, title: "Source" }, 1)?
+        let other = thread(db, wire.Request { project: p.project, title: "Other" }, 1)?
+        let empty = thread(db, wire.Request { project: p.project, title: "Empty" }, 1)?
+        let who = Principal { thread: source.thread }
+        for i in 0..32 {
+            let _ = post(db, wire.Request { client: "job$i", body: "Private $i", agent: "codex" }, who, 2)?
+        }
+        // A restored job points to a line in the wrong thread. The source
+        // also has a legitimate queued job hidden by an archive marker.
+        apply(db, "UPDATE jobs SET thread=?", ["${other.thread}"])?
+        // The in-memory fixture also includes dangling links from a partial
+        // backup. Restore normal enforcement before exercising any claims.
+        apply(db, "PRAGMA foreign_keys=OFF", [])?
+        apply(db, "UPDATE jobs SET project=101 WHERE id=1", [])?
+        apply(db, "UPDATE jobs SET thread=102 WHERE id=2", [])?
+        apply(db, "UPDATE jobs SET line=103 WHERE id=3", [])?
+        apply(db, "PRAGMA foreign_keys=ON", [])?
+        assert scalar(db, "PRAGMA foreign_keys", [])? == "1"
+        let hidden = post(db, wire.Request { client: "hidden", body: "Keep", agent: "codex" }, who, 3)?
+        apply(db, "INSERT INTO archived_threads(thread,archived_at) VALUES(?,4)", ["${source.thread}"])?
+        let valid = post(db, wire.Request { client: "valid", body: "Go", agent: "codex" },
+            Principal { thread: other.thread }, 5)?
+        let pass = claim(db, 6)?
+        assert pass.job.id == 0 && pass.job.state == "scan" && pass.jobs.is_empty()
+        assert scalar(db, "SELECT count(*) FROM jobs WHERE state='failed' AND error=?", [UNBOUND_JOB])? == "32"
+        let next = claim(db, 7)?.job
+        assert next.write && next.line == valid.revision && next.body == "Go"
+        assert scalar(db, "SELECT state FROM jobs WHERE line=?", ["${hidden.revision}"])? == "queued"
+        let untouched = snapshot(db, Principal { thread: empty.thread }, 0, 8)?
+        assert untouched.lines.is_empty() && untouched.jobs.is_empty() && untouched.active_tasks == 0
+        let idle = claim(db, 9)?.job
+        assert idle.id == 0 && idle.state.is_empty()
+    }
+}
+
 test "Point a moved project cannot strand queued jobs in intact projects" {
     provide { std.sys.Host, Native } {
         let tmp = std.r#test.TempDir.with_prefix("bp-moved")?

@@ -126,21 +126,70 @@ priv fn file_edit_controls(s: State, mut v: ui.View<Msg>, width: f32 = 0.0) {
     }
 }
 
+// Describe the existing continuation without running it. A save changes
+// the file stamp, so never promise a stamped review or a selected passage.
+priv fn file_leave_action(s: State) -> str {
+    let .Some(next) = s.resume_after else { return "Save changes" }
+    if !reader_allowed(s, s.serial) { return "Save changes" }
+    // Closing can still require a separate review of unsent drafts.
+    if next is .RequestExit { return "Save & continue" }
+    if locked(s) || s.deferred_archive { return "Save changes" }
+    if next is .Browse { action } {
+        if action is .ViewFile { return "Save & reload" }
+        if action is .Compare { mode, .. } && (mode == "combined" || mode == "staged" || mode == "unstaged") {
+            return "Save & review diff"
+        }
+    }
+    if next is .SearchProject { return "Save & search files" }
+    let destination: Page = match next {
+        .Back => s.reader.back, .Show { page } => page, _ => .Reader,
+    }
+    if destination == .Files {
+        if s.files.searching { return "Save & return to Search" }
+        if s.files.changes { return "Save & return to Changes" }
+        return "Save & return to Files"
+    }
+    if destination == .Chat && s.thread != 0 { return "Save & return to thread" }
+    if destination == .Checks && check_owner(s) { return "Save & open Checks" }
+    "Save changes"
+}
+
 priv fn confirm_edits(s: State, mut v: ui.View<Msg>) {
+    let width = std.num.min(476.0, v.width() - 32.0)
+    let room = width - 36.0
+    let waiting = saving_file(s) || !file_dirty(s)
+    let heading = if saving_file(s) { "Saving changes…" } else if waiting { "Changes saved" }
+        else if s.resume_after is .Some(.RequestExit) { "Save before quitting?" } else { "Unsaved changes" }
     let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x060709, 0.70)), overlay: true })
     let dialog = v.style(ui.Style { bg: .Some(rgb(PANEL)), border: .Some(rgb(EDGE)), border_w: 1.0,
         radius: 14.0, shadow_blur: 26.0, shadow_dy: 5.0, shadow_alpha: 0.30 })
     v.col("dimmer", ui.Box { h: .Fill, style: shade, align: .Center, justify: .Center }) { mut v =>
-        v.col("confirm", ui.Box { w: .Fixed(476.0), style: dialog, gap: 16.0, pad: ui.Insets.xy(22.0, 22.0) }) { mut v =>
-            title(mut v, "title", if saving_file(s) { "Saving changes…" } else { "Save your changes?" }, 20.0)
-            let name = fitted(mut v, s.reader.path, 428.0, 14.0, ui.FACE_MONO)
-            label(mut v, "path", name, 14.0, MUTED, ui.FACE_MONO)
-            if !saving_file(s) {
+        // Full-window overlays exclude shortcuts registered outside them.
+        if !waiting {
+            v.key(.Escape, ui.Mods {}, .KeepEditing)
+            v.key(.Char('s'), primary_mod(), .SaveFile(s.serial))
+        }
+        v.col("confirm", ui.Box { w: .Fixed(width), style: dialog, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v =>
+            title(mut v, "title", heading, 19.0)
+            v.describe_live_polite()
+            let face = source_face(s.reader.path)
+            let name = fitted(mut v, s.reader.path, room - 4.0, 13.5, face)
+            if name != s.reader.path {
+                let leaf = std.path.file_name(s.reader.path) ?? ""
+                if !leaf.is_empty() && leaf != s.reader.path { name = fitted(mut v, "…/$leaf", room - 4.0, 13.5, face) }
+            }
+            label(mut v, "path", name, 13.5, MUTED, face)
+            if name != s.reader.path { v.describe(0u8, s.reader.path) }
+            if !waiting {
+                let save = file_leave_action(s)
+                let primary = std.num.max(112.0, v.measure_text(save, ui.Font.sized(13.0, ui.FACE_SEMIBOLD)) + 26.0)
+                let stacked = room < 86.0 + 117.0 + 3.0 * 8.0 + primary + 12.0
+                if stacked { action(mut v, "save", save, .Fill, .SaveFile(s.serial), .Primary, 36.0) }
                 v.row("actions", ui.Box { h: .Fixed(36.0), align: .Center, gap: 8.0 }) { mut v =>
-                    action(mut v, "discard", "Discard", .Fixed(86.0), .DiscardFile, .Danger, 35.0)
+                    action(mut v, "discard", "Discard", .Fixed(86.0), .DiscardFile, .Danger, 36.0)
                     gap(mut v, "space")
-                    action(mut v, "cancel", "Keep editing", .Fixed(117.0), .KeepEditing, .Plain, 35.0)
-                    action(mut v, "save", "Save", .Fixed(88.0), .SaveFile(s.serial), .Primary, 35.0)
+                    action(mut v, "cancel", "Keep editing", .Fixed(117.0), .KeepEditing, .Plain, 36.0)
+                    if !stacked { action(mut v, "save", save, .Fixed(primary), .SaveFile(s.serial), .Primary, 36.0) }
                 }
             }
         }

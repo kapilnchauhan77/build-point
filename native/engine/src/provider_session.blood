@@ -16,14 +16,15 @@ priv fn bind_first_session(home: str, job: wire.Job, session: str)
     errdefer rollback(db)
     let now = now_ms()
     if now == 0 { fail .Storage }
+    let scope = if job.write { job_scope(db)? } else { JOB_BOUND }
     let row = one(db, """
         SELECT j.session,p.path,p.device,p.inode FROM jobs j
-        JOIN projects p ON p.id=j.project JOIN threads t ON t.id=j.thread AND t.project=p.id
-        WHERE j.id=? AND j.thread=? AND j.project=? AND j.line=? AND j.agent=? AND j.account=?
-          AND j.state='running' AND j.lease=? AND j.deadline>?
+        $JOB_LINKS
+        WHERE $scope AND j.id=?2 AND j.thread=?3 AND j.project=?4 AND j.line=?5 AND j.agent=?6 AND j.account=?7
+          AND j.state='running' AND j.lease=?8 AND j.writable=?9 AND $LIVE_LEASE
           AND NOT EXISTS (SELECT 1 FROM archived_threads WHERE thread=j.thread)
-        """, ["${job.id}", "${job.thread}", "${job.project}", "${job.line}", job.agent.clone(),
-            job.account.clone(), digest(job.lease)?, "$now"])?
+        """, ["$now", "${job.id}", "${job.thread}", "${job.project}", "${job.line}",
+            job.agent.clone(), job.account.clone(), digest(job.lease)?, bit(job.write)])?
     if row[1] != job.path || !same_directory(row[1], row[2], row[3]) { fail .Path }
     if row[0].is_empty() {
         save_session(db, job, session)?

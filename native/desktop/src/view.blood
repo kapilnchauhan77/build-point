@@ -310,11 +310,8 @@ priv fn draw(_win: ui.app.Main, s: State, mut v: ui.View<Msg>) needs { ui.Window
         else if drawer { side_drawer(s, mut v) }
         else if s.nav.search && !guest(s) { palette(s, mut v) }
     }
-    if exit_open(s) { return }
-    if s.resume_after.is_some() {
-        v.key(.Escape, ui.Mods {}, .KeepEditing)
-        v.key(.Char('s'), primary_mod(), .SaveFile(s.serial))
-    } else if drawer {
+    if exit_open(s) || s.resume_after.is_some() { return }
+    if drawer {
         v.key(.Escape, ui.Mods {}, .Drawer)
         v.key(.Char('b'), primary_mod(), .Drawer)
         if !guest(s) { v.key(.Char('k'), primary_mod(), .Palette) }

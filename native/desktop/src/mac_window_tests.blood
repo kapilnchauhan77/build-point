@@ -9,11 +9,38 @@ test "Mac window • room for all three controls, a single set of actions, and s
     assert show_shortcuts(s, true)
     s.snapshot.grants = [wire.Grant { id: 91 }]
     assert !show_shortcuts(s, true) && show_shortcuts(s, false)
-    assert private_available(s) && audience_label(s) == "Everyone in this thread"
-    assert message_hint(s) == "Write a message…  @ for files"
+    assert private_available(s) && audience_label(s) == "Note to everyone"
+    assert message_hint(s) == "Write a note…  @ for files"
     s.targets = ["claude", "codex"]
     assert message_hint(s) == "Ask Claude + Codex…"
-    assert audience_label(s) == "Everyone in this thread"
+    assert audience_label(s) == "Ask 2 agents · shared"
+}
+
+test "Mac window • project headings lead their children and leave every share action reachable" {
+    provide { ui.WindowHost } {
+        for width in [900.0f32, 1123.0, 1440.0] {
+            let s = tab_session()
+            s.catalog.threads[0].title = "Claude + Codex live test and a longer title"
+            s.snapshot.grants = [wire.Grant { id: 41 }]
+            let scene = ui.Scene.open<Msg>(4096, width, 743.0)
+            let shell = ui.Window.headless(.Dark)
+            scene.prefer(.Instant)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            let tree = ui.key("desktop").child("window").child("sidebar").child("tree")
+            let project = tree.child("project-3")
+            let heading = project.child("heading")
+            let .Some(name) = scene.rect_of(heading.child("folder").child("title")) else { assert false; return }
+            let .Some(create) = scene.rect_of(heading.child("new")) else { assert false; return }
+            assert name.right() <= create.x
+            for id in [8u64, 11u64] {
+                let item = project.child("thread-$id")
+                let .Some(title) = scene.rect_of(item.child("choose").child("name")) else { assert false; return }
+                let .Some(share) = scene.rect_of(item.child("share")) else { assert false; return }
+                if mac_window() { assert title.x >= name.x + 10.0 }
+                assert title.right() <= share.x && share.w >= 28.0 && share.right() <= side_width(s, width)
+            }
+        }
+    }
 }
 
 test "Mac window • sidebar, standalone header and Find keep clear of native controls" {

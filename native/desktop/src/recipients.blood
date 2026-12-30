@@ -53,9 +53,8 @@ priv fn recipient_names(s: State) -> str {
 
 priv fn message_hint(s: State) -> str {
     if !s.targets.is_empty() { return "Ask ${recipient_names(s)}…" }
-    if guest(s) { return "Write a message to everyone in this thread…" }
-    if !s.snapshot.grants.is_empty() { return "Write a message…  @ for files" }
-    if mac_window() { return "Write a note…  @ for files" }
+    if guest(s) { return "Write a note to everyone in this thread…" }
+    if mac_window() || !s.snapshot.grants.is_empty() { return "Write a note…  @ for files" }
     "Write a note, type @ for files or select agents below…"
 }
 
@@ -79,13 +78,19 @@ priv fn account_issue(s: State) -> str {
 
 priv fn audience_label(s: State) -> str {
     let shared = guest(s) || !s.snapshot.grants.is_empty()
-    if shared { return "Everyone in this thread" }
+    // The placeholder disappears as soon as editing begins. Keep both the
+    // requested action and the audience next to Send without adding a row.
+    if shared {
+        if s.targets.is_empty() { return "Note to everyone" }
+        if s.targets.len() == 1 { return "Ask ${agent_label(s.targets[0])} · shared" }
+        return "Ask ${s.targets.len()} agents · shared"
+    }
     if s.targets.is_empty() { return "Note only" }
     if s.targets.contains("codex") || s.targets.contains("claude") { return "Selected agents" }
     "Local agents"
 }
 
-priv fn send_button(s: State, mut v: ui.View<Msg>) {
+priv fn send_button(s: State, mut v: ui.View<Msg>, width: f32) {
     let sending = s.pending.op == "post" || s.busy == "post"
     let disabled = s.editor.issue != .None || draft_finding(s) || context_open(s) || s.draft.trim().is_empty() || sending ||
         s.draft.len() > wire.PROMPT_LIMIT || !account_issue(s).is_empty()
@@ -93,8 +98,15 @@ priv fn send_button(s: State, mut v: ui.View<Msg>) {
         else if sending { "Sending…" } else if s.targets.is_empty() { "Post note" }
         else { "Send to ${recipient_names(s)}" }
     let style = if disabled { fill(mut v, EDGE, 10.0) } else { button_style(mut v, .Primary, false, 10.0) }
-    v.row("send", ui.Box { w: .Fixed(35.0), h: .Fixed(35.0), style, align: .Center, justify: .Center }) { mut v =>
-        icon(mut v, "arrow", if sending { "loader" } else { "arrow-up" }, 20.0, if disabled { MUTED } else { INK })
+    let expanded = s.expanded_draft && width >= 800.0
+    let ink = if disabled { MUTED } else { INK }
+    v.row("send", ui.Box { w: .Fixed(if expanded { 103.0 } else { 35.0 }), h: .Fixed(35.0), style,
+        gap: 5.0, align: .Center, justify: .Center }) { mut v =>
+        if expanded {
+            let caption = if sending { "Sending" } else if s.targets.is_empty() { "Post note" } else { "Send" }
+            label(mut v, "caption", caption, 13.0, ink, ui.FACE_SEMIBOLD)
+        }
+        icon(mut v, "arrow", if sending { "loader" } else { "arrow-up" }, if expanded { 17.0 } else { 20.0 }, ink)
     }
     if disabled { v.describe(ui.DISABLED, name) } else { click(mut v, name, .Send) }
 }
@@ -164,7 +176,8 @@ priv fn enter_choice(s: State, mut v: ui.View<Msg>, room: f32) {
     }
     let keys = if s.expanded_draft || s.enter_newline { shortcut("Enter") } else { "Enter" }
     if s.expanded_draft {
-        label(mut v, "key", if room >= 232.0 { "$keys to send    Esc to return" } else { "$keys to send" }, 12.0, SUBTLE)
+        if room >= 232.0 { label(mut v, "return", "Esc to return   ", 12.0, SUBTLE) }
+        label(mut v, "key", if room >= 114.0 { "$keys to send" } else { keys.clone() }, 12.0, MUTED, ui.FACE_MEDIUM)
         return
     }
     if room >= 321.0 && !mac_window() {
@@ -340,7 +353,7 @@ priv fn composer(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHos
                 } else if !s.expanded_draft {
                     icon_button(mut v, "expand", "maximize-2", "Expand draft", .ExpandDraft, .Quiet, 31.0, 15.0)
                 }
-                send_button(s, mut v)
+                send_button(s, mut v, width)
             }
         }
         delivery(s, mut v, width)
