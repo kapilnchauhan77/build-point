@@ -243,6 +243,19 @@ async function verify(stage, window) {
   load('#shared/collections/structural-value-equality', 'shared/collections/structural-value-equality.ts')
   load('./RoomText', web + 'RoomText.tsx')
   load('./RoomCode', web + 'RoomCode.tsx')
+  const { roomRecipients } = load('./room-recipients', web + 'room-recipients.ts')
+  const saved = [{ id: 'saved' }]
+  for (const agents of [[], [{ id: 'saved', name: ' ' }], [
+    { id: 'saved', name: 'One' }, { id: 'saved', name: 'Two' }
+  ]]) {
+    const proposal = roomRecipients({ agents }, saved)
+    assert.equal(proposal.unavailable, true)
+    assert.deepEqual(proposal.targets, ['saved'])
+  }
+  const roster = [{ id: 'saved', name: 'One' }]
+  assert.equal(roomRecipients({ agents: roster }, saved).unavailable, false)
+  assert.equal(roomRecipients({ agents: roster }, [...saved, ...saved]).unavailable, true)
+  assert.equal(roomRecipients({ agents: roster, thread: {} }, saved).unavailable, true)
   load('./RoomPrompt', web + 'RoomPrompt.tsx')
   load('./use-guest-viewport', web + 'use-guest-viewport.ts')
   load('./use-guest-room', web + 'use-guest-room.ts')
@@ -263,7 +276,7 @@ async function verify(stage, window) {
     { id: 'review', name: 'Reviewer' },
     { id: 'planning', name: 'Planner' }
   ]
-  const respond = (text, status = 'pending', role = 'contributor', group = false) =>
+  const respond = (text, status = 'pending', role = 'contributor', group = false, roster = members) =>
     act(async () =>
       visits.at(-1).resolve({
         status: 200,
@@ -273,7 +286,7 @@ async function verify(stage, window) {
           version: 'v' + visits.length,
           page: {
             title: 'My room',
-            agents: group ? members : [],
+            agents: group ? roster : [],
             before: null,
             thread: group
               ? undefined
@@ -285,7 +298,7 @@ async function verify(stage, window) {
                 speaker: 'host',
                 text: 'Test',
                 replies: group
-                  ? members.map(({ name }) => ({ name, text, status }))
+                  ? roster.map(({ name }) => ({ name, text, status }))
                   : [{ name: agent, text, status }]
               }
             ]
@@ -524,8 +537,11 @@ async function verify(stage, window) {
     assert.equal(compose.getAttribute('aria-keyshortcuts'), 'Meta+Enter')
     assert.match(el.textContent, /⌘Enter to send/)
     assert.equal(el.querySelectorAll('[data-build-point-live]').length, 2)
+    const audience = () => document.getElementById(compose.getAttribute('aria-describedby').split(' ')[0])
+    assert.match(audience().textContent, /Note · No agent runs/)
     await click('Reviewer')
-    assert.match(el.textContent, /Selected agents run on the host/)
+    assert.match(audience().textContent, /Reviewer runs on the host/)
+    assert.equal(audience().getAttribute('role'), 'status')
     const draft = 'A multiline request\nwith a second line.'
     await act(async () => {
       compose.focus()
@@ -533,6 +549,37 @@ async function verify(stage, window) {
       fireEvent.keyDown(compose, { key: 'Enter', ctrlKey: true })
     })
     assert.equal(visits.at(-1).input.kind, 'read')
+    assert.match(audience().textContent, /Reviewer runs on the host/)
+    await click('Planner')
+    assert.match(audience().textContent, /Reviewer, Planner run on the host/)
+
+    // A held selection may freeze visible messages, never the send destination.
+    const held = document.createRange()
+    held.selectNodeContents(element('[role=log] article'))
+    await act(async () => {
+      selection.addRange(held)
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    await respond('Roster changed', 'completed', 'contributor', true, [
+      { id: 'replacement', name: 'Reviewer' }, members[1]
+    ])
+    assert.ok(button('Jump to latest'))
+    assert.equal(audience().getAttribute('role'), 'alert')
+    assert.match(audience().textContent, /Reviewer \(unavailable\), Planner/)
+    assert.equal(button('Send').disabled, true)
+    const readsOnly = visits.length
+    await act(async () => {
+      fireEvent.keyDown(compose, { key: 'Enter', metaKey: true })
+      fireEvent.submit(element('form'))
+    })
+    assert.equal(visits.length, readsOnly)
+    assert.equal(compose.value, draft)
+    await click('Jump to latest')
+    await click('Clear selection')
+    assert.equal(compose.value, draft)
+    assert.match(audience().textContent, /Note · No agent runs/)
+    await respond('Review again', 'completed', 'contributor', true)
+    await click('Reviewer')
     await act(async () => {
       fireEvent.keyDown(compose, { key: 'Enter', metaKey: true })
     })
@@ -544,6 +591,40 @@ async function verify(stage, window) {
     localControl.focus()
     await respond('Done', 'completed', 'contributor', true)
     assert.equal(document.activeElement, localControl)
+
+    await click('Planner')
+    await act(async () => fireEvent.input(compose, { target: { value: 'Ask both' } }))
+    await click('Send')
+    assert.deepEqual(visits.at(-1).input.targets, ['review', 'planning'])
+    await respond('Both replied', 'completed', 'contributor', true)
+    await click('Clear')
+    await act(async () => fireEvent.input(compose, { target: { value: 'Room note' } }))
+    await click('Send')
+    assert.deepEqual(visits.at(-1).input.targets, [])
+    const long = 'Review ' + 'R'.repeat(64)
+    const twins = [{ id: 'one', name: long }, { id: 'two', name: long }]
+    await respond('Two agents', 'completed', 'contributor', true, twins)
+    await click('2 · ' + long)
+    await respond('Reordered', 'completed', 'contributor', true, [...twins].reverse())
+    assert.equal(audience().querySelector('bdi').title, '2 · ' + long)
+    await act(async () => fireEvent.input(compose, { target: { value: 'Ask second' } }))
+    await click('Send')
+    assert.deepEqual(visits.at(-1).input.targets, ['two'])
+    await respond('Renamed', 'completed', 'contributor', true, [{ id: 'two', name: 'Someone else' }])
+    await act(async () => fireEvent.input(compose, { target: { value: 'Hold draft' } }))
+    assert.equal(button('Send').disabled, true)
+    assert.equal(audience().getAttribute('role'), 'alert')
+
+    // A role-only update must immediately remove the composer, even without a page.
+    await act(async () => visits.at(-1).resolve({
+      status: 200,
+      result: {
+        viewer: { id: group.handle, name: owner, role: 'viewer', expiresAt, online: true },
+        online: [owner],
+        version: 'role-change'
+      }
+    }))
+    assert.equal(element('form'), null)
     await click('Leave')
     assert.ok(closed.has(group.handle))
 

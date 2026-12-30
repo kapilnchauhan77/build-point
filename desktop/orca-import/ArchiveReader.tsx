@@ -295,7 +295,9 @@ export function ArchiveReader({
             <ArrowLeft />
           </Button>
           <div className="min-w-0 flex-1">
-            <h3 className="truncate text-sm font-medium">{thread.title}</h3>
+            <h3 className="truncate text-sm font-medium">
+              <bdi>{thread.firstPrompt ?? thread.title}</bdi>
+            </h3>
             <p className="truncate text-xs text-muted-foreground">
               {thread.provider} · {thread.count} {thread.count === 1 ? 'message' : 'messages'}
               {thread.incomplete && ' · Partial history'}

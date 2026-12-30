@@ -6,8 +6,11 @@ import { prepareOneTimeImport } from "./orca-import/overlay.mjs";
 import { prepareGroupSetup } from "./group-setup/overlay.mjs";
 import { prepareCodeDraft } from "./code-draft/overlay.mjs";
 import { prepareDraftNavigation } from "./prompt/overlay.mjs";
+import { prepareChatFind } from "./chat-find/overlay.mjs";
+import { prepareBrowserFocus } from "./browser-focus/overlay.mjs";
 import { prepareChatPicker } from "./chat-picker/overlay.mjs";
 import { prepareMobileSelection } from "./mobile-selection/overlay.mjs";
+import { preparePairedChat } from "./paired-chat/overlay.mjs";
 import { prepareQuoteSelection } from "./quote-selection/overlay.mjs";
 import { prepareCompactWeb } from "./compact-web/overlay.mjs";
 import { prepareCompactDesktop } from "./compact-desktop/overlay.mjs";
@@ -383,5 +386,8 @@ import { joinSharedRoom } from './share-room'`],
   prepareOneTimeImport({ edit, write });
   prepareChatPicker({ edit, read, write });
   prepareQuoteSelection({ edit, read, write });
+  prepareChatFind({ edit, read, write });
   prepareMobileSelection({ edit, write });
+  preparePairedChat({ edit, write });
+  prepareBrowserFocus({ edit });
 }

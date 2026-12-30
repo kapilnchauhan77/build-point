@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, MessagesSquare } from 'lucide-react'
-import { structuredChatDisplayName } from '#shared/agent-session/view/structured-chat-row-name'
-import { formatAgentTypeLabel } from '#shared/agent-status/presentation/agent-type-label'
 import type { Tab } from '#shared/workspace-layout/tab-groups/tab-types'
 import { Button } from '@/components/ui/button'
 import {
@@ -17,16 +15,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useTranslate } from '@/i18n/use-translate'
 import { useShortcutKeyComboDetails } from '@/lib/keyboard/useShortcutLabel'
 import { getOverlayFocusOwners } from '@/lib/overlay-interaction/overlay-focus-ownership'
-import {
-  useChatTabOwner,
-  useStructuredChatTabPresentation
-} from '@/runtime/native-chat/naming/structured-conversation-name'
+import { useChatTabOwner } from '@/runtime/native-chat/naming/structured-conversation-name'
 import { resolveStructuredAgentSessionOwner } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
 import { useAppStore } from '@/store/index'
-import { useLiveTabLabel } from '@/store/keyed-subscriptions/use-keyed-store-hooks'
 import { useAppStoreEntry, useAppStoreKey } from '@/store/use-app-store-keys'
-import { chatTabLabel } from '../model/tab-bar-item-label'
 import { useTabBarQuickCommandsShortcut } from '../quick-commands/tab-bar-quick-commands-shortcut'
+import { useOpenChatHeading } from './use-open-chat-heading'
 import { matchesChat, openChatChoices } from './open-chat-choices'
 
 type Props = {
@@ -43,8 +37,8 @@ type Props = {
   activate: (tabId: string) => void
 }
 
-/** Same host naming and staged provider as TabBarItemRow. These subscriptions
- * live only in the open popover and never read messages or drafts. */
+/** Same host naming and staged provider as TabBarItemRow. Only the open picker
+ * subscribes to presentations of the entire list. */
 function ChatOption({
   tab,
   owner,
@@ -60,22 +54,7 @@ function ChatOption({
   mobileLabel?: string
   choose: (tab: Tab) => void
 }) {
-  const t = useTranslate()
-  const label = useLiveTabLabel(tab.id, tab.label)
-  const { preWork, chatNaming, conversationName } = useStructuredChatTabPresentation(
-    tab,
-    label,
-    false,
-    undefined,
-    owner
-  )
-  const title = structuredChatDisplayName(
-    tab.customLabel,
-    conversationName,
-    chatTabLabel(preWork?.label ?? label, t),
-    chatNaming.userNamed ? 'user' : undefined
-  )
-  const provider = formatAgentTypeLabel(preWork?.agent ?? tab.agentSessionAgent)
+  const { title, provider } = useOpenChatHeading(tab, owner)
   return (
     <CommandItem
       value={tab.id}

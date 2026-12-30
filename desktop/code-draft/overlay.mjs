@@ -45,8 +45,13 @@ import { structuredAgentSessionDraftScopeKey } from '@/store/native-chat/drafts/
         ? {
             scopeKey: structuredAgentSessionDraftScopeKey(props.sessionId),
             owner: JSON.stringify([
-              props.tabId, props.groupId, props.target, ownerWorktreeId, controller.epoch,
-              transcriptResetCount, activeAgent
+              props.tabId,
+              props.groupId,
+              props.target,
+              ownerWorktreeId,
+              controller.epoch,
+              transcriptResetCount,
+              activeAgent
             ]),
             items: controller.journalItems
           }

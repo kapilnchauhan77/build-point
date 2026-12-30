@@ -8,6 +8,7 @@ import { compileFunction } from 'node:vm'
 import { prepareChatPicker } from '../chat-picker/overlay.mjs'
 import { prepareCodeDraft } from '../code-draft/overlay.mjs'
 import { prepareDraftNavigation } from '../prompt/overlay.mjs'
+import { checkPromptStatus } from '../prompt/verify-status.mjs'
 import { checkDraftMenu } from './verify-menu.mjs'
 import { prepareQuoteSelection } from './overlay.mjs'
 
@@ -518,6 +519,7 @@ export async function verifyQuoteSelection(directory, { staged = true } = {}) {
   const load = compile(read)
   const make = (options) => fixture(load, deps, options)
   await checkDraftMenu({ read, require, quotes })
+  await checkPromptStatus({ read, require, chat, quotes })
   await verifyPromptHandoff(make, deps)
   const { open, mount, state, draft, api, composerEditor, file } = make()
   const menu = open()

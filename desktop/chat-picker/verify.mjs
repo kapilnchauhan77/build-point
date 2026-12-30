@@ -230,7 +230,7 @@ async function exercise(stage) {
       (type) =>
       ({ children }) =>
         React.createElement(type, null, children)
-    const { OpenChatPicker } = load(component, {
+    const pickerImports = {
       react: React,
       'react/jsx-runtime': require('react/jsx-runtime'),
       'lucide-react': { Check: ui('i'), MessagesSquare: ui('i') },
@@ -285,6 +285,10 @@ async function exercise(stage) {
       '../model/tab-bar-item-label': { chatTabLabel: (text) => text || 'New Chat' },
       '../quick-commands/tab-bar-quick-commands-shortcut': keyboard,
       './open-chat-choices': choices
+    }
+    const { OpenChatPicker } = load(component, {
+      ...pickerImports,
+      './use-open-chat-heading': load(strip + 'use-open-chat-heading.ts', pickerImports)
     })
     const activations = []
     const draft = win.document.createElement('textarea')

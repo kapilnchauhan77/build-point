@@ -50,6 +50,8 @@ export type ImportPreview = {
 export type ImportedThread = {
   id: number
   title: string
+  /** Display only inside the archive. Never use for continuation, tabs or receipts. */
+  firstPrompt?: string
   project: string
   provider: string
   updatedAt: number

@@ -249,12 +249,13 @@ async function verifyArchiveReads({
   window = mergeHistory(window, { before: 121 }, { results: first, more: true })
   assert.equal(window.rows.at(-1).id, 200)
   assert.ok(window.newer)
-  const context = draftContext({ title: 'Thread' }, [
+  const context = draftContext({ title: 'Thread', firstPrompt: 'archive-only-preview' }, [
     ...window.recent,
     { role: 'tool', text: 'private tool output' }
   ])
   assert.match(context, /most recent question/)
-  assert.doesNotMatch(context, /private tool output|together/)
+  assert.match(context, /“Thread”/)
+  assert.doesNotMatch(context, /private tool output|together|archive-only-preview/)
   const skipped = new AbortController()
   skipped.abort()
   const offline = {

@@ -44,10 +44,14 @@ export TMPDIR="${BUILD_POINT_TOOL_TMP:-$TMPDIR}"
 echo 'Building workspace packages before checking CLI and worker handoff'
 timeout 440 pnpm build:packages
 timeout 75 node "$stage/project/desktop/dock/verify-renderer.mjs" "$stage/source"
+timeout 45 node "$stage/project/desktop/dock/verify-viewport.mjs" "$stage/source"
 ORCA_BACKGROUND_LAUNCH=1 timeout 60 node "$stage/project/desktop/room-delivery/room-delivery.performance.test.mjs" staged "$stage/source"
 timeout 75 node "$stage/project/desktop/chat-picker/verify.mjs" "$stage/source"
 timeout 75 node "$stage/project/desktop/quote-selection/verify.mjs" "$stage/source" --staged
 timeout 75 node "$stage/project/desktop/mobile-selection/verify.mjs" "$stage/source"
+timeout 75 node "$stage/project/desktop/paired-chat/verify.mjs" "$stage/source" "$stage/project" --staged
+timeout 75 node "$stage/project/desktop/browser-focus/verify.mjs" "$stage/source" "$stage/project" --staged
+timeout 75 node "$stage/project/desktop/chat-find/verify.mjs" "$stage/source" "$stage/project" --staged
 timeout 300 node "$stage/project/desktop/orca-import/verify.mjs" "$stage/source"
 timeout 390 node "$here/branding/apply.cjs"
 timeout 100 node "$stage/project/desktop/skills/verify.mjs" "$stage/source" --staged

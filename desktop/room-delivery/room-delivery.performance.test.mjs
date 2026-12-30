@@ -15,6 +15,7 @@ const require = createRequire(join(root, 'package.json'))
 const ts = require('typescript-api')
 const notices = 'src/main/bots/core/bot-change-notices.ts'
 const view = 'src/renderer/src/web/room/RoomGuest.tsx'
+const recipients = 'src/renderer/src/web/room/room-recipients.ts'
 const transcript = 'src/renderer/src/components/bots/groups/use-bot-group-transcript.ts'
 const roomNotices = 'src/renderer/src/components/bots/groups/use-bot-group-composer-room.tsx'
 const groupChat = 'src/renderer/src/components/bots/groups/BotGroupChat.tsx'
@@ -34,7 +35,7 @@ const edit = (name, pairs) => {
 if (mode !== 'staged') {
   const path = resolve(productRoot, 'desktop/threads/overlay.mjs')
   const { prepareThreadSharing } = await import(pathToFileURL(path))
-  prepareThreadSharing({ edit, write: () => {} })
+  prepareThreadSharing({ edit, write: (name, text) => { if (name === recipients) files.set(name, text) } })
 }
 if (mode === 'candidate') {
   const { prepareRoomDelivery } = await import('./overlay.mjs')
@@ -477,6 +478,69 @@ async function changedHosts() {
   console.log('Reconnect, drop and same-id replacement retired old pages, lists and timers')
 }
 
+// A timeout represented as a missing count changes the renderer's RPC behavior.
+// Check this boundary with the real notice service, interest filter and consumer.
+async function countOrder() {
+  let notify
+  const published = []
+  const reads = []
+  const { followBotHostNotices } = load('src/renderer/src/lib/bot-host-refresh.ts', {
+    '#shared/bots/settings/bot-work-intro': {},
+    '../../../shared/execution-host/execution-host': { LOCAL_EXECUTION_HOST_ID: 'local' },
+    '@/runtime/rpc/calls/runtime-rpc-call': {
+      callRuntimeRpc: async (_, method) => { reads.push(method); return undefined }
+    },
+    '../../../shared/bots/core/bot-change-scope': scope,
+    '../../../shared/bots/hosts/paired-host-read-limiter': { createPairedHostReadLimiter: () => ({}) },
+    './bots-changed-window-event': {
+      onBotsChanged: (receive, _, interest) => {
+        notify = event => {
+          const parsed = scope.readBotChangeScopeWithItems(event)
+          if (scope.botChangeConcerns(parsed, interest)) receive('local', parsed)
+        }
+      }
+    },
+    './bot-catalog-snapshot': {
+      readBotHostState: () => 'live',
+      publishBotNeedsYou: (_, counts) => published.push(counts.at),
+      readBotNeedsYouStaleAt: () => undefined
+    },
+    './bot-host-link-read': { sendBotHostLinkRead: () => 1, botHostLinkReadCurrent: () => true },
+    './bot-hosts': { botHostTarget: id => id },
+    './bot-read-retry': { createBotReadRetry: () => ({ reset() {} }) }
+  })
+  followBotHostNotices()
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  let calls = 0
+  const h = host({ needsYouCounts: () => [first, second][calls++].promise })
+  h.service.changed({ kinds: ['items'] })
+  h.advance(0)
+  h.service.changed({ kinds: ['items'] })
+  h.advance(500)
+  h.room('cedar')
+  h.advance(700)
+  h.room('cedar', 'rose')
+  h.advance(1700)
+  second.resolve({ at: 20, counts: { a: 2 } })
+  await settle()
+  assert.deepEqual(h.events, [], 'A newer result must not pass an older pending count')
+  first.resolve({ at: 10, counts: { a: 1 } })
+  await settle()
+  assert.equal(calls, 2)
+  assert.deepEqual(h.events.map(e => e.contents.kinds), [['items'], ['items'], ['groups']])
+  assert.deepEqual(h.events[2].contents.groupIds, ['cedar','rose'])
+  h.events.forEach(e => notify(e.contents))
+  assert.deepEqual(published, [10,20])
+  assert.deepEqual(reads, [], 'Ordered counts must avoid extra reads')
+  notify({ kinds: ['items'] })
+  await settle()
+  assert.deepEqual(reads, ['bots.list'], 'A missing count requires a catalog read')
+  assert.deepEqual(published, [10,20])
+  h.service.dispose()
+  console.log('Delayed counts remain ordered, with no catalog reads. Missing count triggered one list read')
+}
+
 async function queuedNotices() {
   for (const disposed of [false, true]) {
     const held = Promise.withResolvers()
@@ -600,6 +664,7 @@ async function guest() {
     '@/i18n/use-translate': { useTranslate: () => t, useIntlLocale: () => useContext(locale) },
     '#shared/collections/structural-value-equality': load('src/shared/collections/structural-value-equality.ts'),
     './room-client': {},
+    './room-recipients': read(view).includes("'./room-recipients'") ? load(recipients) : {},
     './use-guest-room': { useGuestRoom: () => input },
     './use-guest-viewport': { useGuestViewport: page => ({ page, viewport: null }) },
     './RoomCode': { RoomMessage: ({ text }) => text },
@@ -660,7 +725,7 @@ async function guest() {
   }
 }
 
-for (const test of [owner, slowTranscript, boundedLists, changedHosts, queuedNotices, guest]) {
+for (const test of [owner, slowTranscript, boundedLists, changedHosts, queuedNotices, countOrder, guest]) {
   try { await test() }
   catch (error) { console.error(error); process.exitCode = 1 }
 }

@@ -138,12 +138,23 @@ import { registerEditorQuoteDestination } from './selection-quotes/editor-quote-
     [
       '  useVisibleChatHostAgents(props.target, props.isVisible, props.sessionId)',
       `  useLayoutEffect(() => {
-    if (!props.isVisible || !props.isFocusedGroup || props.target.kind !== 'local' || isWebClientLocation()) {
+    if (
+      !props.isVisible ||
+      !props.isFocusedGroup ||
+      props.target.kind !== 'local' ||
+      isWebClientLocation()
+    ) {
       return
     }
     const open = provisionalLaunch.lifecycle === null || provisionalLaunch.lifecycle === 'published'
-    const ready = canEditDraft && open && !chatBot && !turnBot && !controller.contextClear.clearing &&
-      !controller.pending.length && (!staged || staged.agent === activeAgent)
+    const ready =
+      canEditDraft &&
+      open &&
+      !chatBot &&
+      !turnBot &&
+      !controller.contextClear.clearing &&
+      !controller.pending.length &&
+      (!staged || staged.agent === activeAgent)
     // Retained messages can already be visible while this pane is reopening.
     const reading = controller.status === 'idle' || controller.status === 'loading'
     return registerEditorQuoteDestination({
@@ -251,11 +262,11 @@ import { registerEditorQuoteDestination } from './selection-quotes/editor-quote-
   if (!params || params[1].split('  onTextareaSelect,\n').length !== 2) {
     throw new Error('Review composer props before wiring prompt selection')
   }
-  const names = params[1].replace('  onTextareaSelect,\n', '').replace(/^  /gm, '    ')
+  const names = params[1].replace('  workspaceFooter,\n', '').replace('  onTextareaSelect,\n', '').replace(/^  /gm, '    ')
   edit(field, [
     [
       'import type { NativeChatComposerFieldProps }',
-      "import { usePromptSelection } from '../../selection-quotes/use-prompt-selection'\nimport type { NativeChatComposerFieldProps }"
+      "import { promptFooter } from '../controls/PromptStatus'\nimport { usePromptSelection } from '../../selection-quotes/use-prompt-selection'\nimport type { NativeChatComposerFieldProps }"
     ],
     [
       params[0],
@@ -264,7 +275,11 @@ import { registerEditorQuoteDestination } from './selection-quotes/editor-quote-
     ],
     [
       '  const editorSelect = useLatestHandler(onTextareaSelect)',
-      '  const { editorSelect, readSelection } = usePromptSelection(props)'
+      '  const { editorSelect, readSelection, selectionWords } = usePromptSelection(props)'
+    ],
+    [
+      '          {workspaceFooter}',
+      '          {promptFooter(props, selectionWords)}'
     ],
     [
       '                <NativeChatComposerActions\n',

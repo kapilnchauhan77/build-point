@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const base = "src/renderer/src/components/native-chat/composer/";
 
 export function prepareDraftNavigation({ edit, write }) {
-  for (const name of ["PromptLineStatus.tsx", "build-point-draft-lines.ts"]) {
+  for (const name of ["PromptLineStatus.tsx", "PromptStatus.tsx", "build-point-draft-lines.ts"]) {
     write(`${base}controls/${name}`, readFileSync(new URL(name, import.meta.url), "utf8"));
   }
   const strip = "src/renderer/src/components/tab-bar/strip/";
@@ -78,11 +78,15 @@ import { NativeChatComposerDetails, useWorkspaceProps }`],
       )`],
   ]);
   edit(`${base}controls/NativeChatComposerWorkspace.tsx`, [
-    ["import { NativeChatAntigravityAuthChip }", `import { PromptLineStatus } from './PromptLineStatus'
+    ["import { NativeChatAntigravityAuthChip }", `import { PromptStatus } from './PromptStatus'
+import { PromptLineStatus } from './PromptLineStatus'
 import { NativeChatAntigravityAuthChip }`],
     [`        <NativeChatAntigravityAuthChip textClassName={FOOTER_TEXT} />
       </span>`, `        <NativeChatAntigravityAuthChip textClassName={FOOTER_TEXT} />
       </span>
+      {hostId === 'local' && rowWorktreeId && structuredTransport && !creationId ? (
+        <PromptStatus tabId={terminalTabId} worktreeId={rowWorktreeId} />
+      ) : null}
       <PromptLineStatus />`],
   ]);
 }

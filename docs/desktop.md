@@ -26,13 +26,23 @@ The smoke command bundles the staged TypeScript store in memory and uses a tempo
 After staging with `--production` and installing the pinned desktop dependencies, run these checks from the Build Point checkout. Replace the path with your stage.
 
 ```sh
+export ORCA_BACKGROUND_LAUNCH=1
 stage=../build-point-desktop
 node desktop/quote-selection/verify.mjs "$stage" --staged
 node desktop/mobile-selection/verify.mjs "$stage"
+node desktop/paired-chat/verify.mjs "$stage" "$PWD" --staged
+node desktop/chat-find/verify.mjs "$stage" "$PWD" --staged
+node desktop/browser-focus/verify.mjs "$stage" "$PWD" --staged
+node desktop/dock/verify-renderer.mjs "$stage"
+node desktop/dock/verify-viewport.mjs "$stage"
 node desktop/room-delivery/room-delivery.performance.test.mjs staged "$stage"
 ```
 
-The first two checks exercise draft handling, touch input and destination checks with synthetic conversations. The third uses controlled clocks and delayed reads to verify that updates still arrive during a burst, the sidebar limits its own refreshes and typing in a guest draft can reuse unchanged posts. These checks measure work and scheduling. For end-to-end latency, test a visible host and guest on the target machines.
+The first four checks exercise selected text, the current chat label, touch input and Find with synthetic conversations. The browser check types into a new address field while the page loads. It verifies that late page events preserve the text and caret, and that the address shortcut still selects the whole URL. The shared panel check covers streaming, agent selection and changes in guest permissions. The viewport check covers following new replies and pausing to read or copy text. The last check uses controlled clocks and delayed reads to verify that updates still arrive during a burst, the sidebar limits its own refreshes and typing in a guest draft can reuse unchanged posts. These checks measure work and scheduling. For end-to-end latency, test a visible host and guest on the target machines.
+
+## Open a chat in a paired browser
+
+In the desktop’s paired web client, open **New tab** in a workspace. When the provider name starts a terminal and the host supports both options, use **Chat** next to the provider to open an empty chat. This leaves the default action alone. For a specific account, model or initial message, open the provider’s configuration menu. Verify the provider and destination before sending. Each browser keeps its own unsent drafts.
 
 ## Check the one-time importer
 
@@ -73,6 +83,6 @@ A contributor can direct agents with access to the host’s files, tools and acc
 
 - The supported launcher is `pnpm dev` without arguments. It discards inherited edition-specific paths and seeding flags. It preserves `ORCA_BACKGROUND_LAUNCH=1` for hidden automation. The app uses `build-point-dev` under the platform’s app data directory and requests pairing port 16774, initially on loopback.
 - The overlay sets a separate application name, native app identifier and macOS development bundle identity. Some upstream labels and internal protocol names remain. All Build Point development copies on one account share this profile.
-- The overlay disables profile import, global CLI installation, automatic startup reconciliation of managed hooks, the upstream updater and the packaging commands. It keeps workspace CLI wrappers. **Profile separation does not sandbox agent homes.** Tools you run can use your existing shell credentials, agent config, repositories and network access. Use an isolated OS account or a disposable VM for untrusted work.
+- The base development overlay disables profile import. The production overlay adds the separate, one-time Orca importer described above. Both disable global CLI installation, automatic startup reconciliation of managed hooks, the upstream updater and the packaging commands. Both keep workspace CLI wrappers. **Profile separation does not sandbox agent homes.** Tools you run can use your existing shell credentials, agent config, repositories and network access. Use an isolated OS account or a disposable VM for untrusted work.
 - The WebAssembly payload is embedded at staging time. Rebuild Blood and stage a fresh directory to pick up changes. The overlay uses the existing database format. To disable the experiment, restart with `BUILD_POINT_BLOOD` unset. Unsupported rows and module failures use the original decoder.
 - This is an experimental source build. The SQLite check covers the host database boundary. It cannot establish GUI responsiveness, network performance or cross-machine behavior.

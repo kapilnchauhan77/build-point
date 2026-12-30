@@ -248,7 +248,9 @@ export function ArchiveDialog({ api, archive, onClose, profiles }: Props) {
                 className="block w-full rounded-md px-3 py-2 text-left text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring data-[current=true]:bg-accent"
               >
                 <span className="block truncate font-medium">
-                  <MarkedText text={item.title} query={search.trim()} />
+                  <bdi>
+                    <MarkedText text={item.firstPrompt ?? item.title} query={search.trim()} />
+                  </bdi>
                 </span>
                 <span className="mt-0.5 block truncate text-xs text-muted-foreground">
                   {[item.provider, item.project, item.closed ? 'Closed' : '']

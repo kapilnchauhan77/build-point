@@ -6,41 +6,77 @@ import { Textarea } from '@/components/ui/textarea'
 import { useTranslate } from '@/i18n/use-translate'
 import { isImeOwnedKeyboardEvent } from '@/lib/text-input/ime/ime-composition-keyboard-event'
 import { ROOM_TEXT_LIMIT } from '#shared/bots/groups/bot-group-sharing'
+import type { Recipient } from './room-recipients'
 
 type PromptProps = {
   text: string
   onChange: (text: string) => void
   agent?: string
-  asking: boolean
+  recipients: Recipient[]
   sending: boolean
-  unavailable: boolean
+  blocked: boolean
 }
 
-export function RoomPrompt({ text, onChange, agent, asking, sending, unavailable }: PromptProps) {
+export function RoomPrompt({ text, onChange, agent, recipients, sending, blocked }: PromptProps) {
   const t = useTranslate()
   const prompt = useRef<HTMLTextAreaElement>(null)
   const audience = useId()
   const hint = useId()
   const mac = navigator.userAgent.includes('Mac')
-  const canSend = !sending && !unavailable && !!text.trim()
+  const unavailable = recipients.some(({ missing }) => missing)
+  const canSend = !sending && !blocked && !unavailable && !!text.trim()
+  const asking = recipients.length > 0
+  const names = asking
+    ? recipients.map(({ label, missing }) =>
+        missing
+          ? label
+            ? t('bots.room.missingAgent', '{{name}} (unavailable)', { name: label })
+            : t('bots.room.unknownAgent', 'Unavailable agent')
+          : label
+      )
+    : agent !== undefined
+      ? [agent || 'Agent']
+      : []
   return (
     <>
-      <p id={audience} className="text-xs wrap-anywhere text-muted-foreground">
-        {agent !== undefined ? (
-          <>
-            <bdi>{agent || 'Agent'}</bdi> runs on the host ·{' '}
-          </>
-        ) : asking ? (
-          'Selected agents run on the host · '
-        ) : null}
-        {t('bots.room.sharedAudience', 'Visible to everyone here')}
+      <p
+        id={audience}
+        role={unavailable ? 'alert' : 'status'}
+        aria-atomic="true"
+        className="flex min-w-0 flex-wrap items-baseline gap-x-1 text-xs text-muted-foreground"
+      >
+        {names.length ? (
+          <span className="flex min-w-0 max-w-full items-baseline">
+            <bdi
+              className="scrollbar-sleek min-w-0 overflow-x-auto font-medium whitespace-nowrap text-foreground"
+              title={names.join(', ')}
+            >
+              {names.join(', ')}
+            </bdi>
+            {unavailable ? (
+              <span className="ml-1 shrink-0 font-medium text-destructive">
+                {t('bots.room.chooseAgain', 'Choose again')}
+              </span>
+            ) : (
+              <span className="shrink-0 whitespace-pre">
+                {' '}
+                {names.length === 1
+                  ? t('bots.room.runOnHost', 'runs on the host')
+                  : t('bots.room.runOnHostPlural', 'run on the host')}
+              </span>
+            )}
+          </span>
+        ) : (
+          <span>{t('bots.room.noteAudience', 'Note · No agent runs')}</span>
+        )}
+        <span> · {t('bots.room.sharedAudience', 'Visible to everyone here')}</span>
       </p>
       <div className="grid min-w-0 grid-cols-1 gap-1 rounded-xl border border-input bg-background p-2 shadow-xs focus-within:border-ring">
         <Textarea
           ref={prompt}
           rows={2}
           aria-label={t('bots.room.message', 'Message')}
-          aria-describedby={audience + ' ' + hint}
+          aria-describedby={`${audience} ${hint}`}
           aria-keyshortcuts={mac ? 'Meta+Enter' : 'Control+Enter'}
           aria-busy={sending}
           className="min-h-[2lh] max-h-[min(10lh,30dvh)] resize-none overflow-y-auto rounded-none border-0 bg-transparent px-1 py-0.5 text-sm leading-5 shadow-none [field-sizing:content] focus-visible:ring-0 dark:bg-transparent"
@@ -56,12 +92,18 @@ export function RoomPrompt({ text, onChange, agent, asking, sending, unavailable
           readOnly={sending}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key !== 'Enter' || isImeOwnedKeyboardEvent(event)) return
+            if (event.key !== 'Enter' || isImeOwnedKeyboardEvent(event)) {
+              return
+            }
             event.stopPropagation()
             const send = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-            if (!send || event.shiftKey || event.altKey) return
+            if (!send || event.shiftKey || event.altKey) {
+              return
+            }
             event.preventDefault()
-            if (!event.repeat && canSend) event.currentTarget.form?.requestSubmit()
+            if (!event.repeat && canSend) {
+              event.currentTarget.form?.requestSubmit()
+            }
           }}
         />
         <div className="flex min-w-0 items-center justify-between gap-2 pl-1">

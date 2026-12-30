@@ -131,6 +131,9 @@ export function mapProviders(raw: Record<string, unknown>, settings: Partial<Glo
   }
   if (Array.isArray(raw.disabledTuiAgents)) {
     settings.disabledTuiAgents = normalizeDisabledTuiAgents(raw.disabledTuiAgents)
+    for (const agent of settings.disabledTuiAgents) {
+      providers.add(agent)
+    }
   }
   for (const [agent, on] of Object.entries(fields(raw.nativeChatProviders))) {
     if (!isTuiAgent(agent) || typeof on !== 'boolean') {
@@ -144,11 +147,11 @@ export function mapProviders(raw: Record<string, unknown>, settings: Partial<Glo
     if (!isTuiAgent(agent)) {
       continue
     }
-    providers.add(agent)
     const choice = selection(agent, value, true)
     if (!choice) {
       continue
     }
+    providers.add(agent)
     settings.agentLaunchChoices ??= {}
     settings.agentLaunchChoices[agent] = choice
   }
@@ -156,7 +159,6 @@ export function mapProviders(raw: Record<string, unknown>, settings: Partial<Glo
     if (!isTuiAgent(agent)) {
       continue
     }
-    providers.add(agent)
     const entry = fields(value)
     const base = chatPick(agent, entry)
     const interactive = agent === 'codex' ? chatPick(agent, entry.interactive) : undefined
@@ -164,6 +166,7 @@ export function mapProviders(raw: Record<string, unknown>, settings: Partial<Glo
     const system =
       agent === 'claude' ? chatPick(agent, fields(entry.interactiveByAccount).system) : undefined
     if (base || interactive || system) {
+      providers.add(agent)
       settings.nativeChatSessionOptions ??= {}
       settings.nativeChatSessionOptions[agent] = {
         ...base,
@@ -172,9 +175,6 @@ export function mapProviders(raw: Record<string, unknown>, settings: Partial<Glo
       }
     }
   }
-  const accounts = accountLabels(raw)
-  for (const row of accounts) {
-    providers.add(row.provider)
-  }
-  return { providers: [...providers], accounts }
+  // Account labels are separate reminders. They carry no provider preferences.
+  return { providers: [...providers], accounts: accountLabels(raw) }
 }

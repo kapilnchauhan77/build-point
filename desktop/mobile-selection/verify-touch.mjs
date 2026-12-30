@@ -58,7 +58,7 @@ export async function exerciseTouchPicker({ load, require, helpers, state, owner
       }
       const empty = () => null
       const wrap = ({ children }) => children
-      const picker = load(bar + 'OpenChatPicker.tsx', {
+      const pickerImports = {
         ...common,
         'lucide-react': { Check: empty, MessagesSquare: empty },
         '#shared/agent-status/presentation/agent-type-label': load(
@@ -113,6 +113,10 @@ export async function exerciseTouchPicker({ load, require, helpers, state, owner
           useTabBarQuickCommandsShortcut: empty
         },
         './open-chat-choices': load(bar + 'open-chat-choices.ts')
+      }
+      const picker = load(bar + 'OpenChatPicker.tsx', {
+        ...pickerImports,
+        './use-open-chat-heading': load(bar + 'use-open-chat-heading.ts', pickerImports)
       })
       const context = load(root + 'app-shell/chrome/mobile-chat-slot.ts', { react })
       const { MobileOpenChatPicker } = load(bar + 'MobileOpenChatPicker.tsx', {

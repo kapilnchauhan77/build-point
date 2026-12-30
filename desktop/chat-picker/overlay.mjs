@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 export function prepareChatPicker({ edit, write }) {
   const renderer = 'src/renderer/src/components/'
   const strip = renderer + 'tab-bar/strip/'
-  for (const name of ['OpenChatPicker.tsx', 'open-chat-choices.ts']) {
+  for (const name of ['OpenChatPicker.tsx', 'open-chat-choices.ts', 'use-open-chat-heading.ts']) {
     write(strip + name, readFileSync(new URL(name, import.meta.url), 'utf8'))
   }
   edit(strip + 'tab-bar-surface.tsx', [

@@ -118,6 +118,22 @@ function verifyFirstLoad(stage, settings) {
 }
 
 function verifyIndependentChoices(stage, map) {
+  const reminders = map({
+    claudeManagedAccounts: [{ id: 'old', displayName: 'Sample' }],
+    agentLaunchChoices: { codex: { model: '' } },
+    nativeChatSessionOptions: { gemini: { model: '' } }
+  })
+  assert.deepEqual(reminders.settings, {})
+  assert.deepEqual(reminders.accounts, [{ provider: 'claude', label: 'Sample' }])
+  assert.deepEqual(reminders.providers, [])
+  assert.deepEqual(map({ disabledTuiAgents: ['aider', 'aider', 'missing'] }).providers, ['aider'])
+  assert.deepEqual(map({ nativeChatProviders: { codex: false } }).providers, ['codex'])
+  assert.deepEqual(map({ agentLaunchChoices: { claude: { model: 'opus' } } }).providers, ['claude'])
+  assert.deepEqual(
+    map({ nativeChatSessionOptions: { codex: { model: 'gpt-5.4' } } }).providers,
+    ['codex']
+  )
+
   const { settings } = map({
     agentLaunchChoices: {
       claude: { options: { effort: 'high', fastMode: 'false', permissionMode: 'full-access' } },
@@ -265,7 +281,8 @@ export function verifyPreferences(stage) {
     platforms: { [process.platform]: { 'editor.find': 'Control+F' } }
   })
   assert.equal(JSON.stringify(raw), original)
-  assert.deepEqual(result.providers, ['codex', 'claude'])
+  // The default provider appears first, even if the source also sets its chat surface.
+  assert.deepEqual(result.providers, ['codex', 'aider', 'claude'])
   assert.deepEqual(result.accounts, [
     { provider: 'claude', label: 'Work' },
     { provider: 'codex', label: 'Account 1' }

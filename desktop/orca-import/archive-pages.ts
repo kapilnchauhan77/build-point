@@ -6,6 +6,8 @@ import type {
 } from '#shared/build-point/orca-archive'
 import type Database from '../sqlite/sync-database'
 import type { SqliteRow } from '../sqlite/sqlite-statement'
+import { normalizeAgentSessionConversationName } from '#shared/agent-session/conversation-naming/agent-session-conversation-name'
+import { sliceAtGraphemeCodeUnitLimit } from '#shared/text/surrogate-safe-text-slice'
 import { ImportFailure } from './import-errors'
 
 type ListQuery = Extract<ArchiveQuery, { action: 'list' }>
@@ -22,9 +24,41 @@ function excerpt(text: string, search: string): string {
   return (from ? '…' : '') + slice.replace(/\s+/g, ' ').trim() + (to < source.length ? '…' : '')
 }
 
+// Older one-time imports have the same columns. Use the first dialogue row of
+// this archive only. Never fall through to a later answer, subagent or file.
+function promptPreview(row: SqliteRow | undefined): string | undefined {
+  if (
+    row?.role !== 'user' ||
+    row.author !== '' ||
+    row.part !== 0 ||
+    typeof row.prefix !== 'string'
+  ) {
+    return
+  }
+  const first = row.prefix.trimStart().split(/[\r\n\u2028\u2029]/, 1)[0]
+  const line = normalizeAgentSessionConversationName(first)
+  // Avoid structured wrappers, bot setup, paths and obvious credential-like lines.
+  if (
+    !line ||
+    !/^\p{L}/u.test(line) ||
+    /^(?:Orca:|Build Point:|Previous conversation from )/i.test(line) ||
+    /[=<>@/\\]|[a-z0-9_-]{40}|\b(?:bearer|password|token|secret|api[ _-]?key|private key)\b/i.test(
+      line
+    )
+  ) {
+    return
+  }
+  const short = sliceAtGraphemeCodeUnitLimit(line, 85).trimEnd()
+  return short ? (short.length < line.length ? `${short}…` : short) : undefined
+}
+
 function threadList(db: Store, request: ListQuery): ArchivePage {
   const needle = fold(request.query.trim())
   const rows = db.prepare('SELECT * FROM threads ORDER BY updatedAt DESC, id DESC')
+  // One indexed row per provider-only title. With no search, limit lookups to
+  // the displayed page. A search can also match the normalized preview itself.
+  const opening = db.prepare(`SELECT role, author, part, substr(text, 1, 240) AS prefix
+    FROM messages WHERE thread=? AND role IN ('user','assistant') ORDER BY id LIMIT 1`)
   const results: ImportedThread[] = []
   let offset = request.offset
   // Extend the beginning of a continuation with the tail of the same message.
@@ -49,7 +83,12 @@ function threadList(db: Store, request: ListQuery): ArchivePage {
     const project = String(row.project)
     const provider = String(row.provider)
     const hit = find?.get(id, needle)
-    if (needle && !hit && !fold([title, project, provider].join(' ')).includes(needle)) {
+    const matches = !needle || hit || fold([title, project, provider].join(' ')).includes(needle)
+    const firstPrompt =
+      !row.room && title === provider && (!matches || !offset)
+        ? promptPreview(opening.get(id))
+        : undefined
+    if (!matches && (!firstPrompt || !fold(firstPrompt).includes(needle))) {
       continue
     }
     if (offset > 0) {
@@ -62,6 +101,7 @@ function threadList(db: Store, request: ListQuery): ArchivePage {
     results.push({
       id,
       title,
+      ...(firstPrompt ? { firstPrompt } : {}),
       project,
       provider,
       updatedAt: Number(row.updatedAt),

@@ -10,6 +10,7 @@ export function prepareRoomDock({ edit, write }) {
   copy(guest, "use-guest-viewport.ts");
   copy(guest, "RoomCode.tsx");
   copy(guest, "RoomPrompt.tsx");
+  copy(guest, "room-recipients.ts");
   for (const file of ["ThreadDockMount.tsx", "ThreadDock.tsx", "dock-client.ts"]) {
     copy(renderer + "components/sidebar/threads/", file);
   }
@@ -97,6 +98,10 @@ import { announceShortcutHint } from './build-point-shortcut-hint'`],
 
 function prepareGuestView(edit) {
   edit(guest + "use-guest-room.ts", [
+    ["import { EndedInvitation,", "import { roomRecipients } from './room-recipients'\nimport { EndedInvitation,"],
+    ["            current.online.length === result.online.length &&", `            current.viewer.role === result.viewer.role &&
+            current.viewer.expiresAt === result.viewer.expiresAt &&
+            current.online.length === result.online.length &&`],
     ["  const pending = useRef(client.retry)", `  const pending = useRef(client.retry)
   const submitting = useRef(false)
   const left = useRef(false)`],
@@ -107,12 +112,26 @@ function prepareGuestView(edit) {
 
   const expiresAt = feed?.viewer.expiresAt
   useEffect(() => {
-    if (!expiresAt || ended) return
+    if (!expiresAt || ended) {
+      return
+    }
     const timer = window.setTimeout(leave, Math.max(0, expiresAt - Date.now()))
     return () => window.clearTimeout(timer)
   }, [expiresAt, ended, leave])`],
-    ["    if (sending || ended) {", `    if (submitting.current || sending || ended || left.current || before !== undefined ||
-        feed?.viewer.role !== 'contributor' || feed.page.thread?.readOnly) {`],
+    ["    if (sending || ended) {", `    if (
+      submitting.current ||
+      sending ||
+      ended ||
+      left.current ||
+      offline ||
+      before !== undefined ||
+      feed?.viewer.role !== 'contributor' ||
+      feed.page.thread?.readOnly ||
+      roomRecipients(
+        feed.page,
+        targets.map((id) => ({ id }))
+      ).unavailable
+    ) {`],
     ["    active.current?.abort()\n    const controller", `    submitting.current = true
     active.current?.abort()
     const controller`],
@@ -128,7 +147,7 @@ function prepareGuestView(edit) {
   edit(guest + "RoomGuest.tsx", [
     ["ArrowRight, Bot, Check, Users, Send", "ArrowRight, Bot, Check, Users"],
     ["import {\n  ROOM_TEXT_LIMIT,\n  type RoomLine,\n  type RoomPage\n}", "import type { RoomLine, RoomPage }"],
-    ["import { Textarea } from '@/components/ui/textarea'", "import { RoomPrompt } from './RoomPrompt'"],
+    ["import { Textarea } from '@/components/ui/textarea'", "import { RoomPrompt } from './RoomPrompt'\nimport { roomRecipients, type RoomPick } from './room-recipients'"],
     ["import { RoomText } from './RoomText'", "import { RoomMessage } from './RoomCode'"],
     ["<RoomText text={line.text", "<RoomMessage text={line.text"],
     ["<RoomText text={reply.text} />", "<RoomMessage text={reply.text} streaming={reply.status === 'pending'} />"],
@@ -169,7 +188,7 @@ export function RoomGuest({ client, dock }: { client: RoomClient; dock?: RoomDoc
   useLayoutEffect(() => {
     if (ended) {
       setText('')
-      setTargets([])
+      setPicks([])
       titleChanged?.('Access ended')
     } else if (title) {
       titleChanged?.(\`\${title} · \${guest}\`)
@@ -196,9 +215,22 @@ export function RoomGuest({ client, dock }: { client: RoomClient; dock?: RoomDoc
       </div>
     )`],
     ["  const { viewer, online, page } = feed", "  const { viewer, online } = feed"],
-    ["  const contributor = viewer.role === 'contributor'", "  const contributor = viewer.role === 'contributor' && !page.thread?.readOnly"],
+    ["  const [targets, setTargets] = useState<string[]>(client.retry?.targets ?? [])", `  const [picks, setPicks] = useState<RoomPick[]>(
+    () => client.retry?.targets.map((id) => ({ id })) ?? []
+  )`],
+    [`  const contributor = viewer.role === 'contributor'
+  const agents = page.agents
+  const unavailable = targets.some((id) => !agents.some((agent) => agent.id === id))`, `  const contributor = viewer.role === 'contributor' && !feed.page.thread?.readOnly
+  const { agents, recipients, targets, unavailable } = roomRecipients(feed.page, picks)
+  const setTargets = (ids: string[]) =>
+    setPicks(
+      ids.map(
+        (id) =>
+          picks.find((pick) => pick.id === id) ?? agents.find((agent) => agent.id === id) ?? { id }
+      )
+    )`],
     ["    if (text.trim() && !unavailable && (await post(text.trim(), targets))) {\n      follow.current = true",
-      "    if (contributor && text.trim() && !unavailable && (await post(text.trim(), targets))) {\n      jump()"],
+      "    if (\n      contributor &&\n      !offline &&\n      text.trim() &&\n      !unavailable &&\n      (await post(text.trim(), targets))\n    ) {\n      jump()"],
     ['<main className="flex h-dvh flex-col bg-background text-foreground">', `<section
       className={
         dock
@@ -284,22 +316,45 @@ export function RoomGuest({ client, dock }: { client: RoomClient; dock?: RoomDoc
                     event.currentTarget.form?.requestSubmit()
                   }
                 }}
-              />`, `              {!page.thread && (
-                <AgentPicker
-                  agents={agents}
-                  targets={targets}
-                  setTargets={setTargets}
-                  sending={sending}
-                />
+              />`, `              {unavailable ? (
+                <Button
+                  type="button"
+                  className="justify-self-start"
+                  size="xs"
+                  variant="outline"
+                  disabled={sending}
+                  onClick={() => setPicks([])}
+                >
+                  {t('bots.room.clearSelection', 'Clear selection')}
+                </Button>
+              ) : (
+                !feed.page.thread && (
+                  <AgentPicker
+                    agents={agents}
+                    targets={targets}
+                    setTargets={setTargets}
+                    sending={sending}
+                  />
+                )
               )}
               <RoomPrompt
                 text={text}
                 onChange={setText}
-                agent={page.thread?.agent}
-                asking={targets.length > 0}
+                agent={feed.page.thread?.agent}
+                recipients={recipients}
                 sending={sending}
-                unavailable={unavailable}
+                blocked={offline}
               />`],
+    ["            {name}\n          </Button>", '            <bdi title={name}>{name}</bdi>\n          </Button>'],
+    [`              {unavailable && (
+                <p role="alert" className="text-xs">
+                  {t(
+                    'bots.room.paused',
+                    'An agent is unavailable. Clear your selection and choose again.'
+                  )}
+                </p>
+              )}
+`, ""],
     [`              <div className="flex items-center justify-between gap-3">
                 <p className="text-xs text-muted-foreground">
                   {t('bots.room.context', 'Everyone here, including agents, can read your posts.')}

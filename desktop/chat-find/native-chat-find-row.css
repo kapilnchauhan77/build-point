@@ -1,0 +1,51 @@
+/* Keep the pane actions on the right, above Find when the two sets of buttons cannot share a row. */
+.native-chat-find-row {
+  display: flex;
+  flex: none;
+  flex-flow: row-reverse wrap;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  background: var(--popover);
+}
+
+.native-chat-find-row > .pane-title-bar {
+  position: static;
+  container-type: normal;
+  flex: none;
+  width: max-content;
+  height: auto;
+}
+
+.native-chat-find-row > [data-native-chat-find-bar] {
+  position: static;
+  z-index: auto;
+  flex: 1 1 calc(var(--spacing) * 76);
+  min-width: 0;
+  max-width: none;
+  width: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+/* A translated status must not move the transcript when it replaces the count. */
+.native-chat-find-row > [data-native-chat-find-bar] [aria-live] {
+  max-width: 45%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Even at the last dock fallback, keep a search result above the end fade.
+   The pane actions now have their own space, so the dock can use that inset. */
+[data-native-chat-dock-fit~='transcript']
+  .native-chat-find-row
+  ~ [data-native-chat-dock-transcript] {
+  min-height: calc(var(--native-chat-worker-chip-floor, 0px) + min(28cqh, var(--spacing) * 16));
+}
+
+[data-native-chat-dock-fit~='transcript'] .native-chat-find-row ~ [data-native-chat-dock] {
+  padding-top: 0;
+}
