@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { stagedLoader } from './verify-source.mjs'
+import { verifyManagedTerminal } from '../hooks/verify-managed-terminal.mjs'
 import { verifyAgentDefaults } from '../hooks/verify-agent-defaults.mjs'
 
 async function verifyShortcutNotice(stage) {
@@ -589,6 +590,7 @@ for (const key of [
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 try {
   verifyAgentDefaults(stage)
+  verifyManagedTerminal(stage)
   await verifyShortcutNotice(stage)
   await verify(stage, window)
   console.log('Shared thread dock, live replies, local and remote workspace actions and permissions passed')

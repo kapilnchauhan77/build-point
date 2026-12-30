@@ -1,6 +1,6 @@
 // Additions to the pinned development overlay. Every patch must match exactly once.
 import { readFileSync } from "node:fs";
-import { prepareCliBrand } from "./cli-brand.mjs";
+import { prepareCliBrand, prepareTerminalAlias } from "./cli-brand.mjs";
 import { prepareDesktopSkills } from "./skills/overlay.mjs";
 import { prepareWorkspacePanels } from "./workspace-panels/overlay.mjs";
 import { prepareAgentDefaults } from "./hooks/agent-defaults.mjs";
@@ -13,6 +13,7 @@ const updateHint = "Quit Build Point on both computers and run build-point-updat
 
 export function prepareProduction({ edit, write, read }) {
   prepareCliBrand({ edit });
+  prepareTerminalAlias({ edit });
   const patch = (path, pairs) => edit(main + path + ".ts", pairs);
   // Run before any imported module can capture a sibling terminal's CLI or profile.
   write(main + "startup/build-point-environment.ts", `import { app } from 'electron'

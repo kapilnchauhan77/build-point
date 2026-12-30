@@ -1,3 +1,12 @@
+// Managed terminals can start with no user bin directory on PATH.
+// Keep existing resume and session command names fully compatible.
+export function prepareTerminalAlias({ edit }) {
+  edit('src/main/cli/launchers/linux-terminal-orca-cli-shim.ts', [
+    ['    [aliasPath, ALIAS_SCRIPT]', `    [aliasPath, ALIAS_SCRIPT],
+    [join(shimDir, 'build-point-cli'), ALIAS_SCRIPT]`]
+  ])
+}
+
 // Limit command display changes to local help and Settings. Remote handoffs,
 // compatibility checks and the machine-readable --version stay untouched.
 export function prepareCliBrand({ edit }) {

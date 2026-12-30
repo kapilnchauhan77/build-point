@@ -30,13 +30,13 @@ timeout 220 node desktop/smoke.mjs "$stage/source"
 timeout 40 node desktop/remote/verify-remote.mjs "$stage/source" --staged
 echo 'Preparing the locked desktop dependencies'
 timeout 3600 bash "$here/dependencies.sh"
-timeout 35 node "$stage/project/desktop/dock/verify-renderer.mjs" "$stage/source"
 cd "$stage/source"
 export PATH="$stage:$PWD/node_modules/.bin:$PATH"
-# The handoff verifier imports the compiled process-host package. A fresh
+# The handoff and managed terminal verifiers import the compiled process-host package. A fresh
 # checkout has no dist/ yet because the lockfile install skips all scripts.
 echo 'Building workspace packages before checking CLI and worker handoff'
 timeout 440 pnpm build:packages
+timeout 35 node "$stage/project/desktop/dock/verify-renderer.mjs" "$stage/source"
 timeout 390 node "$here/branding/apply.cjs"
 timeout 100 node "$stage/project/desktop/skills/verify.mjs" "$stage/source" --staged
 echo 'Checking the desktop, renderer and command line'
