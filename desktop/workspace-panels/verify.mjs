@@ -5,6 +5,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { compileFunction } from "node:vm";
+import { verifyQuietStart } from "./quiet-start.mjs";
 import { prepareWorkspacePanels } from "./overlay.mjs";
 
 function checkout(stage, staged) {
@@ -67,7 +68,9 @@ export async function verifyWorkspacePanels(directory, { staged = true } = {}) {
   const project = join(import.meta.dirname, "../..");
   const deps = existsSync(join(project, "node_modules/esbuild/package.json")) ? project : stage;
   const require = createRequire(join(deps, "package.json"));
-  const load = policy(checkout(stage, staged), require("esbuild"));
+  const read = checkout(stage, staged);
+  verifyQuietStart(read, assert);
+  const load = policy(read, require("esbuild"));
   const app = load({ location: { pathname: "/index.html" } });
   const stock = Object.freeze({
     workspaceBoardAvailable: false, skillsPageAvailable: false, showSkillsButton: false,
