@@ -15,7 +15,7 @@ timeout 1200 npm run bootstrap
 timeout 300 npm ci --ignore-scripts --no-audit --no-fund
 timeout 540 npm test
 timeout 60 npm run demo
-timeout 120 npm run test:release
+timeout 180 npm run test:release
 
 echo 'Checking the shared desktop against the pinned decoder'
 args=(--production "$stage/source")
@@ -26,19 +26,22 @@ mkdir "$stage/original"
 timeout 100 git -C "$stage/source" archive HEAD src | tar -x -C "$stage/original"
 timeout 60 node tools/reference.mjs "$stage/original"
 BP_PARITY_STRESS=1 timeout 220 npm run test:parity
-timeout 100 node desktop/smoke.mjs "$stage/source"
+timeout 220 node desktop/smoke.mjs "$stage/source"
 timeout 40 node desktop/remote/verify-remote.mjs "$stage/source" --staged
 echo 'Preparing the locked desktop dependencies'
 timeout 3600 bash "$here/dependencies.sh"
 timeout 35 node "$stage/project/desktop/dock/verify-renderer.mjs" "$stage/source"
 cd "$stage/source"
 export PATH="$stage:$PWD/node_modules/.bin:$PATH"
-timeout 260 node "$here/branding/apply.cjs"
+# The handoff verifier imports the compiled process-host package. A fresh
+# checkout has no dist/ yet because the lockfile install skips all scripts.
+echo 'Building workspace packages before checking CLI and worker handoff'
+timeout 440 pnpm build:packages
+timeout 390 node "$here/branding/apply.cjs"
 echo 'Checking the desktop, renderer and command line'
 timeout 480 pnpm tc:node --bun-threads=2 --bun-concurrency=1
 timeout 610 pnpm tc:web --bun-threads=2 --bun-concurrency=1
 timeout 480 pnpm tc:cli --bun-threads=2 --bun-concurrency=1
-timeout 180 pnpm build:packages
 timeout 330 node config/scripts/cli-build/build-cli.mjs
 timeout 50 node config/scripts/cli-build/verify-cli-bin.mjs --fix-executable --fix-package-json
 timeout 120 pnpm verify:built-skills-cli

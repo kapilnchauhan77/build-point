@@ -225,6 +225,42 @@ def verify_remote_template(target, payload):
     print("Verified remote server template, native targets and mobile page", flush=True)
 
 
+def browser_driver_name():
+    return "agent-browser-darwin-arm64" if MAC else "agent-browser-linux-x64"
+
+
+def verify_workspace_assets(assets):
+    """Check platform-specific features that a working Electron shell can still lack."""
+    driver = browser_driver_name()
+    executables = [driver, "bin/orca-terminal-host", "bin/orca-worktree-cow-clone",
+                   "bin/journal-file-lock", "bin/orca-sidecar"]
+    for name in executables:
+        path = assets / name
+        require(path.is_file() and not path.is_symlink() and os.access(path, os.X_OK),
+                "Missing packaged executable " + name)
+    with tempfile.TemporaryDirectory() as home:
+        result = run(assets / driver, "--version", cwd=home, capture_output=True, text=True,
+                     env={"PATH": "/usr/bin:/bin", "HOME": home, "XDG_CONFIG_HOME": home},
+                     timeout=120 if MAC else 30)
+        require(result.stdout.strip() == "agent-browser 0.45.0", "Unexpected browser driver version")
+    speech = "darwin-arm64-metal" if MAC else "linux-x64-cpu-vulkan"
+    library = "libtranscribe.dylib" if MAC else "libtranscribe.so"
+    files = ["plugins/launch/bundled-plugins.json", "plugins/launch/orca-marketplace.json",
+             "plugins/types/orca-frame.d.ts", "plugins/types/orca-worker.d.ts",
+             "plugins/declarative/orca.d.ts", "node_modules/transcribe-cpp/package.json",
+             f"node_modules/@transcribe-cpp/{speech}/contract.json",
+             f"node_modules/@transcribe-cpp/{speech}/{library}"]
+    if MAC:
+        files.append("node_modules/serve-sim/dist/native/serve-sim-native.node")
+    for name in files:
+        path = assets / name
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size,
+                "Missing packaged resource " + name)
+        if name.endswith(".json"):
+            json.loads(path.read_text())
+    print("Verified browser driver and required terminal, worktree, plugin and speech resources", flush=True)
+
+
 def install_resources(stock, payload, target, meta):
     assets = target / ASSETS
     for name, version in meta["nativeDependencies"].items():
@@ -238,8 +274,8 @@ def install_resources(stock, payload, target, meta):
     for name in ["bin", "node_modules", "ripgrep", "skills", "skill-data", "plugins",
                  "native-chat-visuals", "relay"]:
         copy_item(stock / name, assets / name)
-    for file in stock.glob("agent-browser-*"):
-        copy_item(file, assets / file.name)
+    driver = browser_driver_name()
+    copy_item(stock / driver, assets / driver)
     if MAC:
         for name in ["orca-provider-exec", "orca-keyboard-layout",
                      "orca-process-footprint", "orca-process-query", "orca-socket-owner"]:
@@ -485,6 +521,7 @@ def assemble(stage, revision, payload_hash, peer, pairing):
         sign_mac(target, payload, metadata["version"], peer)
     else:
         copy_item(payload / "linux-icon.png", target / "build-point.png")
+    verify_workspace_assets(target / ASSETS)
     verify_remote_template(target, payload)
     probe(target)
     probe_cli(target, metadata["version"])

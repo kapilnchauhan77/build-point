@@ -60,6 +60,27 @@ class NativeTests(unittest.TestCase):
             self.assertEqual((contents / "MacOS" / exe).read_text(),
                              "from local build" if suffix == ".computer-use" else "from donor")
 
+    def test_workspace_assets_fail_closed_if_browser_unavailable_or_wrong_version(self):
+        (self.root / "bin").mkdir()
+        for mac, expected in [(True, "agent-browser-darwin-arm64"), (False, "agent-browser-linux-x64")]:
+            with patch.object(native, "MAC", mac):
+                self.assertEqual(native.browser_driver_name(), expected)
+                for helper in ["bin/orca-terminal-host", "bin/orca-worktree-cow-clone",
+                               "bin/journal-file-lock", "bin/orca-sidecar"]:
+                    (self.root / helper).touch(mode=0o700)
+                path = self.root / expected
+                with self.assertRaisesRegex(ValueError, expected):
+                    native.verify_workspace_assets(self.root)
+                path.write_text("#!/bin/sh\necho 'agent-browser 0.1.0'\n")
+                with self.assertRaisesRegex(ValueError, expected):
+                    native.verify_workspace_assets(self.root)
+                path.chmod(0o700)
+                with self.assertRaisesRegex(ValueError, "driver version"):
+                    native.verify_workspace_assets(self.root)
+                path.write_text("#!/bin/sh\necho 'agent-browser 0.45.0'\n")
+                with self.assertRaisesRegex(ValueError, "bundled-plugins.json"):
+                    native.verify_workspace_assets(self.root)
+
     def remote_fixture(self):
         stock, payload, assets = [self.root / name for name in ("stock", "payload", "assets")]
         stage = stock / "orcad-template"
