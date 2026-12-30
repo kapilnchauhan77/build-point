@@ -245,7 +245,8 @@ class NativeTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_cli_checks_the_actual_bundled_identity(self):
-        for mac, name in [(True, "build-point-cli"), (False, "orca-ide")]:
+        for mac in (True, False):
+            name = "build-point-cli"
             with self.subTest(mac=mac), patch.object(native, "MAC", mac):
                 binary = self.root / native.ASSETS / "bin" / name
                 binary.parent.mkdir(parents=True, exist_ok=True)

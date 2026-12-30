@@ -25,7 +25,13 @@ The default guest view opens inside your own workspace. The app keeps the invita
 
 See the [collaboration guide](collaboration.md) for what streams, how to edit a project together and how to check a link’s scope.
 
+## Workspace panels
+
+In 0.7.2, open **Skills** to browse installed skills and **Workspace Board** to see activity across workspaces. A new profile includes a Skills shortcut. Existing profiles keep their current shortcuts. Use **Customize** to change them. Search Settings for **Agent Dashboard** to enable its experimental window.
+
 ## Agent settings
+
+New profiles from 0.7.2 use the provider’s permission settings and leave automatic folder trust off. Check **Settings → Agents** before you share. An existing profile can still have **Full access** selected. Check the active chat and provider configuration too. A contributor can ask an agent to run tools with the host’s permissions.
 
 Built-in chats can run without terminal hooks. From 0.7.1, **Settings → Agents → Terminal agent integration → Set up** lets a local desktop user opt in. Read the confirmation before enabling it. After a full restart, Build Point can manage hooks in your agent accounts. Other terminals and apps can use the same provider configuration. Use separate provider profiles if you want independent settings.
 

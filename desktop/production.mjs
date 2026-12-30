@@ -2,6 +2,8 @@
 import { readFileSync } from "node:fs";
 import { prepareCliBrand } from "./cli-brand.mjs";
 import { prepareDesktopSkills } from "./skills/overlay.mjs";
+import { prepareWorkspacePanels } from "./workspace-panels/overlay.mjs";
+import { prepareAgentDefaults } from "./hooks/agent-defaults.mjs";
 import { prepareTerminalIntegration } from "./hooks/overlay.mjs";
 import { prepareMacHelpers } from "./release/mac-helpers.mjs";
 import { prepareThreadSharing } from "./threads/overlay.mjs";
@@ -354,5 +356,7 @@ import { joinSharedRoom } from './share-room'`],
   prepareThreadSharing({ edit, write });
   prepareMacHelpers({ edit, read, write });
   prepareTerminalIntegration({ edit, write });
+  prepareAgentDefaults({ edit, write });
   prepareDesktopSkills({ edit, read, write });
+  prepareWorkspacePanels({ edit, read, write });
 }

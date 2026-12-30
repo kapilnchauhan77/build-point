@@ -163,6 +163,8 @@ export async function verifyThreadUI(stage) {
   profile = "owner";
   assert.equal(find(sharing(), "RoomLinks"), undefined);
 
+  let settings = { agentPermissionDefault: "full-access" };
+  api.useAppStoreKey = (key, select) => key === "settings" ? select(settings) : profile;
   const origin = "http://127.0.0.1:16772";
   for (const project of [chat, term]) {
     const calls = [];
@@ -179,7 +181,14 @@ export async function verifyThreadUI(stage) {
     const role = project === chat ? "contributor" : "viewer";
     const choose = find(form, "Select", "viewer");
     assert.equal(choose.disabled, project === term);
+    assert(!JSON.stringify(form).includes("Full access is enabled"));
     choose.onValueChange("contributor"); // Even a forged change cannot elevate a terminal viewer.
+    const warns = () => JSON.stringify(render()).includes("Full access is enabled");
+    assert.equal(warns(), project === chat);
+    settings = { agentPermissionDefault: "own" };
+    assert.equal(warns(), false);
+    settings = { ...settings, agentPermissionOverrides: { claude: "full-access" } };
+    assert.equal(warns(), project === chat);
     find(form, "Select", "24").onValueChange("1");
     find(form, "Input").onChange({ target: { value: "Guest" } });
     result.invitation = `${origin}/web-index.html?room=guest#synthetic`;

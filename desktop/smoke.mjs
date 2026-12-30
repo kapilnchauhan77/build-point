@@ -519,6 +519,8 @@ if (app.buildPointProduction) {
   await verifyThreadUI(stage);
   const { verifyDesktopSkills } = await import("./skills/verify.mjs");
   await verifyDesktopSkills(stage);
+  const { verifyWorkspacePanels } = await import("./workspace-panels/verify.mjs");
+  await verifyWorkspacePanels(stage);
   const { verifyTerminalConsent } = await import("./hooks/verify-consent.mjs");
   await verifyTerminalConsent(isolatedModule);
   verifyLockTemp();

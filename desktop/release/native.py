@@ -344,8 +344,9 @@ def install_resources(stock, payload, target, meta):
                         "export ORCA_DISABLE_BUN_AOT_RUNTIME=1\n"
                         'export ORCA_USER_DATA_PATH="' + profile + '"\n' + rest)
     launcher.chmod(0o755)
-    if MAC:
-        copy_item(launcher, launcher.with_name("build-point-cli"))
+    # Keep the provider-compatible internal name. Managed terminals may only
+    # have the bundle on PATH, without the standalone user launcher.
+    copy_item(launcher, launcher.with_name("build-point-cli"))
 
 
 def sign_mac_frameworks(frameworks):
@@ -506,7 +507,7 @@ term.onExit(({ exitCode }) => {
 
 
 def probe_cli(target, version):
-    cli = target / ASSETS / "bin" / ("build-point-cli" if MAC else "orca-ide")
+    cli = target / ASSETS / "bin" / "build-point-cli"
     with tempfile.TemporaryDirectory() as directory:
         env = {"HOME": directory, "PATH": "/usr/bin:/bin", "ORCA_BACKGROUND_LAUNCH": "1",
                "XDG_CONFIG_HOME": directory, "ORCA_CLI_COMMAND": "/usr/bin/false"}
