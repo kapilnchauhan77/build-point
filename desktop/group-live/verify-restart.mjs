@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { basename, resolve } from 'node:path'
 import { setImmediate as tick } from 'node:timers/promises'
 import { compileFunction } from 'node:vm'
+import { verifyContinuations } from './verify-continuations.mjs'
 import { prepareGroupRestart } from './restart.mjs'
 
 const original = resolve(process.argv[2])
@@ -20,7 +21,13 @@ prepareGroupRestart({
       text = text.replace(before, () => after)
     }
     if (process.argv[3]) {
-      assert.equal(readFileSync(resolve(root, file), 'utf8'), text, file)
+      const staged = readFileSync(resolve(root, file), 'utf8')
+      if (file.endsWith('/BotGroupChat.tsx')) {
+        // The thread-sharing and delivery overlays also edit this file.
+        for (const [, after] of replacements) assert.equal(staged.split(after).length, 2, file)
+      } else {
+        assert.equal(staged, text, file)
+      }
     }
     patched.set(file, text)
   }
@@ -41,7 +48,9 @@ function execute(file) {
   const compiled = ts.transpileModule(source, {
     fileName: file,
     reportDiagnostics: true,
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX
+    }
   })
   assert.deepEqual(compiled.diagnostics, [], file)
   const output = {}
@@ -59,7 +68,10 @@ execute(wire + 'delivery/structured-agent-session-queued-messages.ts')
 const { wireStructuredAgentSessionQueuedMessages } = execute(
   wire + 'delivery/structured-agent-session-queued-wiring.ts'
 )
-const { noteContinuationOutcome } = execute(
+execute('src/shared/validation/plain-record.ts')
+execute('src/shared/agent-session/failures/agent-session-failure.ts')
+execute(wire + 'recovery/structured-agent-session-restart-retry-wave.ts')
+const { noteContinuationOutcome, settledVerdict, verdictOf } = execute(
   wire + 'recovery/structured-agent-session-continuation-verdict.ts'
 )
 const { botChatHostDeps } = execute('src/main/runtime/session-tabs/chat/bot-chat-host-deps.ts')
@@ -139,8 +151,38 @@ for (const late of [false, true]) {
   await checkLaunch({ automatic: true, continued: [member, other], expected: [member, other], late })
 }
 
+// One provider acknowledges. The other remains pending, unconfirmed or refused.
+// Exercise both seat orders and a dispatch that resolves after the first read.
+execute('src/shared/concurrency/map-with-concurrency.ts')
+const { continueStructuredAgentSessionsAtLaunch } = execute(
+  'src/main/runtime/agent-session/lifecycle/structured-agent-session-launch-continuation.ts'
+)
+for (const [dispatchState, expectedVerdict] of [
+  ['accepted', 'continued'], ['rejected', 'refused'], ['pending', 'pending'], ['unknown', 'unknown']
+]) {
+  const delayed = await settledVerdict({
+    awaitSettlement: async () => ({ dispatchState: 'unknown' }),
+    awaitDispatched: async () => ({ dispatchState })
+  }, other, 'delayed', { dispatchState: 'pending' })
+  assert.equal(delayed.outcome, expectedVerdict)
+  const first = verdictOf(member, {
+    dispatchState: dispatchState === 'accepted' ? 'unknown' : 'accepted'
+  })
+  const result = await continueStructuredAgentSessionsAtLaunch({
+    store: { listHeldSessionIds: () => [] },
+    startedAt: 2, previousRunStartedAt: async () => 1, resumeWorkOnRestart: () => true,
+    restartResume: {
+      list: async () => [], listFailures: async () => [], passOverAutomatic: async () => {},
+      continueAfterRestart: async () => ({ continued: [first, delayed] })
+    }
+  })
+  const expected = dispatchState === 'accepted' ? [other] : [member]
+  await checkLaunch({ ...result, expected })
+  await checkLaunch({ ...result, expected, late: true })
+}
+
 for (const sessionId of [member, single]) {
-  for (const outcome of ['continued', 'refused', 'unconfirmed']) {
+  for (const outcome of ['continued', 'refused', 'pending', 'unknown']) {
     const released = []
     const notes = []
     await noteContinuationOutcome({
@@ -154,4 +196,5 @@ for (const sessionId of [member, single]) {
     assert.ok(notes[0][1]?.length)
   }
 }
-console.log('Group restart checks passed for early and late queues, restoration retry and individual outcomes.')
+await verifyContinuations(execute, imports)
+console.log('Group restart checks passed for early and late queues, mixed verdicts and recovery controls.')

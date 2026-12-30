@@ -36,4 +36,40 @@ import { AGENT_JOURNAL_THREAD_SCOPE }`],
       await deps.liftRestartHold(sessionId)
     }`]
   ])
+
+  const groups = 'src/renderer/src/components/bots/groups/'
+  edit(groups + 'BotGroupChat.tsx', [
+    [`<BotGroupContinuations
+              group={group}
+              threadId={threadId}`,
+      `<BotGroupContinuations
+              group={group}
+              localBots={localBots}
+              threadId={threadId}`]
+  ])
+  edit(groups + 'BotGroupContinuations.tsx', [
+    ["import type { BotGroup,", "import type { Bot } from '#shared/bot-types'\nimport type { BotGroup,"],
+    ['  group,\n  threadId,', '  group,\n  localBots,\n  threadId,'],
+    ['  group: BotGroup\n', '  group: BotGroup\n  localBots: readonly Bot[]\n'],
+    [`    const queue = session?.queuedMessages
+    if (queue?.pause && queue.queueCapable) {
+      const name =
+        messages
+          .findLast((entry) => entry.turns.some((turn) => turn.sessionId === sessionId))
+          ?.turns.find((turn) => turn.sessionId === sessionId)?.botName ?? botId`,
+      `    // A saved interruption can arrive before the live queue on a cold read.
+    // Check each seat separately. Its paused queue can predate the loaded page.
+    if (!session?.readCurrent || session.status !== 'ready') {
+      return []
+    }
+    const bot = localBots.find((entry) => entry.id === botId && entry.hostId === group.hostId)
+    if (!bot) {
+      return []
+    }
+    const { name } = bot
+    const queue = session.queuedMessages
+    if (queue.pause && queue.queueCapable) {`],
+    ['session?.isWorking || queue?.cards.length', 'session.isWorking || queue.cards.length'],
+    ['{ name: turn.botName }', '{ name }']
+  ])
 }
