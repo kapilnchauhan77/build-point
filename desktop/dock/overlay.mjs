@@ -127,7 +127,7 @@ function prepareGuestView(edit) {
   ]);
   edit(guest + "RoomGuest.tsx", [
     ["ArrowRight, Bot, Check, Users, Send", "ArrowRight, Bot, Check, Users"],
-    ["  ROOM_TEXT_LIMIT,\n", ""],
+    ["import {\n  ROOM_TEXT_LIMIT,\n  type RoomLine,\n  type RoomPage\n}", "import type { RoomLine, RoomPage }"],
     ["import { Textarea } from '@/components/ui/textarea'", "import { RoomPrompt } from './RoomPrompt'"],
     ["import { RoomText } from './RoomText'", "import { RoomMessage } from './RoomCode'"],
     ["<RoomText text={line.text", "<RoomMessage text={line.text"],
@@ -159,7 +159,10 @@ export function RoomGuest({ client, dock }: { client: RoomClient; dock?: RoomDoc
     if (element && follow.current) {
       element.scrollTop = element.scrollHeight
     }
-  }, [feed?.page])`, `  const { viewport, page, onScroll, reviewing, jump } = useGuestViewport(feed?.page, dock?.active ?? true)
+  }, [feed?.page])`, `  const { viewport, page, onScroll, reviewing, jump } = useGuestViewport(
+    feed?.page,
+    dock?.active ?? true
+  )
   const titleChanged = dock?.titleChanged
   const title = page?.title
   const guest = feed?.viewer.name
@@ -169,7 +172,7 @@ export function RoomGuest({ client, dock }: { client: RoomClient; dock?: RoomDoc
       setTargets([])
       titleChanged?.('Access ended')
     } else if (title) {
-      titleChanged?.(title + ' · ' + guest)
+      titleChanged?.(\`\${title} · \${guest}\`)
     }
   }, [title, guest, titleChanged, ended])
   const exit = () => {
@@ -178,24 +181,36 @@ export function RoomGuest({ client, dock }: { client: RoomClient; dock?: RoomDoc
   }`],
     ["  if (!feed || ended) {", "  if (!feed || !page || ended) {"],
     ['<main className="grid min-h-dvh place-items-center bg-background p-6 text-center text-sm text-foreground">',
-      `<div className={dock
-        ? 'flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm'
-        : 'grid min-h-dvh place-items-center bg-background p-6 text-center text-sm text-foreground'}>`],
-    ["      </main>\n    )", `        {dock && <Button type="button" variant="ghost" size="sm" onClick={exit}>
-          {ended ? 'Close' : t('bots.room.leave', 'Leave')}
-        </Button>}
+      `<div
+        className={
+          dock
+            ? 'flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm'
+            : 'grid min-h-dvh place-items-center bg-background p-6 text-center text-sm text-foreground'
+        }
+      >`],
+    ["      </main>\n    )", `        {dock && (
+          <Button type="button" variant="ghost" size="sm" onClick={exit}>
+            {ended ? 'Close' : t('bots.room.leave', 'Leave')}
+          </Button>
+        )}
       </div>
     )`],
     ["  const { viewer, online, page } = feed", "  const { viewer, online } = feed"],
     ["  const contributor = viewer.role === 'contributor'", "  const contributor = viewer.role === 'contributor' && !page.thread?.readOnly"],
     ["    if (text.trim() && !unavailable && (await post(text.trim(), targets))) {\n      follow.current = true",
       "    if (contributor && text.trim() && !unavailable && (await post(text.trim(), targets))) {\n      jump()"],
-    ['<main className="flex h-dvh flex-col bg-background text-foreground">', `<section className={dock
-      ? 'flex min-h-0 flex-1 flex-col bg-background text-foreground'
-      : 'flex h-dvh flex-col bg-background text-foreground'}>`],
+    ['<main className="flex h-dvh flex-col bg-background text-foreground">', `<section
+      className={
+        dock
+          ? 'flex min-h-0 flex-1 flex-col bg-background text-foreground'
+          : 'flex h-dvh flex-col bg-background text-foreground'
+      }
+    >`],
     ["    </main>\n  )", "    </section>\n  )"],
     ['<h1 className="truncate text-sm font-semibold">{page.title}</h1>',
-      '<h1 className="truncate text-sm font-semibold"><bdi>{page.title}</bdi></h1>'],
+      `<h1 className="truncate text-sm font-semibold">
+              <bdi>{page.title}</bdi>
+            </h1>`],
     ['<Button variant="ghost" size="sm" onClick={leave}>', '<Button variant="ghost" size="sm" onClick={exit}>'],
     [`        onScroll={(event) => {
           const el = event.currentTarget
@@ -206,8 +221,17 @@ export function RoomGuest({ client, dock }: { client: RoomClient; dock?: RoomDoc
     ['              size="sm"\n              onClick={() => {',
       '              size="sm"\n              disabled={sending}\n              onClick={() => {'],
     ['                follow.current = true\n                setBefore(undefined)', '                jump()\n                setBefore(undefined)'],
-    ["{page.thread?.working && !before && (", `{page.thread?.working && !before &&
-            !page.lines.some((line) => line.replies.some((reply) => reply.status === 'pending' && reply.text)) && (`],
+    [`          {page.thread?.working && !before && (
+            <p className="text-xs text-muted-foreground" role="status">{page.thread.agent} is working…</p>
+          )}`, `          {page.thread?.working &&
+            !before &&
+            !page.lines.some((line) =>
+              line.replies.some((reply) => reply.status === 'pending' && reply.text)
+            ) && (
+              <p className="text-xs text-muted-foreground" role="status">
+                {page.thread.agent} is working…
+              </p>
+            )}`],
     ['      <footer className="border-t border-border pb-[env(safe-area-inset-bottom)]">', `      {reviewing && !before && (
         <Button type="button" variant="outline" size="xs" className="mx-auto my-1" onClick={jump}>
           Jump to latest
@@ -218,9 +242,15 @@ export function RoomGuest({ client, dock }: { client: RoomClient; dock?: RoomDoc
     ['              className="grid gap-2"', '              className="grid grid-cols-1 gap-2"'],
     ['<div className="mx-auto flex max-w-3xl items-center gap-3 px-4 py-3">', '<div className="mx-auto flex max-w-3xl items-center gap-2 px-3 py-2">'],
     ['<div className="mx-auto max-w-3xl space-y-6 px-4 py-5">', '<div className="mx-auto max-w-3xl space-y-5 px-4 py-4">'],
-    ['<span className="ml-auto truncate">', '<span className="ml-auto truncate" title={new Date(viewer.expiresAt).toLocaleString(locale)}>'],
+    ['<span className="ml-auto truncate">', `<span
+              className="ml-auto truncate"
+              title={new Date(viewer.expiresAt).toLocaleString(locale)}
+            >`],
     ['date: new Date(viewer.expiresAt).toLocaleString(locale)', `date: new Date(viewer.expiresAt).toLocaleString(locale, {
-                  month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'
+                  month: 'short',
+                  day: 'numeric',
+                  hour: 'numeric',
+                  minute: '2-digit'
                 })`],
     [`              {page.thread ? (
                 <p className="text-xs text-muted-foreground">Messages go to {page.thread.agent} in this thread.</p>
@@ -255,7 +285,12 @@ export function RoomGuest({ client, dock }: { client: RoomClient; dock?: RoomDoc
                   }
                 }}
               />`, `              {!page.thread && (
-                <AgentPicker agents={agents} targets={targets} setTargets={setTargets} sending={sending} />
+                <AgentPicker
+                  agents={agents}
+                  targets={targets}
+                  setTargets={setTargets}
+                  sending={sending}
+                />
               )}
               <RoomPrompt
                 text={text}

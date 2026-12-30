@@ -42,10 +42,16 @@ function loadSources(stage, require) {
   for (const path of files.keys()) transform(path)
   const source = read(strip + 'tab-bar-surface.tsx')
   assert(
-    source.includes('workspaceActions && window.buildPointRooms && props.onActivateAgentSession')
+    source.replace(/\s+/g, ' ').includes(
+      'workspaceActions && window.buildPointRooms && props.onActivateAgentSession'
+    )
   )
   assert(source.includes('activate={itemActions.activateAgentSession}'))
-  assert(source.includes('!props.terminalOnly && !bot && !botGroup && !sharedBot'))
+  assert(source.replace(/\s+/g, ' ').includes('!props.terminalOnly && !bot && !botGroup && !sharedBot'))
+  assert(source.replace(/\s+/g, ' ').includes(
+    'workspaceActions && !window.buildPointRooms && props.onActivateAgentSession && ' +
+    'worktreeId !== FLOATING_TERMINAL_WORKTREE_ID && isWebClientLocation() ? ( <MobileOpenChatPicker'
+  ))
   assert(source.includes('worktreeId !== FLOATING_TERMINAL_WORKTREE_ID'))
   assert(
     !/ipcRenderer|sendMessage|openSession|draft|startSession|newTab/i.test(

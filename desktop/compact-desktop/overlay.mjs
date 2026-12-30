@@ -10,6 +10,13 @@ export function prepareCompactDesktop({ edit, write, read }) {
     write(chrome + file, readFileSync(new URL(file, import.meta.url), "utf8"));
   }
 
+  // Keep the first browser preview clear. The annotation button still offers
+  // the tooltip, palette and context menu. Don't consume a profile hint.
+  edit(root + "components/browser-pane/assemble-chrome/toolbar/browser-annotate-tool-button.tsx", [
+    ["  const { showHint, dismissHint } = useMarkupDrawHintState(\n    markup.canShowDiscoveryHint,\n    !markup.disabled && !markup.active\n  )",
+      "  const { showHint, dismissHint } = useMarkupDrawHintState(\n    false,\n    !markup.disabled && !markup.active\n  )"],
+  ]);
+
   edit(chrome + "compact-web-state.ts", [
     ["  return { snapshot, subscribe, toggle, close }", `  function setMedia(next: MediaQueryList): void {
     const wasCompact = media?.matches

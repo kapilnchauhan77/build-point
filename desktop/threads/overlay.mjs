@@ -109,8 +109,31 @@ import { discoverStoredBotGroups }`],
       "AbortSignal.timeout(globalThis.navigator?.userAgent?.includes('BuildPointRoom/1') ? 55_000 : 15_000)"],
   ]);
   edit(`${guest  }RoomGuest.tsx`, [
-    ["            <time\n              className=", "            {line.at > 0 && Number.isFinite(at.getTime()) && <time\n              className="],
-    ["            </time>", "            </time>}"],
+    [`            <time
+              className="text-xs text-muted-foreground"
+              dateTime={at.toISOString()}
+              title={at.toLocaleString(locale)}
+            >
+              {at.toLocaleString(locale, {
+                month: 'short',
+                day: 'numeric',
+                hour: 'numeric',
+                minute: '2-digit'
+              })}
+            </time>`, `            {line.at > 0 && Number.isFinite(at.getTime()) && (
+              <time
+                className="text-xs text-muted-foreground"
+                dateTime={at.toISOString()}
+                title={at.toLocaleString(locale)}
+              >
+                {at.toLocaleString(locale, {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: 'numeric',
+                  minute: '2-digit'
+                })}
+              </time>
+            )}`],
     ["          {page.lines.length === 0 && (", `          {page.thread?.limited && !page.before && (
             <p className="text-xs text-muted-foreground">Showing recent messages only.</p>
           )}
@@ -126,7 +149,15 @@ import { discoverStoredBotGroups }`],
                 agents={agents}`],
     ["                sending={sending}\n              />", "                sending={sending}\n              />}"],
     ["                  targets.length\n                    ? t('bots.room.prompt',", "                  page.thread ? 'Message this thread…' : targets.length\n                    ? t('bots.room.prompt',"],
-    ["              {t(\n                'bots.room.readOnly',", "              {page.thread?.readOnly ? 'This terminal transcript is view-only.' : t(\n                'bots.room.readOnly',"],
+    [`              {t(
+                'bots.room.readOnly',
+                'Read-only access. Ask the host for a contributor link to post.'
+              )}`, `              {page.thread?.readOnly
+                ? 'This terminal transcript is view-only.'
+                : t(
+                    'bots.room.readOnly',
+                    'Read-only access. Ask the host for a contributor link to post.'
+                  )}`],
   ]);
   prepareThreadUI({ edit, write });
 }

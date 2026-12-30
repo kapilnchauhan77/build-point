@@ -15,7 +15,7 @@ export function prepareQuoteSelection({ edit, read, write }) {
   ) {
     throw new Error('Review open chat selection before wiring editor quotes')
   }
-  for (const name of ['editor-quote.ts', 'editor-quote-destination.ts', 'EditorQuoteTargets.tsx']) {
+  for (const name of ['draft-tabs.ts', 'editor-quote.ts', 'editor-quote-destination.ts', 'EditorQuoteTargets.tsx', 'PromptDraftMenu.tsx', 'use-prompt-selection.ts']) {
     write(quotes + name, readFileSync(new URL(name, import.meta.url), 'utf8'))
   }
   edit(editor + 'monaco/use-monaco-editor-mount.ts', [
@@ -181,16 +181,21 @@ import { registerEditorQuoteDestination } from './selection-quotes/editor-quote-
   edit(chat + 'pane/actions/reply-code-edit.ts', [
     [
       '  language: string\n): MarkdownTextEdit',
-      '  language: string,\n  quote = false\n): MarkdownTextEdit'
+      "  language: string,\n  quote: boolean | 'copy' = false\n): MarkdownTextEdit"
+    ],
+    [
+      '  const code = withoutRenderedCodeNewline(toLfPastedText(rendered))',
+      "  const code = quote === 'copy' ? rendered : withoutRenderedCodeNewline(toLfPastedText(rendered))"
     ],
     [
       '    !code.trim() ||',
       `    !code.trim() ||
-    (quote && code.split('\\n').some((line) => line && !line.startsWith('>'))) ||`
+    (quote === 'copy' && (draft.length + code.length + 2 > 64 * 1024 || !code.isWellFormed() || /[\\r\\u2028\\u2029]|^\\s*[/!$]/u.test(code))) ||
+    (quote === true && code.split('\\n').some((line) => line && !line.startsWith('>'))) ||`
     ],
     [
       "  const text = gap + fence + tag + '\\n' + code + '\\n' + fence + '\\n'",
-      '  const text = quote ? `${gap}${code}\\n` : `${gap}${fence}${tag}\\n${code}\\n${fence}\\n`'
+      '  const text = quote === \'copy\' ? gap + code : quote ? `${gap}${code}\\n` : `${gap}${fence}${tag}\\n${code}\\n${fence}\\n`'
     ]
   ])
   edit(renderer + 'store/native-chat/mounted-composers/native-chat-composer-handle.ts', [
@@ -198,16 +203,87 @@ import { registerEditorQuoteDestination } from './selection-quotes/editor-quote-
       "  notesBlocked?: () => 'unavailable'",
       "  notesBlocked?: (content?: 'text') => 'unavailable'"
     ],
-    ["    mode: 'check' | 'append'", "    mode: 'check' | 'append' | 'quote'"]
+    ["    mode: 'check' | 'append'", "    mode: 'check' | 'append' | 'quote' | 'copy'"]
   ])
   edit(chat + 'composer/editor/use-native-chat-composer-handle.ts', [
     [
       '      const edit = replyCodeEdit(draft.text, rendered, language)',
-      "      const edit = replyCodeEdit(draft.text, rendered, language, mode === 'quote')"
+      "      const edit = replyCodeEdit(draft.text, rendered, language, mode === 'copy' ? 'copy' : mode === 'quote')"
     ],
     [
       "(mode === 'append' && input.applyTextEdit(edit))",
-      "((mode === 'append' || mode === 'quote') && input.applyTextEdit(edit))"
+      "((mode === 'append' || mode === 'quote' || mode === 'copy') && input.applyTextEdit(edit))"
+    ]
+  ])
+  edit(chat + 'composer/editor/native-chat-composer-input.ts', [
+    ['  positionFileDrop?:', '  selectedPlainText?: () => string | null\n  positionFileDrop?:']
+  ])
+  edit(chat + 'composer/editor/native-chat-prompt-input-adapter.ts', [
+    [
+      '    get selectionStart() {',
+      `    selectedPlainText: () => {
+      if (isNativeChatComposerEditorDisposed(editor) || !editor.isEditable) {
+        return null
+      }
+      const {
+        doc,
+        selection: { from, to }
+      } = editor.state
+      if (from >= to || to - from > 33 * 1024) {
+        return null
+      }
+      // Never expand chips, file references, skills or staged pastes into a different chat.
+      let plain = true
+      doc.nodesBetween(from, to, (node) => {
+        if (node.isLeaf && !node.isText) {
+          plain = false
+        }
+      })
+      return plain ? doc.textBetween(from, to, '\\n') : null
+    },
+    get selectionStart() {`
+    ]
+  ])
+  const field = chat + 'composer/editor/NativeChatComposerField.tsx'
+  const params = read(field).match(
+    /export function NativeChatComposerField\(\{\n((?:  [^\n]+\n)+)\}: NativeChatComposerFieldProps\): React.JSX.Element \{/
+  )
+  if (!params || params[1].split('  onTextareaSelect,\n').length !== 2) {
+    throw new Error('Review composer props before wiring prompt selection')
+  }
+  const names = params[1].replace('  onTextareaSelect,\n', '').replace(/^  /gm, '    ')
+  edit(field, [
+    [
+      'import type { NativeChatComposerFieldProps }',
+      "import { usePromptSelection } from '../../selection-quotes/use-prompt-selection'\nimport type { NativeChatComposerFieldProps }"
+    ],
+    [
+      params[0],
+      'export function NativeChatComposerField(props: NativeChatComposerFieldProps): React.JSX.Element {\n  const {\n' +
+        names + '  } = props'
+    ],
+    [
+      '  const editorSelect = useLatestHandler(onTextareaSelect)',
+      '  const { editorSelect, readSelection } = usePromptSelection(props)'
+    ],
+    [
+      '                <NativeChatComposerActions\n',
+      '                <NativeChatComposerActions\n                  readSelection={readSelection}\n'
+    ]
+  ])
+  edit(chat + 'composer/controls/NativeChatComposerActions.tsx', [
+    [
+      'import { NativeChatAttachButton }',
+      "import { PromptDraftMenu, type ReadPromptSelection } from '../../selection-quotes/PromptDraftMenu'\nimport { NativeChatAttachButton }"
+    ],
+    ['  attachDisabled: boolean', '  readSelection?: ReadPromptSelection\n  attachDisabled: boolean'],
+    ['  editSession,\n  attachDisabled,', '  editSession,\n  readSelection,\n  attachDisabled,'],
+    [
+      "    { id: 'attach', priority: 6, content: attach },",
+      `    { id: 'attach', priority: 6, content: attach },
+    ...(readSelection
+      ? [{ id: 'copy-selection', content: <PromptDraftMenu read={readSelection} /> }]
+      : []),`
     ]
   ])
 }

@@ -84,6 +84,10 @@ export async function verifyCompactDesktop(directory, { staged = true } = {}) {
   const deps = existsSync(join(project, "node_modules/esbuild/package.json")) ? project : stage;
   const esbuild = createRequire(join(deps, "package.json"))("esbuild");
   const read = source(stage, staged, esbuild);
+  const annotate = read("components/browser-pane/assemble-chrome/toolbar/browser-annotate-tool-button.tsx");
+  assert.match(annotate, /useMarkupDrawHintState\(\s*false,/, "The first preview should not be covered by a Draw hint");
+  assert(annotate.includes("Annotate, grab or draw") && annotate.includes("Draw on screenshot"));
+  assert(annotate.includes("markup.onToggle()") && annotate.includes("onContextMenu="));
   const api = controllers(read, esbuild);
   const tile = viewport(545);
   assert(api.binds({ ...tile, location: { pathname: "/index.html" } }));

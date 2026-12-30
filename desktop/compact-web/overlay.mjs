@@ -32,9 +32,13 @@ export function prepareCompactWeb({ edit, write, read }) {
             <div className="titlebar">{titlebarMainStrip}</div>
           ) : null}
           {!compact && !layout.leftTitlebarChromeLayout.shouldMount ? (`],
-    ['data-shell-card-slot="">', 'data-shell-card-slot="" inert={hasDrawer || undefined}>'],
+    ['            <div className="flex flex-1 min-w-0 min-h-0 overflow-clip" data-shell-card-slot="">', `            <div
+              className="flex flex-1 min-w-0 min-h-0 overflow-clip"
+              data-shell-card-slot=""
+              inert={hasDrawer || undefined}
+            >`],
     ["{showsFloatingRightSidebarToggle(layout) && (", "{!compact && showsFloatingRightSidebarToggle(layout) && ("],
-    ["{floatingWorkspace.showToggleButton &&", "{!hasDrawer && floatingWorkspace.showToggleButton &&"],
+    ["{floatingWorkspace.showToggleButton &&", "{!hasDrawer &&\n        floatingWorkspace.showToggleButton &&"],
   ], "import { CompactWebToolbar, CompactWebBackdrop, compactWebChrome } from './chrome/CompactWebToolbar'\n");
 
   patch(chrome + "use-app-chrome-layout.ts", "useCompactWebViewport", [

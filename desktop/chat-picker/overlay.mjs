@@ -9,19 +9,42 @@ export function prepareChatPicker({ edit, write }) {
   edit(strip + 'tab-bar-surface.tsx', [
     [
       'import { TerminalJump }',
-      "import { OpenChatPicker } from './OpenChatPicker'\nimport { TerminalJump }"
+      `import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { MobileOpenChatPicker } from './MobileOpenChatPicker'
+import { OpenChatPicker } from './OpenChatPicker'
+import { TerminalJump }`
     ],
     [
       '      </DropdownMenu>\n      {workspaceActions',
       `      </DropdownMenu>
-      {workspaceActions && window.buildPointRooms && props.onActivateAgentSession &&
+      {workspaceActions &&
+      !window.buildPointRooms &&
+      props.onActivateAgentSession &&
+      worktreeId !== FLOATING_TERMINAL_WORKTREE_ID &&
+      isWebClientLocation() ? (
+        <MobileOpenChatPicker
+          key={JSON.stringify([worktreeId, resolvedGroupId])}
+          worktreeId={worktreeId}
+          groupId={resolvedGroupId}
+          tabs={runtime.unifiedTabs}
+          activeId={
+            activeClientHostedBrowserRowId === null ? itemProjection.activeUnifiedTabId : null
+          }
+          activate={itemActions.activateAgentSession}
+        />
+      ) : null}
+      {workspaceActions &&
+      window.buildPointRooms &&
+      props.onActivateAgentSession &&
       worktreeId !== FLOATING_TERMINAL_WORKTREE_ID ? (
         <OpenChatPicker
           key={JSON.stringify([worktreeId, resolvedGroupId])}
           worktreeId={worktreeId}
           groupId={resolvedGroupId}
           tabs={runtime.unifiedTabs}
-          activeId={activeClientHostedBrowserRowId === null ? itemProjection.activeUnifiedTabId : null}
+          activeId={
+            activeClientHostedBrowserRowId === null ? itemProjection.activeUnifiedTabId : null
+          }
           activate={itemActions.activateAgentSession}
         />
       ) : null}

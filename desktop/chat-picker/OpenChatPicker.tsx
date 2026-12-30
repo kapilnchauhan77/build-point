@@ -30,6 +30,12 @@ import { useTabBarQuickCommandsShortcut } from '../quick-commands/tab-bar-quick-
 import { matchesChat, openChatChoices } from './open-chat-choices'
 
 type Props = {
+  mobile?: {
+    owner: string
+    label: string
+    current: () => boolean
+    sameTab: (tab: Tab, current: Tab) => boolean
+  }
   worktreeId: string
   groupId: string
   tabs: readonly Tab[]
@@ -44,12 +50,14 @@ function ChatOption({
   owner,
   current,
   number,
+  mobileLabel,
   choose
 }: {
   tab: Tab
   owner: string
   current: boolean
   number: number
+  mobileLabel?: string
   choose: (tab: Tab) => void
 }) {
   const t = useTranslate()
@@ -72,10 +80,10 @@ function ChatOption({
     <CommandItem
       value={tab.id}
       keywords={[title, provider]}
-      aria-label={number + '. ' + title + ', ' + provider}
+      aria-label={[`${number}. ${title}`, provider, mobileLabel].filter(Boolean).join(', ')}
       aria-current={current ? 'true' : undefined}
       onSelect={() => choose(tab)}
-      className="gap-2"
+      className={mobileLabel ? 'min-h-11 gap-2 py-2' : 'gap-2'}
     >
       <span
         aria-hidden
@@ -83,26 +91,44 @@ function ChatOption({
       >
         {current ? <Check className="size-3.5 text-foreground" /> : number}
       </span>
-      <span className="min-w-0 flex-1 truncate" title={title}>
-        {title}
-      </span>
-      <span className="max-w-[42%] truncate text-xs text-muted-foreground">{provider}</span>
+      {mobileLabel ? (
+        <span className="flex min-w-0 flex-1 flex-col whitespace-normal [overflow-wrap:anywhere]">
+          <bdi>{title}</bdi>
+          <bdi className="text-xs text-muted-foreground">{provider}</bdi>
+        </span>
+      ) : (
+        <>
+          <span className="min-w-0 flex-1 truncate" title={title}>
+            {title}
+          </span>
+          <span className="max-w-[42%] truncate text-xs text-muted-foreground">{provider}</span>
+        </>
+      )}
     </CommandItem>
   )
 }
 
 export function OpenChatPicker(props: Props): React.JSX.Element | null {
-  const { tabs, worktreeId } = props
+  const { tabs, worktreeId, mobile } = props
   const owner = useChatTabOwner({ worktreeId })
   const profile = useAppStoreKey('activeOrcaProfileId')
   const switching = useAppStoreKey('orcaProfileSwitching')
   const current = useAppStoreKey('activeWorktreeId')
   const groups = useAppStoreEntry('groupsByWorktree', worktreeId)
-  const choices = useMemo(
-    () => openChatChoices(tabs, groups, worktreeId, owner),
-    [tabs, groups, worktreeId, owner]
-  )
-  if (switching || !owner || current !== worktreeId || !choices.length) return null
+  const choices = useMemo(() => {
+    const list = openChatChoices(tabs, groups, worktreeId, owner)
+    return mobile
+      ? list.filter(
+          (tab) => tab.entityId && tab.agentSessionAgent && tab.agentSessionAgent !== 'unknown'
+        )
+      : list
+  }, [tabs, groups, worktreeId, owner, mobile])
+  if (mobile && (owner !== mobile.owner || choices.length < 2)) {
+    return null
+  }
+  if (switching || !owner || current !== worktreeId || !choices.length) {
+    return null
+  }
   return (
     <ChatPicker
       key={JSON.stringify([profile, owner])}
@@ -120,6 +146,7 @@ function ChatPicker({
   tabs,
   activeId,
   activate,
+  mobile,
   owner,
   profile
 }: Props & { owner: string; profile: string | null }) {
@@ -129,6 +156,8 @@ function ChatPicker({
   const anchor = useRef<HTMLSpanElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const input = useRef<HTMLInputElement>(null)
+  const touched = useRef(false)
+  const heading = useRef<HTMLDivElement>(null)
   const picked = useRef(false)
   const previous = useRef<HTMLElement | null>(null)
   const shortcuts = useShortcutKeyComboDetails('tab.findOpenChat')
@@ -140,6 +169,7 @@ function ChatPicker({
     const origin = anchor.current
     if (
       !origin?.isConnected ||
+      (mobile && !mobile.current()) ||
       origin.closest('[inert], [hidden], [aria-hidden="true"]') ||
       state.orcaProfileSwitching ||
       state.activeOrcaProfileId !== profile ||
@@ -163,26 +193,29 @@ function ChatPicker({
       (origin.getClientRects()[0]?.height ?? 0) > 0 &&
       (origin.parentElement?.getClientRects()[0]?.width ?? 0) > 0
     )
-  }, [groupId, owner, profile, worktreeId])
+  }, [groupId, owner, profile, worktreeId, mobile])
   const canOpen = useCallback(
     () => available() && getOverlayFocusOwners().length === 0,
     [available]
   )
   const fromKeyboard = useCallback((next: boolean) => {
-    if (next && document.activeElement instanceof HTMLElement)
+    if (next && document.activeElement instanceof HTMLElement) {
       previous.current = document.activeElement
+    }
     setOpen(next)
   }, [])
   useTabBarQuickCommandsShortcut({
     action: 'tab.findOpenChat',
-    isFocused: true,
-    menuOpen: open,
+    isFocused: !mobile,
+    menuOpen: !mobile && open,
     onOpenChange: fromKeyboard,
     canOpen
   })
   useEffect(() => {
     const row = anchor.current?.parentElement
-    if (!open || !row) return
+    if (!open || !row) {
+      return
+    }
     const check = () => {
       if (!available()) {
         previous.current = null
@@ -219,10 +252,14 @@ function ChatPicker({
     if (
       !fresh.some(
         (item) =>
-          item.id === tab.id && item.entityId === tab.entityId && item.groupId === tab.groupId
+          item.id === tab.id &&
+          item.entityId === tab.entityId &&
+          item.groupId === tab.groupId &&
+          (!mobile || mobile.sameTab(tab, item))
       )
-    )
+    ) {
       return
+    }
     picked.current = true
     activate(tab.id)
   }
@@ -237,7 +274,11 @@ function ChatPicker({
       }}
     >
       <PopoverAnchor asChild>
-        <span ref={anchor} data-build-point-chat-anchor="" className="my-auto flex h-pill shrink-0">
+        <span
+          ref={anchor}
+          data-build-point-chat-anchor=""
+          className={mobile ? 'flex h-11' : 'my-auto flex h-pill shrink-0'}
+        >
           <Tooltip>
             <TooltipTrigger asChild>
               <PopoverTrigger asChild>
@@ -247,19 +288,44 @@ function ChatPicker({
                   variant="ghost-inset"
                   size="icon-xs"
                   data-build-point-chat-picker=""
-                  aria-label={label}
-                  className="titlebar-no-drag h-pill w-pill shrink-0 text-muted-foreground @max-[258px]/workspace-tabs:hidden"
+                  aria-label={
+                    mobile
+                      ? [t('buildPoint.mobile.chats', 'Chats'), label, mobile.label].join(', ')
+                      : label
+                  }
+                  onPointerDown={(event) => {
+                    touched.current = event.pointerType === 'touch'
+                  }}
+                  onKeyDown={() => {
+                    touched.current = false
+                  }}
+                  className={
+                    mobile
+                      ? 'h-11 w-auto min-w-11 gap-1.5 px-2 text-sm'
+                      : 'titlebar-no-drag h-pill w-pill shrink-0 text-muted-foreground @max-[258px]/workspace-tabs:hidden'
+                  }
                 >
-                  <MessagesSquare aria-hidden className="size-3.5" />
+                  <MessagesSquare aria-hidden className={mobile ? 'size-4' : 'size-3.5'} />
+                  {mobile && (
+                    <span className="max-w-16 truncate @max-[370px]/mobile-nav:sr-only">
+                      {t('buildPoint.mobile.chats', 'Chats')}
+                    </span>
+                  )}
                 </Button>
               </PopoverTrigger>
             </TooltipTrigger>
             <TooltipContent side="bottom" sideOffset={6}>
               <span className="inline-flex items-center gap-1.5">
                 {label}
-                {shortcuts.map(({ keys, doubleTap }, index) => (
-                  <ShortcutKeyCombo key={index} keys={keys} doubleTap={doubleTap} size="compact" />
-                ))}
+                {!mobile &&
+                  shortcuts.map(({ keys, doubleTap }, index) => (
+                    <ShortcutKeyCombo
+                      key={index}
+                      keys={keys}
+                      doubleTap={doubleTap}
+                      size="compact"
+                    />
+                  ))}
               </span>
             </TooltipContent>
           </Tooltip>
@@ -274,7 +340,11 @@ function ChatPicker({
         onOpenAutoFocus={(event) => {
           event.preventDefault()
           picked.current = false
-          input.current?.focus()
+          if (mobile && touched.current) {
+            heading.current?.focus({ preventScroll: true })
+          } else {
+            input.current?.focus()
+          }
         }}
         onInteractOutside={() => {
           previous.current = null
@@ -282,20 +352,41 @@ function ChatPicker({
         onCloseAutoFocus={(event) => {
           const before = previous.current
           previous.current = null
-          if (picked.current || !available()) event.preventDefault()
-          else if (before?.isConnected && !before.closest('[inert], [hidden]')) {
+          if (picked.current || !available()) {
+            event.preventDefault()
+          } else if (before?.isConnected && !before.closest('[inert], [hidden]')) {
             event.preventDefault()
             before.focus({ preventScroll: true })
           }
         }}
       >
-        <Command label={label} density="menu" loop filter={matchesChat}>
+        {mobile && (
+          <div
+            role="heading"
+            aria-level={2}
+            tabIndex={-1}
+            ref={heading}
+            className="max-h-20 overflow-y-auto border-b border-border px-3 py-2 text-sm font-medium [overflow-wrap:anywhere]"
+          >
+            <bdi>{mobile.label}</bdi>
+          </div>
+        )}
+        <Command label={label} density={mobile ? 'default' : 'menu'} loop filter={matchesChat}>
           <CommandInput
             ref={input}
+            {...(mobile ? { wrapperClassName: 'h-11 shrink-0' } : {})}
+            className={mobile ? 'h-11 text-[16px]' : undefined}
             variant="menu"
             placeholder={t('build-point.chat.search', 'Search by title or provider…')}
           />
-          <CommandList label={label} className="max-h-[min(18rem,45vh)] [overflow-anchor:none]">
+          <CommandList
+            label={label}
+            className={
+              mobile
+                ? 'max-h-[min(25rem,45dvh)] overscroll-contain [overflow-anchor:none]'
+                : 'max-h-[min(18rem,45vh)] [overflow-anchor:none]'
+            }
+          >
             <CommandEmpty>{t('build-point.chat.empty', 'No matching chats')}</CommandEmpty>
             {tabs.map((tab, index) => (
               <ChatOption
@@ -304,6 +395,7 @@ function ChatPicker({
                 owner={owner}
                 current={tab.id === activeId}
                 number={index + 1}
+                mobileLabel={mobile?.label}
                 choose={choose}
               />
             ))}

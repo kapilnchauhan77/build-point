@@ -77,33 +77,13 @@ export function EditorQuoteTargets({
               )}
         </DropdownMenuItem>
       ) : (
-        source.choices.map((choice, index) => (
-          <DropdownMenuItem
-            key={choice.id}
-            textValue={choice.title}
-            aria-label={`${label} · ${index + 1} · ${choice.title} · ${choice.provider} · ${source.preview}`}
-            title={choice.title}
-            className="max-w-xs gap-2"
-            onSelect={() => {
-              if (menu.cancelled || readPointMenu() !== menu) {
-                return
-              }
-              void choice.add().then((added) => {
-                if (!added) {
-                  failed()
-                }
-              }, failed)
-            }}
-          >
-            <span aria-hidden className="text-xs tabular-nums text-muted-foreground">
-              {index + 1}
-            </span>
-            <bdi className="min-w-0 flex-1 truncate">{choice.title}</bdi>
-            <bdi className="max-w-[42%] truncate text-xs text-muted-foreground">
-              {choice.provider}
-            </bdi>
-          </DropdownMenuItem>
-        ))
+        <DraftTargetItems
+          choices={source.choices}
+          label={label}
+          preview={source.preview}
+          canAdd={() => !menu.cancelled && readPointMenu() === menu}
+          failed={failed}
+        />
       )}
       <DropdownMenuSeparator />
       <DropdownMenuSub>
@@ -114,4 +94,54 @@ export function EditorQuoteTargets({
       </DropdownMenuSub>
     </>
   )
+}
+
+export function DraftTargetItems({
+  choices,
+  label,
+  preview,
+  canAdd,
+  failed
+}: {
+  choices: EditorQuote['choices']
+  label: string
+  preview?: string
+  canAdd: () => boolean
+  failed: () => void
+}): React.JSX.Element[] {
+  const t = useTranslate()
+  return choices.map((choice, index) => {
+    const marker = choice.chatNumber
+      ? t('build-point.quote.number', 'Chat {{number}}', { number: choice.chatNumber })
+      : null
+    return (
+      <DropdownMenuItem
+        key={choice.id}
+        textValue={choice.title}
+        aria-label={[label, marker ?? index + 1, choice.title, choice.provider, preview]
+          .filter(Boolean)
+          .join(' · ')}
+        title={choice.title}
+        className="max-w-xs gap-2"
+        onSelect={() => {
+          if (!canAdd()) {
+            return
+          }
+          void choice.add().then((added) => {
+            if (!added) {
+              failed()
+            }
+          }, failed)
+        }}
+      >
+        <span aria-hidden className="shrink-0 text-xs tabular-nums text-muted-foreground">
+          {marker ?? index + 1}
+        </span>
+        <bdi className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
+          {choice.title}
+        </bdi>
+        <bdi className="max-w-[42%] truncate text-xs text-muted-foreground">{choice.provider}</bdi>
+      </DropdownMenuItem>
+    )
+  })
 }

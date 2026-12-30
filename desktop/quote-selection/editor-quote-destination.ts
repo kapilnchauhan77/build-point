@@ -35,11 +35,28 @@ export function registerEditorQuoteDestination(pane: Mounted): () => void {
   }
 }
 
+/** The selection must come from the same registered primary box as the menu. */
+export function ownsPromptSelection(target: Identity, scopeKey: string, button: HTMLElement) {
+  const matches = [...mounted].filter((pane) => pane.tabId === target.tabId)
+  const pane = matches[0]
+  return (
+    matches.length === 1 &&
+    !!pane?.root &&
+    pane.state === 'ready' &&
+    pane.sessionId === target.sessionId &&
+    pane.agent === target.agent &&
+    pane.groupId === target.groupId &&
+    pane.worktreeId === target.worktreeId &&
+    destination(pane.root, scopeKey, 'text')?.element.contains(button) === true
+  )
+}
+
 export function appendToEditorQuoteDestination(
   target: Identity,
   scopeKey: string,
   quote: string,
-  current: () => boolean
+  current: () => boolean,
+  mode: 'quote' | 'copy' = 'quote'
 ): Promise<boolean> {
   pending?.cancel()
   return new Promise((resolve) => {
@@ -96,7 +113,7 @@ export function appendToEditorQuoteDestination(
       release()
       let added = false
       try {
-        if (handle && handle.editReplyCode?.(scopeKey, quote, '', 'quote')) {
+        if (handle && handle.editReplyCode?.(scopeKey, quote, '', mode)) {
           added = true
           handle.focus({ caretAtEnd: true, glow: true })
         }

@@ -7,6 +7,7 @@ import { prepareGroupSetup } from "./group-setup/overlay.mjs";
 import { prepareCodeDraft } from "./code-draft/overlay.mjs";
 import { prepareDraftNavigation } from "./prompt/overlay.mjs";
 import { prepareChatPicker } from "./chat-picker/overlay.mjs";
+import { prepareMobileSelection } from "./mobile-selection/overlay.mjs";
 import { prepareQuoteSelection } from "./quote-selection/overlay.mjs";
 import { prepareCompactWeb } from "./compact-web/overlay.mjs";
 import { prepareCompactDesktop } from "./compact-desktop/overlay.mjs";
@@ -17,6 +18,7 @@ import { prepareTerminalIntegration } from "./hooks/overlay.mjs";
 import { prepareMacHelpers } from "./release/mac-helpers.mjs";
 import { preparePairedInvitations } from "./paired-invite/overlay.mjs";
 import { prepareThreadSharing } from "./threads/overlay.mjs";
+import { prepareRoomDelivery } from "./room-delivery/overlay.mjs";
 
 const main = "src/main/";
 const updateHint = "Quit Build Point on both computers and run build-point-update on Linux.";
@@ -365,6 +367,7 @@ import { joinSharedRoom } from './share-room'`],
       '<Button type="button" data-build-point-share="" variant="chat-ghost" size="icon-xs" aria-label={label}>'],
   ]);
   prepareThreadSharing({ edit, write });
+  prepareRoomDelivery({ edit, write });
   preparePairedInvitations({ edit, write });
   prepareMacHelpers({ edit, read, write });
   prepareTerminalIntegration({ edit, write });
@@ -380,4 +383,5 @@ import { joinSharedRoom } from './share-room'`],
   prepareOneTimeImport({ edit, write });
   prepareChatPicker({ edit, read, write });
   prepareQuoteSelection({ edit, read, write });
+  prepareMobileSelection({ edit, write });
 }

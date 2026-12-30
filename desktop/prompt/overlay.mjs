@@ -17,11 +17,19 @@ import { TabStripScrollIndicator }`],
   // TabGroupHeaderStrip marks focus only in a split, and only splits have a close-pane action.
   const workspaceActions =
     (!props.onCloseSplitPane || props.isFocused === true) &&
-    !props.terminalOnly && !bot && !botGroup && !sharedBot`],
-    ['ref={surfaceRef} className="flex items-stretch', 'ref={surfaceRef} className="@container/workspace-tabs flex items-stretch'],
+    !props.terminalOnly &&
+    !bot &&
+    !botGroup &&
+    !sharedBot`],
+    ['    <div ref={surfaceRef} className="flex items-stretch h-full overflow-hidden flex-1 min-w-0">', `    <div
+      ref={surfaceRef}
+      className="@container/workspace-tabs flex items-stretch h-full overflow-hidden flex-1 min-w-0"
+    >`],
     ["      </DropdownMenu>\n    </div>", `      </DropdownMenu>
-      {workspaceActions && worktreeId !== FLOATING_TERMINAL_WORKTREE_ID &&
-      tabStripOverflowState.hasOverflow && props.tabs.length > 0 ? (
+      {workspaceActions &&
+      worktreeId !== FLOATING_TERMINAL_WORKTREE_ID &&
+      tabStripOverflowState.hasOverflow &&
+      props.tabs.length > 0 ? (
         <TerminalJump
           key={resolvedGroupId}
           items={orderedItems}

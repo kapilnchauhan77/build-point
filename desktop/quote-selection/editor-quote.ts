@@ -4,7 +4,6 @@ import { stripHiddenPromptCharacters } from '#shared/text/prompt-hidden-characte
 import { hostWorktreeTarget } from '#shared/worktree/host-qualified-identity'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { getContextualCopyLineRange } from '@/components/editor/contextual-copy/selection-copy'
-import { openChatChoices } from '@/components/tab-bar/strip/open-chat-choices'
 import {
   getStructuredAgentSessionLaunchLifecycle,
   getStructuredAgentSessionLaunchOwner
@@ -23,12 +22,16 @@ import { workspaceIsProvenLocal } from '@/lib/workspace/ownership/recorded-works
 import { readStructuredChatTabName } from '@/runtime/native-chat/naming/structured-chat-tab-name'
 import { resolveStructuredAgentSessionOwner } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
 import { useAppStore } from '@/store/index'
+import { currentDraftScope } from '@/store/native-chat/drafts/native-chat-launch-draft-source'
 import { areNativeChatComposerDraftsLoaded } from '@/store/native-chat/drafts/native-chat-composer-draft-listing'
 import { readNativeChatComposerDraft } from '@/store/native-chat/drafts/native-chat-composer-draft-store'
 import { structuredAgentSessionDraftScopeKey } from '@/store/native-chat/drafts/native-chat-draft-scope'
 import { selectWorkspaceByHostTarget } from '@/store/workspaces/selection/workspace-host-target'
 import { replyCodeEdit } from '../pane/actions/reply-code-edit'
-import { appendToEditorQuoteDestination } from './editor-quote-destination'
+import { getStructuredAgentSessionStatusFeed } from '@/runtime/native-chat/status/structured-agent-session-status-feed'
+import type { NativeChatComposerInput } from '../composer/editor/native-chat-composer-input'
+import { draftLabels, localTabs } from './draft-tabs'
+import { appendToEditorQuoteDestination, ownsPromptSelection } from './editor-quote-destination'
 
 type Source = {
   worktreeId: string
@@ -46,7 +49,13 @@ export type EditorQuote = {
   preview: string
   current: () => boolean
   safe: boolean
-  choices: { id: string; title: string; provider: string; add: () => Promise<boolean> }[]
+  choices: {
+    id: string
+    title: string
+    provider: string
+    chatNumber?: number
+    add: () => Promise<boolean>
+  }[]
 }
 
 // The label must be the exact relative path of this open editor, including for
@@ -122,8 +131,7 @@ function remoteEditor({ worktreeId, fileId, relativePath, model }: Source): bool
   }
 }
 
-function owner(source: Source) {
-  const { fileId, worktreeId, model, relativePath } = source
+function localWorkspace(worktreeId: string) {
   const state = useAppStore.getState()
   if (
     isWebClientLocation() ||
@@ -143,14 +151,26 @@ function owner(source: Source) {
     state,
     hostWorktreeTarget({ id: worktreeId, hostId: 'local' })
   )
-  const file = sourceFile(fileId)
   if (
     !workspace ||
     workspace.id !== worktreeId ||
     (workspace.hostId && workspace.hostId !== 'local') ||
     workspace.unverified ||
     workspace.runtimeOwnerEnvironmentId ||
-    workspace.botOwner ||
+    workspace.botOwner
+  ) {
+    return null
+  }
+  return workspace
+}
+
+function owner(source: Source) {
+  const { fileId, worktreeId, model, relativePath } = source
+  const state = useAppStore.getState()
+  const workspace = localWorkspace(worktreeId)
+  const file = sourceFile(fileId)
+  if (
+    !workspace ||
     !file ||
     file.worktreeId !== worktreeId ||
     file.mode !== 'edit' ||
@@ -189,30 +209,6 @@ function owner(source: Source) {
     workspace.instanceId,
     model.getVersionId()
   ])
-}
-
-function localTabs(worktreeId: string) {
-  const state = useAppStore.getState()
-  // A draft is scoped to a session id. Never write through a repeated id,
-  // including a copy projected by another host in a different workspace.
-  const seen = new Set<string>()
-  const repeated = new Set<string>()
-  for (const tabs of Object.values(state.unifiedTabsByWorktree)) {
-    for (const tab of tabs) {
-      if (tab.contentType === 'agent-session') {
-        if (seen.has(tab.entityId)) {
-          repeated.add(tab.entityId)
-        }
-        seen.add(tab.entityId)
-      }
-    }
-  }
-  return openChatChoices(
-    state.unifiedTabsByWorktree[worktreeId] ?? [],
-    state.groupsByWorktree[worktreeId],
-    worktreeId,
-    'local'
-  ).filter((tab) => tab.entityId && !repeated.has(tab.entityId))
 }
 
 function selected(source: Source) {
@@ -259,26 +255,48 @@ export function captureEditorQuote(source: Source): EditorQuote | null | undefin
     !/[\u2028\u2029]|\r(?!\n)/u.test(source.reference) &&
     quote.startsWith(`> ${relativePath}:${ranges[0]}\n`) &&
     !!replyCodeEdit('', quote, '', true)
+  const choices = draftChoices(worktreeId, quote, current, () => owner(source) === original, safe)
+  return { preview, current, safe, choices }
+}
+
+function draftChoices(
+  worktreeId: string,
+  quote: string,
+  current: () => boolean,
+  sourceOwned: () => boolean,
+  safe: boolean,
+  copyFrom?: string
+) {
+  const mode = copyFrom ? 'copy' : 'quote'
   const choices: EditorQuote['choices'] = []
+  const label = draftLabels(worktreeId)
   let used = false
   for (const tab of localTabs(worktreeId)) {
     const { id, groupId, entityId: sessionId, agentSessionAgent: agent, createdAt } = tab
-    const title = readStructuredChatTabName(tab, useAppStore.getState()).trim()
+    if (sessionId === copyFrom) {
+      continue
+    }
+    const { title, chatNumber } = label(id) ?? {}
     if (!agent || !title || stripHiddenPromptCharacters(title).text !== title) {
       continue
     }
     const target = { worktreeId, tabId: id, groupId, sessionId, agent }
     const scope = structuredAgentSessionDraftScopeKey(sessionId)
     const draft = readNativeChatComposerDraft(scope)
+    const idle = () =>
+      !copyFrom || (currentDraftScope(scope) === scope && idleChat(worktreeId, sessionId, agent))
+    if (copyFrom && (!idle() || !localDraft(draft, worktreeId, agent))) {
+      continue
+    }
     const sameTarget = () => {
       const state = useAppStore.getState()
       const match = localTabs(worktreeId).find((item) => item.id === id)
-      const pick = draft.targetSelection
       const lifecycle = getStructuredAgentSessionLaunchLifecycle(worktreeId, sessionId)
       const host = getStructuredAgentSessionLaunchOwner(sessionId)
       return (
         (lifecycle === null || lifecycle === 'published') &&
         (host === undefined || host === 'local') &&
+        idle() &&
         !!match &&
         match.entityId === sessionId &&
         match.groupId === groupId &&
@@ -287,10 +305,7 @@ export function captureEditorQuote(source: Source): EditorQuote | null | undefin
         readStructuredChatTabName(match, state).trim() === title &&
         areNativeChatComposerDraftsLoaded() &&
         draft === readNativeChatComposerDraft(scope) &&
-        !draft.skillOrigin &&
-        (!draft.owner ||
-          (draft.owner.executionHostId === 'local' && draft.owner.workspaceId === worktreeId)) &&
-        (!pick || (pick.agent === agent && (!pick.pickedOnHost || pick.pickedOnHost === 'local')))
+        localDraft(draft, worktreeId, agent)
       )
     }
     const ready = () => {
@@ -299,7 +314,7 @@ export function captureEditorQuote(source: Source): EditorQuote | null | undefin
         active?.id === id &&
         active.entityId === sessionId &&
         active.groupId === groupId &&
-        owner(source) === original &&
+        sourceOwned() &&
         sameTarget()
       )
     }
@@ -307,13 +322,15 @@ export function captureEditorQuote(source: Source): EditorQuote | null | undefin
       id,
       title,
       provider: formatAgentTypeLabel(agent),
+      chatNumber,
       add: async () => {
         if (
           used ||
           !safe ||
           !current() ||
           !sameTarget() ||
-          !replyCodeEdit(draft.text, quote, '', true)
+          draftLabels(worktreeId)(id)?.chatNumber !== chatNumber ||
+          !replyCodeEdit(draft.text, quote, '', copyFrom ? 'copy' : true)
         ) {
           return false
         }
@@ -329,9 +346,145 @@ export function captureEditorQuote(source: Source): EditorQuote | null | undefin
         ) {
           return false
         }
-        return appendToEditorQuoteDestination(target, scope, quote, ready)
+        return appendToEditorQuoteDestination(target, scope, quote, ready, mode)
       }
     })
   }
-  return { preview, current, safe, choices }
+  return choices
+}
+
+function localDraft(
+  draft: ReturnType<typeof readNativeChatComposerDraft>,
+  worktreeId: string,
+  agent: string
+) {
+  const pick = draft.targetSelection
+  return (
+    !draft.skillOrigin &&
+    (!draft.owner ||
+      (draft.owner.executionHostId === 'local' && draft.owner.workspaceId === worktreeId)) &&
+    (!pick || (pick.agent === agent && (!pick.pickedOnHost || pick.pickedOnHost === 'local')))
+  )
+}
+
+function idleChat(worktreeId: string, sessionId: string, agent: string) {
+  const feed = getStructuredAgentSessionStatusFeed({ kind: 'local' })
+  const chat = feed.getSnapshot().get(sessionId)
+  return (
+    feed.getSessionObservation(sessionId) === 'live' &&
+    !!chat &&
+    chat.workspaceId === worktreeId &&
+    chat.sessionId === sessionId &&
+    chat.agent === agent &&
+    (chat.status === 'idle' || chat.status === null) &&
+    !chat.stopping &&
+    !chat.compacting &&
+    !chat.awaitsAnswer &&
+    !chat.pendingPromptIds?.length &&
+    !chat.awaitsApproval &&
+    !chat.awaitsBlockingQuestion &&
+    chat.botLatestRequest === undefined &&
+    !chat.keepRunningOnClose &&
+    !chat.launchDirectory &&
+    !chat.sleptAt &&
+    chat.hostExecutionPhase !== 'starting' &&
+    (!chat.stagedTargetSelection || chat.stagedTargetSelection.agent === agent)
+  )
+}
+
+function promptOwner(worktreeId: string) {
+  const workspace = localWorkspace(worktreeId)
+  return (
+    workspace &&
+    JSON.stringify([
+      useAppStore.getState().activeOrcaProfileId,
+      workspace.path,
+      workspace.instanceId
+    ])
+  )
+}
+
+/** Only run when a selection first appears or the user opens the menu. */
+export function hasPromptPeer(scopeKey: string) {
+  const state = useAppStore.getState()
+  const worktreeId = state.activeWorktreeId
+  if (!worktreeId || !localWorkspace(worktreeId)) {
+    return false
+  }
+  const active = state.getActiveTab(worktreeId)
+  const chats = localTabs(worktreeId)
+  return (
+    chats.length > 1 &&
+    chats.some(
+      (tab) =>
+        tab.id === active?.id && structuredAgentSessionDraftScopeKey(tab.entityId) === scopeKey
+    )
+  )
+}
+
+export function capturePromptSelection(
+  scopeKey: string,
+  input: NativeChatComposerInput,
+  button: HTMLElement
+) {
+  const state = useAppStore.getState()
+  const worktreeId = state.activeWorktreeId
+  if (!worktreeId || !areNativeChatComposerDraftsLoaded()) {
+    return null
+  }
+  const original = promptOwner(worktreeId)
+  const active = state.getActiveTab(worktreeId)
+  const tab = localTabs(worktreeId).find((item) => item.id === active?.id)
+  const agent = tab?.agentSessionAgent
+  if (
+    !original ||
+    !tab ||
+    !agent ||
+    structuredAgentSessionDraftScopeKey(tab.entityId) !== scopeKey
+  ) {
+    return null
+  }
+  const { id: tabId, groupId, entityId: sessionId, createdAt } = tab
+  const source = { worktreeId, tabId, groupId, sessionId, agent }
+  const draft = readNativeChatComposerDraft(scopeKey)
+  const text = input.selectedPlainText?.()
+  if (!text || input.disabled) {
+    return null
+  }
+  const start = input.selectionStart
+  const end = input.selectionEnd
+  if (
+    draft.text.slice(start, end) !== text ||
+    !replyCodeEdit('', text, '', 'copy') ||
+    !localDraft(draft, worktreeId, agent)
+  ) {
+    return null
+  }
+  const sourceOwned = () => {
+    const match = localTabs(worktreeId).find((item) => item.id === tabId)
+    const host = getStructuredAgentSessionLaunchOwner(sessionId)
+    const launch = getStructuredAgentSessionLaunchLifecycle(worktreeId, sessionId)
+    return (
+      promptOwner(worktreeId) === original &&
+      match?.entityId === sessionId &&
+      match.groupId === groupId &&
+      match.createdAt === createdAt &&
+      match.agentSessionAgent === agent &&
+      (host === undefined || host === 'local') &&
+      (launch === null || launch === 'published') &&
+      idleChat(worktreeId, sessionId, agent) &&
+      currentDraftScope(scopeKey) === scopeKey &&
+      readNativeChatComposerDraft(scopeKey) === draft
+    )
+  }
+  const current = () =>
+    sourceOwned() &&
+    useAppStore.getState().getActiveTab(worktreeId)?.id === tabId &&
+    ownsPromptSelection(source, scopeKey, button) &&
+    !input.disabled &&
+    input.value === draft.text &&
+    input.selectionStart === start &&
+    input.selectionEnd === end &&
+    input.selectedPlainText?.() === text
+  return current() ? draftChoices(worktreeId, text, current, sourceOwned, true, sessionId) : null
 }

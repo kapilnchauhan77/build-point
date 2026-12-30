@@ -240,6 +240,7 @@ async function verify(stage, window) {
   ])
     load('@/components/' + path, 'renderer/src/components/' + path + '.ts')
   mocks['@/web/room/room-client'] = load('./room-client', web + 'room-client.ts')
+  load('#shared/collections/structural-value-equality', 'shared/collections/structural-value-equality.ts')
   load('./RoomText', web + 'RoomText.tsx')
   load('./RoomCode', web + 'RoomCode.tsx')
   load('./RoomPrompt', web + 'RoomPrompt.tsx')

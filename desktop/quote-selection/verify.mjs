@@ -8,6 +8,7 @@ import { compileFunction } from 'node:vm'
 import { prepareChatPicker } from '../chat-picker/overlay.mjs'
 import { prepareCodeDraft } from '../code-draft/overlay.mjs'
 import { prepareDraftNavigation } from '../prompt/overlay.mjs'
+import { checkDraftMenu } from './verify-menu.mjs'
 import { prepareQuoteSelection } from './overlay.mjs'
 
 const renderer = 'src/renderer/src/'
@@ -104,7 +105,11 @@ function compile(read) {
       'export function openChatChoices'
     ),
     part(quotes + 'editor-quote-destination.ts', 'type Identity ='),
+    part(quotes + 'draft-tabs.ts', 'export function localTabs'),
     part(quotes + 'editor-quote.ts', 'type Source ='),
+    'function readPlainSelection(editor: any) { return ({',
+    part(chat + 'composer/editor/native-chat-prompt-input-adapter.ts', '    selectedPlainText:', '    get selectionStart()'),
+    '}).selectedPlainText() }',
     part(
       editor + 'monaco/monaco-editor-input-bindings.ts',
       'const addToChatAction =',
@@ -115,7 +120,7 @@ function compile(read) {
     .replace(/^export /gm, '')
   const js =
     stripTypeScriptTypes(code) +
-    '\nreturn { addToChatAction, notesBlocked, editReplyCode, registerEditorQuoteDestination, applyPromptTextChanges, promptTextContent, promptText, promptTextOffset, localPath }'
+    '\nreturn { readPlainSelection, capturePromptSelection, hasPromptPeer, addToChatAction, notesBlocked, editReplyCode, registerEditorQuoteDestination, applyPromptTextChanges, promptTextContent, promptText, promptTextOffset, localPath }'
   return (imports) => compileFunction(js, Object.keys(imports))(...Object.values(imports))
 }
 
@@ -222,12 +227,26 @@ function fixture(load, deps, options = {}) {
     },
     resend: () => assert.fail('A draft must never be submitted')
   }
-  const primary = () => (state.unmounted ? null : { handle, element })
+  const sourceRoot = { ...root }
+  const button = {}
+  const sourceElement = {
+    ...element,
+    dataset: { nativeChatComposerScope: 'draft:other' },
+    contains: (item) => item === button,
+    closest: (selector) => (selector === '[data-native-chat-root]' ? sourceRoot : null)
+  }
+  const primary = (pane) => pane === sourceRoot
+    ? { handle, element: sourceElement }
+    : state.unmounted ? null : { handle, element }
+  const statuses = new Map(tabs.slice(1).map(tab => [tab.entityId, {
+    agent: tab.agentSessionAgent, workspaceId: worktreeId, sessionId: tab.entityId, status: 'idle'
+  }]))
   const input = {
     value: draft.text,
     applyTextEdit(edit) {
       state.edits++
-      return api.applyPromptTextChanges(composerEditor, edit)
+      state.edit = edit
+      return deps ? api.applyPromptTextChanges(composerEditor, edit) : true
     }
   }
   const api = load({
@@ -284,7 +303,13 @@ function fixture(load, deps, options = {}) {
     formatAgentTypeLabel: (name) => name,
     structuredAgentSessionDraftScopeKey: (id) => 'draft:' + id,
     areNativeChatComposerDraftsLoaded: () => !state.loadingDrafts,
-    readNativeChatComposerDraft: (key) => (key === scope ? state.draft : other),
+    currentDraftScope: (scope) => state.alias ?? scope,
+    isNativeChatComposerEditorDisposed: (editor) => editor.disposed,
+    getStructuredAgentSessionStatusFeed: () => ({
+      getSnapshot: () => statuses,
+      getSessionObservation: () => state.observation ?? 'live'
+    }),
+    readNativeChatComposerDraft: (key) => (key === scope ? state.draft : state.source ?? other),
     getStructuredAgentSessionLaunchLifecycle: () => state.lifecycle ?? null,
     getStructuredAgentSessionLaunchOwner: () => state.launchOwner,
     activateStructuredAgentSessionTab: (args) => {
@@ -319,20 +344,23 @@ function fixture(load, deps, options = {}) {
     isComposing: () => false,
     textareaRef: { current: input }
   })
-  const schema = new deps.Schema({
-    nodes: { doc: { content: 'paragraph+' }, paragraph: { content: 'text*' }, text: {} }
-  })
-  const doc = schema.nodeFromJSON(api.promptTextContent(draft.text))
-  const composerEditor = {
-    schema,
-    state: deps.EditorState.create({
-      doc,
-      selection: deps.TextSelection.create(doc, 8, 3),
-      plugins: [deps.history()]
-    }),
-    view: {
-      dispatch(tr) {
-        composerEditor.state = composerEditor.state.apply(tr)
+  let composerEditor
+  if (deps) {
+    const schema = new deps.Schema({
+      nodes: { doc: { content: 'paragraph+' }, paragraph: { content: 'text*' }, text: {} }
+    })
+    const doc = schema.nodeFromJSON(api.promptTextContent(draft.text))
+    composerEditor = {
+      schema,
+      state: deps.EditorState.create({
+        doc,
+        selection: deps.TextSelection.create(doc, 8, 3),
+        plugins: [deps.history()]
+      }),
+      view: {
+        dispatch(tr) {
+          composerEditor.state = composerEditor.state.apply(tr)
+        }
       }
     }
   }
@@ -358,7 +386,124 @@ function fixture(load, deps, options = {}) {
     input,
     composerEditor,
     tabs,
-    chatTab
+    chatTab,
+    sourceRoot,
+    button,
+    statuses
+  }
+}
+
+async function verifyPromptHandoff(make, deps) {
+  function source(text = '  keep spaces\nand a newline\n') {
+    const f = make()
+    const { state, tabs, api, button, sourceRoot } = f
+    state.active = tabs[2]
+    tabs[2].agentSessionAgent = 'claude'
+    f.statuses.get('other').agent = 'claude'
+    state.source = Object.freeze({text: 'before' + text + 'after'})
+    const input = {
+      selectionStart: 6, selectionEnd: 6 + text.length, value: state.source.text,
+      selectedPlainText: () => text
+    }
+    api.registerEditorQuoteDestination({
+      root: sourceRoot, worktreeId:'work', groupId:'g', tabId:'b',
+      sessionId:'other', agent:'claude', state:'ready'
+    })
+    const read = () => api.capturePromptSelection('draft:other', input, button)
+    return { ...f, sourceInput:input, read }
+  }
+  const repeated = source()
+  const sameName = { ...repeated.chatTab, id: 'd', entityId: 'copy' }
+  repeated.tabs.push(sameName)
+  const order = repeated.state.groupsByWorktree.work[0].tabOrder
+  order.push('d')
+  repeated.statuses.set('copy', { ...repeated.statuses.get('session'), sessionId: 'copy' })
+  const twins = repeated.read()
+  assert.deepEqual(twins.map(item => item.chatNumber),[1,3])
+  order.splice(1, 4, 'd', 'b', 'a', 'c')
+  assert.equal(await twins[0].add(), false)
+  assert.equal(repeated.state.activations, 0)
+  const good = source()
+  assert(good.api.hasPromptPeer('draft:other'))
+  const offered = good.read()
+  assert.equal(offered[0].chatNumber, undefined)
+  assert.deepEqual(offered.map(item => [item.title, item.provider]), [['Fix timing', 'codex']])
+  assert.equal(good.state.activations, 0)
+  const pending = offered[0].add()
+  good.mount()
+  assert.equal(await pending, true)
+  assert.equal(await offered[0].add(), false)
+  assert.equal(good.state.edits, 1)
+  assert.deepEqual(good.state.edit.changes, [
+    {from:14, to:14, text:'\n\n  keep spaces\nand a newline\n'}
+  ])
+  assert.equal(good.state.source.text, 'before  keep spaces\nand a newline\nafter')
+  assert.deepEqual(good.state.draft.images, [{ id: 'saved' }])
+  assert.equal(good.state.focus, 1)
+  assert.equal(good.state.activations, 1)
+  assert.equal(good.state.changed, null)
+  if (deps) {
+    const {api, composerEditor} = good
+    assert.equal(api.promptText(composerEditor.state.doc), 'Review this   \n\n  keep spaces\nand a newline\n')
+    assert(deps.undo(composerEditor.state, composerEditor.view.dispatch))
+    assert.equal(api.promptText(composerEditor.state.doc), 'Review this   ')
+    assert.equal(composerEditor.state.selection.anchor,8)
+    assert.equal(composerEditor.state.selection.head,3)
+  }
+
+  const doc = {
+    nodesBetween: (_, __, callback) => callback({isLeaf:true,isText:false}),
+    textBetween: () => assert.fail('Must not expand a chip')
+  }
+  assert.equal(good.api.readPlainSelection({isEditable:true,state:{doc,selection:{from:2,to:5}}}),null)
+  const held = source()
+  held.statuses.get('session').status = 'working'
+  assert.deepEqual(held.read(), [])
+  held.statuses.get('session').status = 'idle'
+  held.sourceInput.selectedPlainText = () => null
+  assert.equal(held.read(), null)
+  for (const text of ['@file','/clear','!',' $','[Image #1]','[Bot: test](bot:one)','x\ry','x\u2028y','x\u202ey','\ud800',' '.repeat(3)]) {
+    assert.equal(source(text).read(), null)
+  }
+  for (const change of [
+    f => { f.state.observation = 'unverifiable' },
+    f => { f.state.alias = 'draft:elsewhere' },
+    f => { f.statuses.get('session').keepRunningOnClose = true },
+    f => { f.statuses.get('session').launchDirectory = '/other' },
+    f => { f.statuses.get('session').status = 'working' },
+    f => { f.statuses.get('other').pendingPromptIds = ['question'] },
+    f => { f.statuses.get('session').workspaceId = 'unrelated' },
+    f => { f.statuses.get('session').botLatestRequest = null },
+    f => { f.sourceInput.selectionEnd-- },
+    f => { f.sourceInput.value = 'newer text' },
+    f => { f.sourceInput.disabled = true },
+    f => { f.state.active = f.chatTab },
+    f => { f.state.source = {text:'changed'} },
+    f => { f.state.draft = {text:'changed'} },
+    f => { f.state.activeOrcaProfileId = 'different' },
+    f => { f.chatTab.executionHostId = 'ssh:remote' },
+    f => { f.tabs.push({...f.tabs[2], id:'alias'}) },
+    f => { f.state.approval = true }
+  ]) {
+    const f = source()
+    const [choice] = f.read()
+    change(f)
+    assert.equal(await choice.add(),false)
+    assert.equal(f.state.activations,0)
+    assert.equal(f.state.edits,0)
+  }
+  for (const change of [
+    f => { f.statuses.get('session').status = 'attention' },
+    f => { f.state.source = {text:'draft changed elsewhere'} },
+    f => { f.state.draft = {text:'late update'} },
+    f => { f.win.dispatchEvent(new Event('beforeinput')) }
+  ]) {
+    const f = source()
+    const transfer = f.read()[0].add()
+    change(f)
+    f.mount()
+    assert.equal(await transfer,false)
+    assert.equal(f.state.edits,0)
   }
 }
 
@@ -372,6 +517,8 @@ export async function verifyQuoteSelection(directory, { staged = true } = {}) {
   )
   const load = compile(read)
   const make = (options) => fixture(load, deps, options)
+  await checkDraftMenu({ read, require, quotes })
+  await verifyPromptHandoff(make, deps)
   const { open, mount, state, draft, api, composerEditor, file } = make()
   const menu = open()
   assert.equal(menu.preview, 'src/Example file.ts:3-4, 8')
@@ -646,13 +793,20 @@ export async function verifyQuoteSelection(directory, { staged = true } = {}) {
 
   const ui = read(quotes + 'EditorQuoteTargets.tsx')
   assert.match(ui, /aria-label=/)
-  assert.match(ui, /readPointMenu\(\) !== menu/)
+  assert.match(ui, /readPointMenu\(\) === menu/)
   assert.match(read(quotes + 'AddToChatMenu.tsx'), /<AddToChatTargets \{\.\.\.menu\} terminalsOnly/)
   assert.match(
     read(editor + 'review-note-delivery/ReviewNotesSendMenuContent.tsx'),
     /target.messageTarget.kind === 'terminal'/
   )
-  for (const file of ['EditorQuoteTargets.tsx', 'editor-quote-destination.ts', 'editor-quote.ts']) {
+  for (const file of [
+    'EditorQuoteTargets.tsx',
+    'draft-tabs.ts',
+    'editor-quote-destination.ts',
+    'editor-quote.ts',
+    'PromptDraftMenu.tsx',
+    'use-prompt-selection.ts'
+  ]) {
     assert.doesNotMatch(
       read(quotes + file),
       /sendMessageToAgent|submitPrompt|updateNativeChatComposerDraft|createSession|clipboard|writeFile|updateSettings|dispatchRuntime|callRuntimeRpc/
@@ -662,11 +816,16 @@ export async function verifyQuoteSelection(directory, { staged = true } = {}) {
 
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   const [directory, mode] = process.argv.slice(2)
-  if (!directory || (mode && mode !== '--staged')) {
+  if (directory && mode === '--draft-only') {
+    const load = compile(sources(resolve(directory), false))
+    await verifyPromptHandoff(() => fixture(load, null), null)
+    console.log('Draft safety and exact append ranges verified without renderer dependencies')
+  } else if (!directory || (mode && mode !== '--staged')) {
     throw new Error(
-      'Usage: node desktop/quote-selection/verify.mjs PINNED_SOURCE_OR_STAGE [--staged]'
+      'Usage: node desktop/quote-selection/verify.mjs PINNED_SOURCE_OR_STAGE [--staged | --draft-only]'
     )
+  } else {
+    await verifyQuoteSelection(directory, { staged: mode === '--staged' })
+    console.log('Editor selection, local handoff, cancellation, draft undo and safety verified')
   }
-  await verifyQuoteSelection(directory, { staged: mode === '--staged' })
-  console.log('Editor selection, local handoff, cancellation, draft undo and safety verified')
 }

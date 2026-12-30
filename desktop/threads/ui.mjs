@@ -91,7 +91,12 @@ import { TooltipProvider }`],
 
   // Only the focused header responds to Rooms in split layouts.
   edit(`${components}bots/groups/BotGroupChat.tsx`, [
-    ["<BotGroupChatHeader group={group}", "<BotGroupChatHeader focused={isFocusedGroup} group={group}"],
+    ["<BotGroupChatHeader group={group} threadId={threadId} title={roomName} />", `<BotGroupChatHeader
+              focused={isFocusedGroup}
+              group={group}
+              threadId={threadId}
+              title={roomName}
+            />`],
   ]);
   edit(`${components}bots/groups/BotGroupChatHeader.tsx`, [
     ["  threadId,\n  title", "  threadId,\n  focused,\n  title"],

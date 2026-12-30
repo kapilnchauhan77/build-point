@@ -21,6 +21,19 @@ node desktop/stage.mjs ../build-point-desktop ../orca
 
 The smoke command bundles the staged TypeScript store in memory and uses a temporary SQLite database populated with invented messages. It writes with the original decoder, reopens with Blood, restores a guest and pending work, finishes an operation and reopens in the original mode. It checks thread filtering, worker assignments, rejected rows, object isolation and same-sequence edits. Counters observe actual Wasm calls, so silent fallback on every row will fail the check. The command also checks launch settings with a synthetic environment. No Electron, live profiles, models, sockets or desktop packages are needed for this check.
 
+## Check prompt editing, phone navigation and group refresh
+
+After staging with `--production` and installing the pinned desktop dependencies, run these checks from the Build Point checkout. Replace the path with your stage.
+
+```sh
+stage=../build-point-desktop
+node desktop/quote-selection/verify.mjs "$stage" --staged
+node desktop/mobile-selection/verify.mjs "$stage"
+node desktop/room-delivery/room-delivery.performance.test.mjs staged "$stage"
+```
+
+The first two checks exercise draft handling, touch input and destination checks with synthetic conversations. The third uses controlled clocks and delayed reads to verify that updates still arrive during a burst, the sidebar limits its own refreshes and typing in a guest draft can reuse unchanged posts. These checks measure work and scheduling. For end-to-end latency, test a visible host and guest on the target machines.
+
 ## Check the one-time importer
 
 The production stage also includes [Import from Orca](import.md). After installing its locked dependencies, run `node desktop/orca-import/verify.mjs /path/to/production/source` from this checkout. Use synthetic data for desktop UI checks. Never publish a real profile, transcript or preview.
