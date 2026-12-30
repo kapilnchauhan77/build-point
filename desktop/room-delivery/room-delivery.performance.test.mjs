@@ -91,8 +91,8 @@ function virtualClock() {
 }
 
 const scope = load('src/shared/bots/core/bot-change-scope.ts')
-function host(extra = {}) {
-  const { timers, time, advance } = virtualClock()
+function host(extra = {}, clock = virtualClock()) {
+  const { timers, time, advance } = clock
   const { BotChangeNotices } = load(notices, {
     '../../../shared/bots/core/bot-change-scope': scope,
     '#shared/agent-status/lifecycle/agent-background-wait': {},
@@ -104,8 +104,11 @@ function host(extra = {}) {
   const events = []
   const service = new BotChangeNotices({
     hasBots: () => true,
-    emit: contents => events.push({ at: time(), contents }),
-    ...extra
+    ...extra,
+    emit: contents => {
+      events.push({ at: time(), contents })
+      extra.emit?.(contents)
+    }
   })
   const room = (...ids) => service.changed({ kinds: ['groups'], groupIds: ids })
   const forRoom = id => events.filter(({ contents }) =>
@@ -176,20 +179,29 @@ async function owner() {
   deferred.advance(10)
   deferred.room('arch')
   deferred.advance(80)
-  assert.deepEqual(deferred.events, [])
+  assert.deepEqual(deferred.events.map(e => e.contents), [{ kinds: ['groups'], groupIds: ['arch'] }])
   counts.resolve({ at: 7, counts: { a: 2 } })
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(deferred.events.map(e => e.contents.kinds), [['items'], ['groups']])
-  assert.deepEqual(deferred.events[0].contents.needsYou, { at: 7, counts: { a: 2 } })
-  assert.deepEqual(deferred.events[1].contents, { kinds: ['groups'], groupIds: ['arch'] })
+  assert.deepEqual(deferred.events.map(e => e.contents.kinds), [['groups'], ['items']])
+  assert.deepEqual(deferred.events[1].contents.needsYou, { at: 7, counts: { a: 2 } })
+}
+
+function botEvents() {
+  return load(
+    'src/renderer/src/lib/bots-changed-window-event.ts',
+    {
+      '../../../shared/execution-host/execution-host': { normalizeExecutionHostId: id => id },
+      '../../../shared/bots/core/bot-change-scope': scope
+    },
+    { window: new EventTarget() }
+  )
 }
 
 // Run the real hooks against delayed reads. A stream faster than one read
 // must still advance while it's live, with only a single trailing refresh.
 const settle = () => new Promise(done => setImmediate(done))
-function readers() {
-  const { timers, advance, time } = virtualClock()
-  const active = new Set()
+function readers(clock = virtualClock()) {
+  const { timers, advance, time } = clock
   const closed = []
   const display = []
   const list = []
@@ -208,21 +220,12 @@ function readers() {
       getRuntimeEnvironmentRevision: () => 1
     }
   })
-  const listener = (cb, only) => {
-    const receive = (host, scope) => {
-      if (only === undefined || host === only) cb(host, scope)
-    }
-    active.add(receive)
-    return () => active.delete(receive)
-  }
-  const notify = (host = 'one', group = 'cairn') => {
-    const notice = scope.readBotChangeScopeWithItems({ kinds: ['groups'], groupIds: [group] })
-    for (const cb of active) cb(host, notice)
-  }
+  const { onBotsChanged: listener, emitBotsChangedWindowEvent: emit } = botEvents()
+  const notify = (host = 'one', group = 'cairn') => emit(host, { kinds: ['groups'], groupIds: [group] })
   const reconnect = (host) => {
     offline.delete(host)
     generations.set(host, (generations.get(host) ?? 0) + 1)
-    for (const cb of active) cb(host, undefined)
+    emit(host)
   }
   const complete = (sink, host, name) => {
     const task = Promise.withResolvers()
@@ -282,7 +285,7 @@ function readers() {
     }
   }, timers)
   return {
-    advance, display, list, issues, calls, groups, notify, refreshBotHostGroups, readBotGroupsForOpen, reconnect,
+    advance, display, list, issues, calls, groups, emit, notify, refreshBotHostGroups, readBotGroupsForOpen, reconnect,
     drop: host => offline.add(host),
     replace: host => registrations.set(host, {}),
     watch: () => watchBotGroups(() => {}),
@@ -481,7 +484,7 @@ async function changedHosts() {
 // A timeout represented as a missing count changes the renderer's RPC behavior.
 // Check this boundary with the real notice service, interest filter and consumer.
 async function countOrder() {
-  let notify
+  const events = botEvents()
   const published = []
   const reads = []
   const { followBotHostNotices } = load('src/renderer/src/lib/bot-host-refresh.ts', {
@@ -492,14 +495,7 @@ async function countOrder() {
     },
     '../../../shared/bots/core/bot-change-scope': scope,
     '../../../shared/bots/hosts/paired-host-read-limiter': { createPairedHostReadLimiter: () => ({}) },
-    './bots-changed-window-event': {
-      onBotsChanged: (receive, _, interest) => {
-        notify = event => {
-          const parsed = scope.readBotChangeScopeWithItems(event)
-          if (scope.botChangeConcerns(parsed, interest)) receive('local', parsed)
-        }
-      }
-    },
+    './bots-changed-window-event': events,
     './bot-catalog-snapshot': {
       readBotHostState: () => 'live',
       publishBotNeedsYou: (_, counts) => published.push(counts.at),
@@ -509,56 +505,100 @@ async function countOrder() {
     './bot-hosts': { botHostTarget: id => id },
     './bot-read-retry': { createBotReadRetry: () => ({ reset() {} }) }
   })
-  followBotHostNotices()
+  const stop = followBotHostNotices()
   const first = Promise.withResolvers()
   const second = Promise.withResolvers()
+  const failed = Promise.withResolvers()
   let calls = 0
-  const h = host({ needsYouCounts: () => [first, second][calls++].promise })
+  const h = host({
+    needsYouCounts: () => [first, second, failed][calls++].promise,
+    emit: notice => events.emitBotsChangedWindowEvent('local', notice)
+  })
   h.service.changed({ kinds: ['items'] })
   h.advance(0)
-  h.service.changed({ kinds: ['items'] })
+  h.service.changed({ kinds: ['items', 'groups'], groupIds: ['mixed'] })
   h.advance(500)
   h.room('cedar')
   h.advance(700)
   h.room('cedar', 'rose')
+  h.service.changed({ kinds: ['groups'] })
   h.advance(1700)
   second.resolve({ at: 20, counts: { a: 2 } })
   await settle()
-  assert.deepEqual(h.events, [], 'A newer result must not pass an older pending count')
+  assert.deepEqual(h.events.map(e => e.contents), [
+    { kinds: ['groups'], groupIds: ['cedar'] },
+    { kinds: ['groups'], groupIds: ['cedar', 'rose'] }
+  ], 'Only named room notices can pass an older pending count')
+  assert.deepEqual(published, [])
+  assert.deepEqual(reads, [])
   first.resolve({ at: 10, counts: { a: 1 } })
   await settle()
   assert.equal(calls, 2)
-  assert.deepEqual(h.events.map(e => e.contents.kinds), [['items'], ['items'], ['groups']])
-  assert.deepEqual(h.events[2].contents.groupIds, ['cedar','rose'])
-  h.events.forEach(e => notify(e.contents))
+  assert.deepEqual(h.events.slice(2).map(e => e.contents.kinds), [
+    ['items'], ['items', 'groups'], ['groups']
+  ])
+  assert.deepEqual(h.events[3].contents.groupIds, ['mixed'])
   assert.deepEqual(published, [10,20])
   assert.deepEqual(reads, [], 'Ordered counts must avoid extra reads')
-  notify({ kinds: ['items'] })
+  h.service.changed({ kinds: ['items'] })
+  h.advance(1710)
+  failed.reject(new Error('Badge unavailable'))
   await settle()
   assert.deepEqual(reads, ['bots.list'], 'A missing count requires a catalog read')
   assert.deepEqual(published, [10,20])
   h.service.dispose()
+  stop()
   console.log('Delayed counts remain ordered, with no catalog reads. Missing count triggered one list read')
 }
 
+// A delayed badge read must not hold a saved reply, even across overlapping room updates.
 async function queuedNotices() {
-  for (const disposed of [false, true]) {
-    const held = Promise.withResolvers()
-    const hostState = host({ needsYouCounts: () => held.promise })
-    hostState.service.changed({ kinds: ['items'] })
-    for (let i = 1; i <= 6; i++) {
-      hostState.advance(i * 135)
-      hostState.room('archive', 'g' + i)
-    }
-    hostState.advance(1100)
-    assert.deepEqual(hostState.events, [])
-    if (disposed) hostState.service.dispose()
-    held.resolve({ at: 1, counts: { a: 0 } })
-    await settle()
-    const expected = disposed ? [] : [['items'], ['groups']]
-    assert.deepEqual(hostState.events.map(e => e.contents.kinds), expected, 'Deferred notices must merge and honor disposal')
-    if (!disposed) assert.deepEqual(hostState.events[1].contents.groupIds, ['archive', 'g1', 'g2','g3','g4','g5','g6'])
+  const held = Promise.withResolvers()
+  const clock = virtualClock()
+  const r = readers(clock)
+  const off = r.watch()
+  const h = host({
+    needsYouCounts: () => held.promise,
+    emit: notice => r.emit('local', notice)
+  }, clock)
+  r.open('local', 'cairn', 'live')
+  r.open('local', 'other', 'unrelated')
+  r.open('two', 'cairn', 'remote')
+  for (const call of r.calls) call.resolve('opened')
+  await settle()
+  h.service.changed({ kinds: ['items'] })
+  h.advance(25)
+  h.room('cairn')
+  h.advance(26)
+  await settle()
+  assert.deepEqual(r.calls.slice(3).map(c => c.name), ['live'], 'Pending badge blocked the room')
+  for (let i = 1; i <= 30; i++) {
+    h.advance(26 + 10 * i)
+    h.room('cairn')
   }
+  h.advance(400)
+  await settle()
+  assert.equal(r.calls.length, 4, 'Never issue parallel transcript reads for one room')
+  r.calls[3].resolve('running')
+  await settle()
+  r.calls[4].resolve('saved')
+  await settle()
+  assert.deepEqual(r.display.slice(3), ['running', 'saved'])
+  assert.deepEqual(r.calls.slice(3).map(c => c.name), ['live', 'live'])
+  assert.equal(r.groups.length, 1, 'The sidebar still coalesces a burst')
+  off()
+  r.close()
+  h.room('cairn')
+  h.service.dispose()
+  held.resolve({ at: 1, counts: { a: 0 } })
+  r.groups[0].resolve({ groups: [] })
+  await settle()
+  h.advance(5000)
+  assert.deepEqual(h.forRoom('cairn'), [25, 150, 275, 400])
+  assert.equal(h.events.length, 4, 'Disposal must cancel room timers and outstanding counts')
+  assert.equal(r.groups.length, 1)
+  assert.equal(r.calls.length, 5)
+  console.log('Live transcript progressed under delayed counts with one trailing read')
 }
 
 // The composer must keep explaining a failed post while another agent's replies arrive.

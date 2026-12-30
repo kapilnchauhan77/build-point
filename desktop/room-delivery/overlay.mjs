@@ -3,44 +3,19 @@ import { readFileSync } from 'node:fs'
 export function prepareRoomDelivery({ edit, write }) {
   edit('src/main/bots/core/bot-change-notices.ts', [
     ['  private timer: ReturnType<typeof setTimeout>', `  private roomChanges?: BotChangeNotices
-  private delayedRooms?: PendingBotChanges
   private disposed = false
   private timer: ReturnType<typeof setTimeout>`],
-    ['    this.enqueue(scope)', `    // Batch room invalidations separately so they never consume the owner's urgent notification.
+    ['    this.enqueue(scope)', `    // Named rooms carry no badge counts. Never wait behind an unrelated items read.
     if (scope.kinds?.length === 1 && scope.kinds[0] === 'groups' && scope.groupIds?.length) {
       this.roomChanges ??= new BotChangeNotices({
-        ...this.deps,
-        delayMs: Math.min(125, this.deps.delayMs ?? BOT_CHANGE_NOTICE_DELAY_MS),
-        emit: (notice) => this.sendRooms(notice)
+        emit: (notice) => this.deps.emit(notice),
+        hasBots: () => this.deps.hasBots(),
+        delayMs: Math.min(125, this.deps.delayMs ?? BOT_CHANGE_NOTICE_DELAY_MS)
       })
       this.roomChanges.enqueue(scope)
       return
     }
     this.enqueue(scope)`],
-    ['  private enqueue(scope: BotChangeScope): void {', `  private sendRooms(scope: BotChangeScope): void {
-    // A slow badge count must not release a burst of identical refresh requests.
-    if (!this.sending) {
-      this.deps.emit(scope)
-      return
-    }
-    if (this.delayedRooms) {
-      addBotChange(this.delayedRooms, scope)
-      return
-    }
-    const pending = pendingBotChanges()
-    this.delayedRooms = pending
-    addBotChange(pending, scope)
-    void this.sending
-      .then(() => {
-        if (this.delayedRooms === pending) {
-          this.delayedRooms = undefined
-          this.deps.emit(botChangeNotice(pending))
-        }
-      })
-      .catch((error: unknown) => console.warn('[bots] sending a room change failed', error))
-  }
-
-  private enqueue(scope: BotChangeScope): void {`],
     ['      .then((needsYou) => this.deps.emit(needsYou ? { ...scope, needsYou } : scope))',
       `      .then((needsYou) => {
         if (!this.disposed) {
@@ -54,7 +29,6 @@ export function prepareRoomDelivery({ edit, write }) {
     ['    if (!this.deps.hasBots()) {', '    if (this.disposed || !this.deps.hasBots()) {'],
     ['  dispose(): void {', `  dispose(): void {
     this.disposed = true
-    this.delayedRooms = undefined
     this.roomChanges?.dispose()
     this.roomChanges = undefined`]
   ])
