@@ -49,7 +49,7 @@ const actors = [
   { id: "scout", name: "Scout" },
   { id: "forge", name: "Forge" },
 ];
-const groups = { runtime: { bots: { list: () => actors } } };
+const groups = { runtime: { parts: { bots: { records: { list: () => actors } } } } };
 const group = { name: "Release review", members: actors.map(({ id }) => ({ botId: id })) };
 const visitor = { id: "simulated", role: "viewer", name: "Peer", online: true, expiresAt: 2e12 };
 const attachment =
