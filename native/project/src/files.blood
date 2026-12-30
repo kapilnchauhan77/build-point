@@ -97,11 +97,13 @@ priv struct Data {
     bytes: std.bytes.Bytes
 }
 
-priv fn read_leaf(dir: std.os.DirFd, name: str, device: u64, max: u64) -> Data
-    needs { std.os.Libc } fails { Issue } {
+// Use the pre-open name check for the size gate as well. A snapshot needs
+// the verified metadata even when the file exceeds its remaining budget.
+priv fn bounded_leaf(dir: std.os.DirFd, name: str, device: u64, max: u64, nonregular: Issue)
+    -> (std.sys.Stat, Option<std.bytes.Bytes>) needs { std.os.Libc } fails { Issue } {
     let before = metadata(dir, name)?
-    if !regular(before, device) { fail .Denied }
-    if before.len > max { fail .Large }
+    if !regular(before, device) { fail nonregular }
+    if before.len > max { return (before, .None) }
     let opts = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow()
     let file = dir.open_at_bytes(name, opts, 0) catch { _ => fail .Changed }
     defer std.os.close_quiet(move file)
@@ -117,7 +119,14 @@ priv fn read_leaf(dir: std.os.DirFd, name: str, device: u64, max: u64) -> Data
     }
     let end = file.fstat() catch { _ => fail .Changed }
     if std.sys.stat_meta(end) != before || metadata(dir, name)? != before { fail .Changed }
-    Data { info: before, bytes: move data }
+    (before, .Some(move data))
+}
+
+priv fn read_leaf(dir: std.os.DirFd, name: str, device: u64, max: u64) -> Data
+    needs { std.os.Libc } fails { Issue } {
+    let (info, data) = bounded_leaf(dir, name, device, max, .Denied)?
+    let .Some(bytes) = move data else { fail .Large }
+    Data { info, bytes: move bytes }
 }
 
 // No caller passes absolute paths. Rewalk from the pinned root after the

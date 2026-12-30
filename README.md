@@ -159,7 +159,7 @@ After running a local check, choose **Review rerun** to see the command and fold
 | Ctrl+K, Ctrl+B | Find a thread, project or action, or toggle the sidebar |
 | Ctrl+N, Ctrl+O | Create a thread or open a project |
 
-In a reader, try `24`, `24:5` or `24-31` in **Go to line**. In a diff, use a new-file line number from the current page. To find a past conversation, choose **Search → Search messages in all threads**. The host can search posted messages in all open projects or narrow the search to the original project. Use **Earlier** and **Later** for context, **Results** to return, and **Latest** to catch up.
+In a reader, try `24`, `24:5` or `24-31` in **Go to line**. In a wide reader, typing a valid position shows a short preview of the destination beside the input. Wrapped rows keep their original line numbers. Press Enter to jump or Escape to return without moving. In a diff, use a new-file line number from the current page. To find a past conversation, choose **Search → Search messages in all threads**. The host can search posted messages in all open projects or narrow the search to the original project. Use **Earlier** and **Later** for context, **Results** to return, and **Latest** to catch up.
 
 Owner drafts are stored locally by thread. They can include code and account names. After a normal restart, Build Point returns to the last explicitly selected local thread if it is still active. It matches project and thread IDs even if two titles are identical. Only sent messages enter the shared thread. Guest drafts stay in memory. Prompts accept up to 65,536 UTF-8 bytes.
 
@@ -186,6 +186,8 @@ studio
 Restart Build Point on both machines and create a fresh invitation. Without a peers file, invites are local. SSH uses the guest service in `~/.local/bin/build-point-core` on the host. A shared thread contains its message history and future replies. The project directory stays on the host. The app does not synchronize two Git working trees.
 
 In **Join shared thread**, choose **Check access** to test SSH before joining. With multiple trusted computers, paste a link first to select its host. You can also run `~/.local/bin/build-point-native --check-peer ALIAS` with a trusted alias. Both checks start the guest service without sending the invitation and compare the two app versions. They read no thread content. A phone tunnel has a separate [forwarding requirement](native/mobile/README.md).
+
+A trusted launcher can pipe one remote invitation to `~/.local/bin/build-point-native --join-stdin` and close the pipe. This opens a guest window without restoring the last local thread. It accepts only an alias already in the peers file, with no spaces or extra lines. Paste local invites in **Join shared thread**. Keep the link out of command arguments, shell history, and environment variables.
 
 **Trust boundary.** Treat links as secrets. A thread grant controls what the guest interface can do. Anyone with an ordinary SSH shell on the owner's account already has wider operating system access. Use this setup with trusted computers. For narrower access, see the [phone setup](native/mobile/README.md) and use a restricted SSH forward. Keep the loopback server private.
 

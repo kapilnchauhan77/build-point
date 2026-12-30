@@ -117,11 +117,16 @@ priv fn widgets(win: u64, view: u64, start: std.ffi.CStr, agent: bool) needs { G
     if Gtk.get(win, c"source_count") > 1 { source_controls(win, sources) }
     else {
         let scope = Gtk.label(if agent { c"Thread browser" } else { c"Private · No thread" })
-        if !agent { Gtk.tooltip(scope, c"Choose “Use with thread” in Build Point to add links and text to a draft.") }
+        if !agent {
+            Gtk.align(scope, 0.0)
+            Gtk.wrap(scope, 1)
+            Gtk.tooltip(scope, c"Choose “Use with thread” in Build Point to add links and text to a draft.")
+            Gtk.put(win, c"private_details", sources)
+        }
         Gtk.add(sources, scope)
     }
-    let status = group_row(footer)
-    let notice = Gtk.label(if agent { c"Close this window to cancel." } else { c"Private session" })
+    let status = if agent { group_row(footer) } else { sources }
+    let notice = Gtk.label(if agent { c"Close this window to cancel." } else { c"" })
     Gtk.style(notice, c"dim-label")
     Gtk.wide(notice, 1)
     Gtk.align(notice, 0.0)
@@ -134,6 +139,10 @@ priv fn widgets(win: u64, view: u64, start: std.ffi.CStr, agent: bool) needs { G
         path_controls(win, column)
         research_controls(win, column)
         ready(win, false)
+    } else {
+        let dismiss = button(win, footer, c"close_browser", c"Close browser")
+        Gtk.valign(dismiss, 3)
+        Gtk.tooltip(dismiss, c"End private session (Ctrl+W)")
     }
 }
 

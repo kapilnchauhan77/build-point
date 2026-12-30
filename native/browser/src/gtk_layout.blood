@@ -20,6 +20,10 @@ priv fn toolbar_layout(width: i32) -> u64 {
     FULL_BAR
 }
 
+priv fn stack_footer_details(layout: u64, multiple: bool) -> bool {
+    layout <= SPLIT_BAR || multiple && layout != FULL_BAR
+}
+
 priv fn responsive_button(win: u64, key: std.ffi.CStr, icons: bool,
                           text: std.ffi.CStr, icon: std.ffi.CStr) needs { Gtk } {
     let item = Gtk.get(win, key)
@@ -69,10 +73,13 @@ priv fn arrange_bars(win: u64, width: i32) needs { Gtk } {
             Gtk.button_text(Gtk.get(win, c"source_prev"), previous)
             Gtk.button_text(Gtk.get(win, c"source_next"), if narrow { c"Next" } else { c"Next source" })
         }
-        stack_row(win, c"footer", narrow || multiple && compact)
+        stack_row(win, c"footer", stack_footer_details(layout, multiple))
         stack_row(win, c"path_row", icons)
         stack_row(win, c"research_bar", compact)
         stack_row(win, c"research_actions", narrow)
+    } else {
+        // Keep Close browser on the right while the title moves below the private scope.
+        stack_row(win, c"private_details", stack_footer_details(layout, false))
     }
 }
 

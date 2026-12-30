@@ -17,7 +17,9 @@ The browser accepts up to five references, 4,096 bytes of text per reference and
 
 **Open browser** starts a separate private WebKit window without the draft controls.
 When launched from an active local thread, the desktop returns to that thread and keeps
-the unsent prompt. You can tile the windows side by side. WebKit reports page load errors.
+the unsent prompt. You can tile the windows side by side. When you finish browsing,
+choose **Close browser** or press Ctrl+W on Linux or Command+W on macOS. This ends
+the private session and leaves your draft unchanged.
 Choose **Use with thread** separately to review references before adding them to the draft.
 
 ## Cite a local page

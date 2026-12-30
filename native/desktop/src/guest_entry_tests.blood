@@ -1,0 +1,68 @@
+namespace studio
+
+test "Guest entry starts with a grant read and never restores or saves an owner draft" {
+    let code = "a1".repeat(32)
+    let peer = "p".repeat(63)
+    for end in ["", "\n", "\r\n"] {
+        provide { std.sys.Stdio.Capture } {
+            let s = State { me: "home", trusted: [peer.clone()], reopen: Visit { project: 2, thread: 3 } }
+            std.sys.Stdio.Capture.feed_text("buildpoint://$peer/$code$end")
+            assert join_stdin(mut s)
+            assert guest(s) && s.remote == peer && !s.live && !can_post(s) && !s.reload
+            assert s.link.is_empty() && s.copy_now.is_empty() && s.reopen == Visit {} && !s.visit_pending
+            let q = next_request(mut s, 1)
+            assert q.op == "read" && q.token == code && q.thread == 0 && !q.resume_draft
+            let r = wire.Response { ok: true, thread: 17, role: "contributor", revision: 1 }
+            assert receive(mut s, q, move r, 2)
+            assert s.thread == 17 && s.live && can_post(s) && s.draft.is_empty()
+            s.draft = "Guest text"
+            track_draft(mut s, 3)
+            assert s.local_notes.is_empty() && draft_close_plan(mut s) == .Leaving
+        }
+    }
+}
+
+test "Guest entry rejects extra lines, whitespace, malformed and nonremote invitations privately" {
+    let code = "b2".repeat(32)
+    let link = "buildpoint://desk/$code"
+    for input in ["", "\n", "$link\n\n", "$link\nextra", "\n$link", "$link\r", "$link\0", " $link",
+        "$link ", "buildpoint://desk/1234", "buildpoint://-option/$code", "buildpoint://other/$code",
+        "buildpoint://here/$code", "buildpoint://home/$code"] {
+        provide { std.sys.Stdio.Capture } {
+            let s = State { me: "home", trusted: ["desk"] }
+            std.sys.Stdio.Capture.feed_text(input)
+            assert !join_stdin(mut s)
+            assert !guest(s) && s.link.is_empty() && s.remote.is_empty() && s.notice.is_empty()
+            assert std.sys.Stdio.Capture.stdout_bytes().is_empty() && std.sys.Stdio.Capture.stderr_bytes().is_empty()
+        }
+    }
+}
+
+test "Guest entry refuses terminal input and bounds the overflow probe" {
+    provide { std.sys.Stdio.Capture } {
+        let s = State { trusted: ["desk"] }
+        let input = "x".repeat(4096)
+        std.sys.Stdio.Capture.feed_text(input)
+        std.sys.Stdio.Capture.set_tty(true)
+        assert !join_stdin(mut s) && std.sys.Stdio.Capture.stdin_left() == input.len()
+        std.sys.Stdio.Capture.set_tty(false)
+        assert !join_stdin(mut s) && std.sys.Stdio.Capture.stdin_left() == input.len() - GUEST_INPUT_LIMIT - 1
+        assert !guest(s) && s.link.is_empty()
+    }
+}
+
+test "Guest entry reconnects with the same grant and stays closed after denial" {
+    provide { std.sys.Stdio.Capture } {
+        let code = "c3".repeat(32)
+        let s = State { trusted: ["desk"] }
+        std.sys.Stdio.Capture.feed_text("buildpoint://desk/$code")
+        assert join_stdin(mut s)
+        let first = next_request(mut s, 1)
+        offline(mut s)
+        let retry = next_request(mut s, 2)
+        assert first.op == "read" && retry.op == "read" && retry.token == code && retry.thread == 0
+        assert receive(mut s, retry, wire.Response { denied: true }, 3)
+        assert s.ended && s.token.is_empty() && s.link.is_empty() && s.join_failure == .Remote
+        assert next_request(mut s, 4).op.is_empty() && draft_close_plan(mut s) == .Leaving
+    }
+}

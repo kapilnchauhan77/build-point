@@ -59,10 +59,13 @@ test "Rename pairing keeps staged and unstaged flags and avoids ambiguous copies
     let b = Revision { oid: .Some(git.Oid.hash_object(.Sha1, .Blob, b"after")) }
     let snap = Snapshot {}
     snap.items.insert("old", Versions { head: a })
+    snap.items.insert("kept", Versions { head: a, index: a, work: a })
     snap.items.insert("new", Versions { index: a, work: b })
     pair_moves(mut snap, true)
+    pair_moves(mut snap, false)
     let moved = change("new", snap.items.get("new")?, snap.previous.get("new")?)
     assert moved.staged && moved.unstaged && moved.previous == "old" && moved.status == "renamed"
+    assert snap.previous.len() == 1 && !snap.items.get("kept")?.blocked
     let copies = Snapshot {}
     copies.items.insert("old", Versions { head: a, index: a })
     copies.items.insert("one", Versions { work: a })
@@ -103,9 +106,17 @@ test "Snapshot reads pin each parent and respect the remaining byte budget" {
         std.sys.Fs.write_atomic(tmp.join("empty")?, b"")?
         let (over, skipped) = work_file(dir, "src/unit", device, 4)?
         assert over.len == 5 && skipped.is_none()
+        assert (try read_leaf(dir, "missing", device, 4)) is .Err(.Missing)
+        assert (try read_leaf(dir, "src", device, 4)) is .Err(.Denied)
+        assert (try work_file(dir, "src", device, 4)) is .Err(.Changed)
         let (zero, empty) = work_file(dir, "empty", device, 0)?
         let .Some(empty_bytes) = empty else { assert false; return }
         assert zero.len == 0 && empty_bytes.to_str()? == ""
+        let child = directory(dir, "src", device)?
+        defer std.os.DirFd.close_quiet(move child)
+        assert (try read_leaf(child, "unit", device, 4)) is .Err(.Large)
+        let direct = read_leaf(child, "unit", device, 5)?
+        assert direct.info == over && direct.bytes.to_str()? == "first"
         let (full, bytes) = work_file(dir, "src/unit", device, 5)?
         let .Some(contents) = bytes else { assert false; return }
         assert full == over && contents.to_str()? == "first"
@@ -121,6 +132,30 @@ test "Snapshot reads pin each parent and respect the remaining byte budget" {
         assert (try work_file(dir, "alias/unit", device, 5)) is .Err(.Denied)
         assert (try work_file(dir, "src/link", device, 5)) is .Err(.Changed)
         assert (try work_file(dir, "src/unit", device + 1, 5)).is_err()
+    }
+}
+
+test "Status distinguishes ignored and blocked paths from confirmed deletions" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-omitted")?
+        defer tmp.close_quiet()
+        let dir = std.os.DirFd.open_dir_nofollow(tmp.path())?
+        defer std.os.DirFd.close_quiet(move dir)
+        std.sys.Fs.write_atomic(tmp.join(".gitignore")?, b"ignored\n")?
+        std.sys.Fs.write_atomic(tmp.join("ignored")?, b"other")?
+        std.sys.Fs.write_atomic(tmp.join("kept")?, b"first")?
+        let store = store_for(Layout { local: ".git", common: ".git" }, descriptor(dir)?.dev, .Sha1)
+        let a = Revision { oid: .Some(git.Oid.hash_object(.Sha1, .Blob, b"first")) }
+        let snap = Snapshot {}
+        for name in ["ignored", "kept", "gone"] {
+            snap.items.insert(name.clone(), Versions { head: a, index: a, index_size: 5 })
+        }
+        snap.items.insert("blocked", Versions { head: a, blocked: true })
+        work_entries(dir, store, mut snap)?
+        assert snap.partial && snap.items.get("ignored")?.blocked && snap.items.get("blocked")?.blocked
+        assert snap.items.get("kept")?.work == a && !snap.items.get("gone")?.blocked
+        let paths = changed_paths(snap)
+        assert paths.len() == 1 && paths[0] == "gone"
     }
 }
 

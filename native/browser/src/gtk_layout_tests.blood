@@ -10,3 +10,16 @@ test "GTK gives a tiled browser a full address row and reachable preview control
     assert toolbar_layout(640) == FULL_BAR
     assert toolbar_layout(1060) == FULL_BAR
 }
+
+test "Private scope and page status stack beside Close browser in phone-sized windows" {
+    for width in [235i32, 305, 390, 464] {
+        assert stack_footer_details(toolbar_layout(width), false)
+    }
+    for width in [465i32, 639] {
+        let layout = toolbar_layout(width)
+        assert !stack_footer_details(layout, false)
+        assert stack_footer_details(layout, true)
+    }
+    assert !stack_footer_details(toolbar_layout(640), true)
+    assert !stack_footer_details(toolbar_layout(1060), false)
+}

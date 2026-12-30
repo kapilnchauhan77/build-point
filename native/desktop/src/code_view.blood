@@ -360,7 +360,8 @@ priv fn code_footer(b: CodeBuffer, mut v: ui.View<Msg>, f: CodeFrame) {
 }
 
 priv fn code_view(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, height: f32,
-                  hint: str = "Find in file", check_output: bool = false, typography: CodeStyle = CodeStyle {}) needs { ui.WindowHost } {
+                  hint: str = "Find in file", check_output: bool = false, typography: CodeStyle = CodeStyle {},
+                  source_preview: Option<str> = .None) needs { ui.WindowHost } {
     let bg = fill(mut v, CANVAS)
     v.col("code", ui.Box { h: .Fixed(height), style: bg }) { mut v =>
         if !b.supported {
@@ -370,7 +371,7 @@ priv fn code_view(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, hei
         let sheet = height - if b.finding || b.locating { 73.0 } else { 31.0 }
         if sheet < 44.0 || width < 225.0 { label(mut v, "compact", "Enlarge editor to continue.", 12.0, MUTED); return }
         if b.finding { code_find_bar(b, mut v, host, width, hint) }
-        if b.locating { code_location_bar(b, mut v, host, width) }
+        if b.locating { code_location_bar(b, mut v, host, width, source_preview) }
         let font = ui.Font.sized(typography.size, code_face())
         let cell = std.num.max(1.0, v.measure_text("0000000000", font) / 10.0)
         let f = code_frame(b, width, sheet, cell, typography)

@@ -1,0 +1,21 @@
+namespace studio
+
+// buildpoint://, a 63-byte alias, slash, 64 hex digits and optional CRLF.
+priv const GUEST_INPUT_LIMIT: u64 = 13 + 63 + 1 + 64 + 2
+
+// Called on the fresh desktop state, before restoring an owner visit or
+// starting a channel. Only the host can resolve the invite to a thread.
+priv fn join_stdin(mut s: State) -> bool needs { std.sys.Stdio } {
+    if std.sys.Stdio.is_tty(0) { return false }
+    let .Ok(bytes) = try std.sys.Stdio.read_all_bytes(GUEST_INPUT_LIMIT) else { return false }
+    let .Ok(raw) = try bytes.into_str() else { return false }
+    let end = if raw.ends_with("\r\n") { "\r\n" } else { "\n" }
+    let line = std.text.strip_suffix(raw, end) ?? raw.clone()
+    // The GUI accepts pasted whitespace. A launcher must send exactly one link.
+    if line != line.trim() { return false }
+    let .Some(addr) = guest_address(line) else { return false }
+    if addr.before == "here" || addr.before == s.me || !s.trusted.contains(addr.before) { return false }
+    s.link = move line
+    join(mut s)
+    guest(s) && s.remote == addr.before
+}

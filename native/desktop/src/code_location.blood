@@ -92,24 +92,49 @@ priv fn code_select_line(mut b: CodeBuffer) {
 
 priv fn location_id(parent: ui.Id) -> ui.Id { parent.child("code").child("location").child("position") }
 
-priv fn code_location_bar(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32) needs { ui.WindowHost } {
+// Preview the actual source row. A long wrapped line may occupy several
+// screen rows. Resolve the position exactly as Enter will, never by pixels.
+priv fn location_preview(b: CodeBuffer) -> str {
+    if !b.locating || b.missing || !b.patch.is_empty() || !b.location.selection.empty() { return "" }
+    let .Some(at) = code_address(b, b.location.value) else { return "" }
+    let row = b.rows[code_index(b.rows, at.start())]
+    earlier_excerpt(b.doc.text()[row.start..row.end])
+}
+
+priv fn code_location_bar(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32,
+                          source_preview: Option<str> = .None) needs { ui.WindowHost } {
     let pane = fill(mut v, PANEL)
     v.row("location", ui.Box { h: .Fixed(42.0), style: pane, pad: ui.Insets.xy(8.0, 4.0), gap: 6.0, align: .Center }) { mut v =>
         let spec = field(mut v, .Fill, 32.0)
         let query = ui.TextField { value: b.location.value.clone(), selection: b.location.selection, rev: b.location.rev }
         let hint = if !b.patch.is_empty() && b.patch[0].kind == .File { "New line in this file" }
             else if !b.patch.is_empty() { "New line in this diff" } else { "Line, line:column or range" }
-        let compact_error = b.missing && width >= 320.0 && width < 500.0
-        let right = if width >= 500.0 { 320.0 } else if compact_error { 241.0 } else { 139.0 }
-        query.layout(host, ui.FieldFont { size: 14.0, face: ui.FACE_REGULAR }, std.num.max(24.0, width - right))
+        // Keep the field and both buttons stationary while the preview changes.
+        let compact_error = b.missing && width < 500.0
+        let title = if width < 300.0 { "Line" } else if compact_error { "Check line" } else { "Go to line" }
+        let caption: f32 = if width < 250.0 { 0.0 } else if width < 300.0 { 32.0 } else { 76.0 }
+        if caption > 0.0 {
+            v.row("heading", ui.Box { w: .Fixed(caption), align: .Center }) { mut v =>
+                label(mut v, "title", title, 13.0, if compact_error { WARNING } else { TEXT }, ui.FACE_MEDIUM)
+            }
+        }
+        let space: f32 = if width >= 500.0 { std.num.min(385.0, width - 337.0) } else { 0.0 }
+        let fixed: f32 = 16.0 + 55.0 + 64.0 + 12.0
+        if caption > 0.0 { fixed += caption + 6.0 }
+        if space > 0.0 { fixed += space + 6.0 }
+        query.layout(host, ui.FieldFont { size: 14.0, face: ui.FACE_REGULAR }, std.num.max(24.0, width - fixed - 24.0))
         v.text_field("position", hint, query, spec,
             |move change| .Code { serial: b.serial, edit: .Location(move change) })
         v.on_input(|move e| code_query_input(b, move e))
-        if compact_error { label(mut v, "info", "Check position", 12.0, WARNING) }
-        else if width >= 500.0 {
+        if space > 0.0 {
+            let preview = source_preview ?? location_preview(b)
             let info = if b.missing { "Position unavailable" } else if !b.patch.is_empty() { "New lines in this diff" }
-                else { "Try 12, 12:8 or 12-18" }
-            label(mut v, "info", info, 12.5, if b.missing { WARNING } else { MUTED })
+                else if preview.is_empty() { "Try 12, 12:8 or 12-18" } else { preview.clone() }
+            let face = if preview.is_empty() { ui.FACE_REGULAR } else { code_face() }
+            v.row("detail", ui.Box { w: .Fixed(space), align: .Center }) { mut v =>
+                let sample = fitted(mut v, info, space - 4.0, 12.5, face)
+                label(mut v, "info", sample, 12.5, if b.missing { WARNING } else { MUTED }, face)
+            }
         }
         action(mut v, "go", if b.missing { "Retry" } else { "Go" }, .Fixed(55.0),
             .Code { serial: b.serial, edit: .Jump }, if b.missing { .Quiet } else { .Primary }, 28.0)

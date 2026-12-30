@@ -109,31 +109,32 @@ priv fn needs_walk(root: std.os.DirFd, store: Store, mut snap: Snapshot, path: s
     false
 }
 
-// Use the same freshly opened parent for the size gate and read. A file
-// that fits still goes through read_leaf, including both descriptor stats
-// and both name checks. Never use the size or timestamps to skip hashing.
-priv fn work_leaf(dir: std.os.DirFd, name: str, device: u64, limit: u64)
-    -> (std.sys.Stat, Option<std.bytes.Bytes>) needs { std.os.Libc } fails { Issue } {
-    let info = metadata(dir, name)?
-    if !regular(info, device) { fail .Changed }
-    if info.len > limit { return (info, .None) }
-    let data = read_leaf(dir, name, device, limit)?
-    if data.info != info { fail .Changed }
-    (info, .Some(move data.bytes))
-}
-
+// Use a freshly opened parent for each file. Never use the size or
+// timestamps to skip hashing a file that fits the remaining budget.
 priv fn work_file(root: std.os.DirFd, path: str, device: u64, budget: u64)
     -> (std.sys.Stat, Option<std.bytes.Bytes>) needs { std.os.Libc } fails { Issue } {
     let limit = std.num.min(budget, PREVIEW_BYTES)
     let at = last_part(path)
-    if at == 0 { return work_leaf(root, path, device, limit)? }
+    if at == 0 { return bounded_leaf(root, path, device, limit, .Changed)? }
     if at == 1 { fail .Denied }
     let dir = directory(root, path[0..at-1], device)?
     defer std.os.DirFd.close_quiet(move dir)
-    let (info, bytes) = work_leaf(dir, path[at..path.len()], device, limit)?
+    let (info, bytes) = bounded_leaf(dir, path[at..path.len()], device, limit, .Changed)?
     // Rewalk from the registered root, never from the pinned parent.
     if lookup(root, path, device)? != info { fail .Changed }
     (info, move bytes)
+}
+
+// Copy only the paths that still need an existence check. Release the
+// paired map views before work_entries marks any of those rows blocked.
+priv fn unchecked_paths(snap: Snapshot) -> Vec<str> {
+    let paths = snap.items.keys_view()
+    let rows = snap.items.values_view()
+    let pending: Vec<str> = []
+    for i in 0..paths.len() {
+        if !rows[i].blocked && !exists(rows[i].work) { pending.push(paths[i].clone()) }
+    }
+    move pending
 }
 
 priv fn work_entries(root: std.os.DirFd, store: Store, mut snap: Snapshot)
@@ -166,10 +167,9 @@ priv fn work_entries(root: std.os.DirFd, store: Store, mut snap: Snapshot)
 
     // An omitted path could be an ignored file, a special file or an
     // unvisited entry beyond the walk budget. Only ENOENT means deletion.
-    for path in snap.items.keys() {
-        let .Some(row) = snap.items.get_cloned_str(path) else { fail .Changed }
-        if row.blocked || exists(row.work) { continue }
+    for path in unchecked_paths(snap) {
         if (try present(root, path, store.device)) is .Ok(false) { continue }
+        let .Some(row) = snap.items.get_cloned_str(path) else { fail .Changed }
         row.blocked = true
         snap.partial = true
         snap.items.insert_str_view(path, row)
@@ -182,12 +182,15 @@ priv fn candidate(mut keys: std.Map<git.Oid, str>, oid: git.Oid, path: str) {
     else { keys.insert(oid, path.clone()) }
 }
 
-priv fn pair_moves(mut snap: Snapshot, staged: bool) {
-    let removed: std.Map<git.Oid, str> = std.Map.new()
-    let added: std.Map<git.Oid, str> = std.Map.new()
-    for path in snap.items.keys_view() {
-        let .Some(row) = snap.items.get_cloned_str(path) else { continue }
-        if row.blocked || snap.previous.contains_str(path) { continue }
+priv fn move_candidates(snap: Snapshot, staged: bool, mut removed: std.Map<git.Oid, str>,
+                        mut added: std.Map<git.Oid, str>) {
+    let paths = snap.items.keys_view()
+    let rows = snap.items.values_view()
+    for i in 0..paths.len() {
+        let row = rows[i]
+        if row.blocked || (exists(row.head) && exists(row.work)) { continue }
+        let path = paths[i]
+        if snap.previous.contains_str(path) { continue }
         if !exists(row.work) && exists(row.head) && exists(row.index) != staged {
             let src = if staged { row.head } else { row.index }
             if src.oid is .Some(oid) { candidate(mut removed, oid, path) }
@@ -196,6 +199,12 @@ priv fn pair_moves(mut snap: Snapshot, staged: bool) {
             if dst.oid is .Some(oid) { candidate(mut added, oid, path) }
         }
     }
+}
+
+priv fn pair_moves(mut snap: Snapshot, staged: bool) {
+    let removed: std.Map<git.Oid, str> = std.Map.new()
+    let added: std.Map<git.Oid, str> = std.Map.new()
+    move_candidates(snap, staged, mut removed, mut added)
     for oid in removed.keys_view() {
         let .Some(from) = removed.get_cloned(oid) else { continue }
         let .Some(to) = added.get_cloned(oid) else { continue }

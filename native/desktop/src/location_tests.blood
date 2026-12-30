@@ -49,3 +49,95 @@ test "the line bar owns Enter, restores focus and never writes a position into t
         assert b.doc.text() == "one\ntwo\nthree\nfour" && b.undo.is_empty()
     }
 }
+
+test "Go to line previews the physical source and keeps actions in place while typing" {
+    provide { ui.WindowHost } {
+        for width in [225.0f32, 255.0, 312.0, 390.0, 500.0, 680.0, 1140.0] {
+            let wide = "wrap".repeat(80)
+            let source = "start\n$wide\n    values.append(item)\n    return sum(values)\n"
+            let b = code_open(source.clone(), "total.py", 71)
+            let w = ui.Scene.open<Msg>(384, width, 260.0)
+            let shell = ui.Window.headless(.Dark)
+            let parent = ui.key("frame")
+            let bar = parent.child("code").child("location")
+            let id = code_id(parent)
+            let target = location_id(parent)
+            w.prefer(.Instant)
+            let _ = w.step_with(b, mut shell, ui.OutlineText {}, missing_find_draw)
+            w.input_with(mut b, .Focus { id }, missing_find_draw, code_test_on)
+            w.input_with(mut b, .Key { key: .Char('g'), mods: ui.Mods { cmd: true } }, missing_find_draw, code_test_on)
+            let _ = w.step_with(b, mut shell, ui.OutlineText {}, missing_find_draw)
+            assert w.focused() == target && location_preview(b).is_empty()
+            let .Some(field) = w.rect_of(target) else { assert false; return }
+            let .Some(go) = w.rect_of(bar.child("go")) else { assert false; return }
+            let .Some(cancel) = w.rect_of(bar.child("close")) else { assert false; return }
+            assert field.w >= 54.0 && field.right() < go.x && go.right() < cancel.x && cancel.right() <= width
+            if width >= 250.0 {
+                let .Some(title) = w.rect_of(bar.child("heading").child("title")) else { assert false; return }
+                assert title.w > 8.0 && title.right() < field.x
+            }
+            w.input_with(mut b, .Commit { text: "4:5" }, missing_find_draw, code_test_on)
+            let _ = w.step_with(b, mut shell, ui.OutlineText {}, missing_find_draw)
+            assert location_preview(b) == "return sum(values)"
+            let .Some(updated) = w.rect_of(target) else { assert false; return }
+            assert updated.x == field.x && updated.w == field.w
+            if width >= 500.0 {
+                let .Some(sample) = w.rect_of(bar.child("detail").child("info")) else { assert false; return }
+                assert field.right() < sample.x && sample.right() < go.x
+            }
+            w.input_with(mut b, .Key { key: .Enter }, missing_find_draw, code_test_on)
+            let _ = w.step_with(b, mut shell, ui.OutlineText {}, missing_find_draw)
+            assert !b.locating && w.focused() == id && b.range.caret == b.rows[3].start + 4
+            assert b.doc.text() == source && b.undo.is_empty() && b.center_jump
+        }
+    }
+}
+
+priv fn location_wrapped_draw(b: CodeBuffer, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    let width = v.width()
+    v.col("frame", ui.Box { h: .Fill }) { mut v =>
+        flow_sheet(b, mut v, 0, width, 260.0, true, 0, "Find in file")
+    }
+}
+
+test "Go to line shows the same source excerpt after soft wraps and window resizing" {
+    provide { ui.WindowHost } {
+        let wide = "abcdefghijk".repeat(138)
+        let b = code_open("start\n$wide\nprevious statement\nx\nend", "short.py", 72)
+        code_locate(mut b)
+        let info = ui.key("frame").child("code").child("location").child("detail").child("info")
+        for width in [500.0f32, 680.0, 1140.0] {
+            let w = ui.Scene.open<Msg>(384, width, 260.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            b.location.set("4")
+            assert location_preview(b) == "x"
+            let _ = w.step_with(b, mut shell, ui.OutlineText {}, missing_find_draw)
+            let .Some(flat) = w.rect_of(info) else { assert false; return }
+            w.invalidate()
+            let _ = w.step_with(b, mut shell, ui.OutlineText {}, location_wrapped_draw)
+            let .Some(wrapped) = w.rect_of(info) else { assert false; return }
+            // A visual row inside 'wide' is a much longer string than "x".
+            assert flat.w > 0.0 && flat.w == wrapped.w
+            b.location.set("3")
+            w.invalidate()
+            let _ = w.step_with(b, mut shell, ui.OutlineText {}, location_wrapped_draw)
+            let .Some(previous) = w.rect_of(info) else { assert false; return }
+            assert previous.w > wrapped.w + 12.0
+        }
+    }
+}
+
+test "Go to line omits misleading snippets for invalid positions, gaps, controls and patch numbers" {
+    let b = code_open("hello\n\n    café\n\u{202e}hidden\nfinal", "note.txt", 71)
+    code_locate(mut b)
+    for value in ["1:35", "9", "4", "2", "5-3"] {
+        b.location.set(value)
+        assert location_preview(b).is_empty()
+    }
+    b.location.set("3-5")
+    assert location_preview(b) == "café"
+    b.patch = [Margin { old: 3, new: 3, kind: .Context }]
+    b.location.set("3")
+    assert location_preview(b).is_empty()
+}

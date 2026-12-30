@@ -79,7 +79,10 @@ priv fn flow_sheet(b: CodeBuffer, mut v: ui.View<Msg>, host: u64, width: f32, he
     let anchor = if top == 0 && row > 0 { b.rows[row].start } else { top }
     shown.first = code_index(shown.rows, anchor)
     shown.left = 0
-    code_view(shown, mut v, host, width, height, hint, check_output, style)
+    // The projected rows are for display only. Resolve the location against
+    // the source buffer, just like Enter and line selection.
+    let preview = if b.locating && width >= 500.0 { location_preview(b) } else { "" }
+    code_view(shown, mut v, host, width, height, hint, check_output, style, .Some(move preview))
 }
 
 // Pointer and vertical key input use the same visual rows as paint. Search,

@@ -1,6 +1,6 @@
 namespace studio
 
-priv const APP_VERSION: str = "Build Point Native 0.6.0-preview.26"
+priv const APP_VERSION: str = "Build Point Native 0.6.0-preview.27"
 
 priv fn private_window(s: State) -> bool {
     s.page == .Share || s.page == .Join || s.page == .Accounts || s.page == .Mobile ||
@@ -308,11 +308,13 @@ priv fn mobile(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
 }
 
 priv fn run(move s: State) -> u8 needs { ui.WindowHost, Machine } {
-    if std.sys.Fs.exists(std.path.join(s.profile, "autopilot.json")) ?? false {
-        let _ = start(std.path.join(s.bin, "build-point-autopilot"), ["--watch"])
-    }
-    if std.sys.Fs.exists(std.path.join(s.profile, "point.sqlite3")) ?? false {
-        let _ = start(std.path.join(s.bin, "build-point-worker"), [])
+    if !guest(s) {
+        if std.sys.Fs.exists(std.path.join(s.profile, "autopilot.json")) ?? false {
+            let _ = start(std.path.join(s.bin, "build-point-autopilot"), ["--watch"])
+        }
+        if std.sys.Fs.exists(std.path.join(s.profile, "point.sqlite3")) ?? false {
+            let _ = start(std.path.join(s.bin, "build-point-worker"), [])
+        }
     }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
@@ -376,7 +378,7 @@ pub fn main() -> u8 {
         let flag = std.sys.Env.arg(0) ?? ""
         if flag == "--version" || flag == "--help" {
             let info = if flag == "--help" {
-                "Run build-point-native to open the desktop.\nUse build-point-native --check-peer ALIAS to test a trusted SSH connection.\n"
+                "Run build-point-native to open the desktop.\nUse build-point-native --check-peer ALIAS to test a trusted SSH connection.\nPipe one private invitation from a trusted SSH peer to build-point-native --join-stdin and close the pipe.\n"
             } else { "" }
             let bytes = std.bytes.of_str("$APP_VERSION\n$info")
             std.sys.Stdio.write_out_no_sigpipe(bytes.view_of()) catch { std.sys.IoError { .. } => return 1 }
@@ -388,7 +390,12 @@ pub fn main() -> u8 {
             if std.sys.Env.arg(2).is_some() { return 2 }
             return check_peer(s, std.sys.Env.arg(1) ?? "")
         }
-        if flag.is_empty() {
+        if flag == "--join-stdin" {
+            if std.sys.Env.arg(1).is_some() || !join_stdin(mut s) {
+                std.sys.Stdio.eprintln("Pipe one invitation from a trusted SSH peer to build-point-native --join-stdin.")
+                return 2
+            }
+        } else if flag.is_empty() {
             s.reopen = parse_visit(read_preference(s.profile, "last-thread"))
             load_agent_tabs(mut s)
         }

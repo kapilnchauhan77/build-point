@@ -536,9 +536,10 @@ static NSString *fieldText(NSTextField *field) {
     self.address.target = self;
     self.address.action = @selector(open:);
     self.notice = [NSTextField labelWithString:self.agent ?
-        @"Review the address and choose Open. You decide what to add to your draft." : @"Private session"];
+        @"Review the address and choose Open. You decide what to add to your draft." : @""];
     self.notice.lineBreakMode = NSLineBreakByTruncatingTail;
     self.notice.textColor = NSColor.secondaryLabelColor;
+    [self.notice setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     [self.notice setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSStackView *header = [NSStackView stackViewWithViews:@[self.back, self.forward, self.reload, self.address, self.findButton,
         [self button:@"Open" action:@selector(open:)]]];
@@ -547,7 +548,6 @@ static NSString *fieldText(NSTextField *field) {
     if (self.agent) {
         self.pasteSelection = [self button:@"Paste selection" action:@selector(pasteSelection:)];
         self.pasteSelection.toolTip = @"Copy text on the page, then paste it into the field below for review.";
-        [self.notice setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
         if (self.sources.count > 1) {
             self.previousSource = [self button:@"Previous source" action:@selector(reviewPrevious:)];
             self.nextSource = [self button:@"Next source" action:@selector(reviewNext:)];
@@ -585,7 +585,13 @@ static NSString *fieldText(NSTextField *field) {
         self.remove.hidden = self.clear.hidden = self.finish.hidden = YES;
         [rows addObject:[NSStackView stackViewWithViews:@[self.sendURL, self.selection, self.keep,
             self.sendText, self.remove, self.clear, self.finish]]];
-    } else [rows addObject:self.notice];
+    } else {
+        NSTextField *scope = [NSTextField labelWithString:@"Private · No thread"];
+        scope.toolTip = @"Choose “Use with thread” in Build Point to add links and text to a draft.";
+        NSButton *dismiss = [NSButton buttonWithTitle:@"Close browser" target:self.window action:@selector(performClose:)];
+        dismiss.toolTip = @"End private session (⌘W)";
+        [rows addObject:[NSStackView stackViewWithViews:@[scope, self.notice, dismiss]]];
+    }
     NSView *content = self.window.contentView;
     NSLayoutYAxisAnchor *last = content.topAnchor;
     for (NSView *row in rows) {
@@ -647,7 +653,7 @@ static NSString *fieldText(NSTextField *field) {
         if (self.checkSkipped) {
             self.notice.stringValue = [@"Check skipped · Verify the page   " stringByAppendingString:self.notice.stringValue];
         }
-    } else self.notice.stringValue = [@"Private   " stringByAppendingString:title];
+    } else self.notice.stringValue = title;
 }
 
 - (void)clearSelectionField {
