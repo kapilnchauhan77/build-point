@@ -19,11 +19,17 @@ import {
 import { ImportFailure } from './import-errors'
 import { prepareFreshProfile } from './fresh-profile'
 import { findOwner, owners } from './catalog-utils'
-import { receipt, type Receipt, type Prepared, type PreviewJob } from './import-contract'
+import {
+  receipt,
+  type Receipt,
+  type Prepared,
+  type PreviewJob,
+  type KnownImport
+} from './import-contract'
 
 type Archive = ReturnType<typeof createArchive>
 type Owner = ReturnType<typeof owners>
-type Destination = { owner: Owner; item: Receipt; archive?: Archive }
+type Destination = { owner: Owner; item: Receipt | KnownImport; archive?: Archive }
 
 function checkSnapshot(file: string) {
   const db = new Database(file, { foreignReadOnly: true, fileMustExist: true })
@@ -89,7 +95,7 @@ function importRooms(pending: Pending[], denied: ReadonlySet<string>) {
     destination: { owner, archive, item },
     groups
   } of pending) {
-    if (!archive) {
+    if (!archive || item.profile.existing) {
       continue
     }
     item.profile.report.bots = owner.bots.size
@@ -173,7 +179,7 @@ function importHistory(
   }
   writeTerminalPreviews(previews, profiles)
   for (const { archive, item } of profiles) {
-    if (!archive) {
+    if (!archive || item.profile.existing) {
       continue
     }
     archive.commit()
@@ -203,9 +209,10 @@ export function prepareImport(job: PreviewJob): Prepared {
       const existing = previous.get(profile.source)
       if (existing) {
         collectTerminalPreviews(previews, fields, profile.source, [])
+        const { id, name } = existing.profile
         destinations.push({
           owner,
-          item: { ...existing, profile: { ...existing.profile, existing: true } }
+          item: { source: profile.source, profile: { id, name, existing: true } }
         })
         continue
       }

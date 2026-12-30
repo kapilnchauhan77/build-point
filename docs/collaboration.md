@@ -33,9 +33,9 @@ Files and browser tabs follow the workspace you selected. Starting with 0.7.1 th
 
 ## Share several agents
 
-Choose **Rooms → Set Up Multi-Agent Group…**. Pick a local project and use the Claude and Codex buttons to create the agents you want, or select existing bots. Review permissions and account choices in each form. Open the group editor, choose the members, then share the group from its conversation.
+Choose **Rooms → Set Up Multi-Agent Group…**. Pick a local project and use the Claude and Codex buttons to create the agents you want, or select existing bots. Review permissions and account choices in each form. Click **Choose members**. When there is one eligible local Claude and one eligible local Codex, **Select Claude + Codex** selects the pair. Check both names and permissions. Use **Undo pair** to change your selection. If you have several matching bots, pick the members individually. Give the group a name and click **Create**. Claude is the default responder for the shortcut. Address `@everyone` to ask both agents.
 
-In **Bots**, set up the agents on the host and create a group. Open the group or a discussion within it and use **Share**. From the guest panel, select one or more agents before sending a request. Deselect all agents to post a note. Each agent has its own turn. Guests see explicitly public text as it becomes available and each published answer. Private work between tools stays with the host. A project chat always targets its own agent.
+Open the group or a discussion within it and use **Share**. From the guest panel, select one or more agents before sending a request. Deselect all agents to post a note. Each agent has its own turn. Guests see explicitly public text as it becomes available and each published answer. Private work between tools stays with the host. A project chat always targets its own agent.
 
 Keep Build Point running on the host. If it restarts, reopen the group and check the latest turns before sending again. Use **Resume [name]’s queue** for paused work or **Continue with [name]** on an eligible interrupted turn. Continuing queues a new turn for that agent. Check files and tool effects first, especially if the interruption happened during a write.
 

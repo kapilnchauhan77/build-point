@@ -72,12 +72,29 @@ function selection(
 }
 
 function chatPick(agent: TuiAgent, value: unknown) {
-  const choice = selection(agent, value, false)
-  if (!choice?.model) {
+  const entry = fields(value)
+  const active = selection(agent, entry, false)?.model
+  if (entry.model !== undefined && !active) {
     return
   }
-  const { model, options } = choice
-  return options ? { model, valuesByModel: { [model]: options } } : { model }
+  // The last model is independent of the preferences a user saved on other
+  // models. Validate every effort against its own catalog before retaining it.
+  const saved = fields(entry.valuesByModel)
+  const valuesByModel: Record<string, { effort: string }> = {}
+  const models = new Set(Object.keys(saved).slice(0, 128))
+  if (active) {
+    models.add(active)
+  }
+  for (const model of models) {
+    const candidate = { model, valuesByModel: { [model]: saved[model] } }
+    const effort = selection(agent, candidate, false)?.options?.effort
+    if (!effort || (agent === 'claude' && (effort === 'max' || effort === 'ultracode'))) {
+      continue
+    }
+    valuesByModel[model] = { effort }
+  }
+  const pick = active ? { model: active } : undefined
+  return Object.keys(valuesByModel).length ? { ...pick, valuesByModel } : pick
 }
 
 function accountLabels(raw: Record<string, unknown>) {

@@ -21,6 +21,7 @@ const domains = [
   'settings',
   'repos',
   'projects',
+  'projectHostSetups',
   'folderWorkspaces',
   'projectGroups',
   'worktreeMeta',

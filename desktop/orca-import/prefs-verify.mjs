@@ -52,7 +52,9 @@ function verifyFirstLoad(stage, settings) {
         export { LoadedCohortMigrationOperations } from './loaded-cohort-migrations'
         export { NEW_PROFILE_CHAT_UI_LAUNCH_TIP_AUDIENCE } from '#shared/feature-education/chat-ui-launch-tip-audience'
         export { getDefaultPersistedState } from '#shared/orca-profiles/constants'
-        export { structuredLaunchSeedOptions } from '#shared/native-chat/input/session-options/native-chat-session-option-defaults'
+        export {
+          structuredLaunchSeedOptions, applyNativeChatSessionOptionSettingsMutation, interactiveChatPicks
+        } from '#shared/native-chat/input/session-options/native-chat-session-option-defaults'
       `
     }
   })
@@ -89,8 +91,25 @@ function verifyFirstLoad(stage, settings) {
     cohort.captureChatUiLaunchTipAudience(saved)
   ).settings
   assert.deepEqual(restored.agentLaunchChoices, settings.agentLaunchChoices)
+  assert.deepEqual(restored.nativeChatSessionOptions, settings.nativeChatSessionOptions)
+  assert.equal(api.structuredLaunchSeedOptions(restored, 'codex', 'chat').model, 'gpt-5.5')
+  let picks = restored.nativeChatSessionOptions
+  for (const [id, effort] of [['gpt-5.4', 'xhigh'], ['gpt-5.5', 'high']]) {
+    picks = api.applyNativeChatSessionOptionSettingsMutation(picks, {
+      type: 'apply-picks', agent: 'codex', picks: [{ modelId: id, optionId: 'model', value: id }]
+    })
+    const active = api.interactiveChatPicks({ nativeChatSessionOptions: picks }, 'codex')
+    assert.equal(active.model, id)
+    assert.deepEqual(active.valuesByModel[id], { effort })
+  }
   for (const agent of ['claude', 'codex']) {
-    const launch = api.structuredLaunchSeedOptions(restored, agent, 'chat')
+    // Without interactive picks the CLI still owns the model. Check the
+    // option-only launch separately from the remembered model above.
+    const launch = api.structuredLaunchSeedOptions(
+      { ...restored, nativeChatSessionOptions: undefined },
+      agent,
+      'chat'
+    )
     assert.equal(launch.model, undefined)
     for (const [key, value] of Object.entries(settings.agentLaunchChoices[agent].options)) {
       assert.equal(launch[key], value)
@@ -106,6 +125,20 @@ function verifyIndependentChoices(stage, map) {
       copilot: { options: { effort: 'minimal' } },
       cursor: { options: { effort: 'high' } },
       gemini: { options: { effort: 'high' } }
+    },
+    nativeChatSessionOptions: {
+      codex: {
+        interactive: {
+          model: 'gpt-5.5',
+          valuesByModel: {
+            'gpt-5.5': { effort: 'high' },
+            'gpt-5.4': { effort: 'xhigh', serviceTier: 'fast', permissionMode: 'full-access' },
+            'gpt-5.3': { effort: 'unrecognized' },
+            '../foreign': { effort: 'high' },
+            ['__proto__']: { effort: 'high' }
+          }
+        }
+      }
     }
   })
   assert.deepEqual(settings, {
@@ -113,6 +146,14 @@ function verifyIndependentChoices(stage, map) {
       claude: { options: { effort: 'high', fastMode: 'false' } },
       codex: { options: { effort: 'xhigh', serviceTier: 'default' } },
       copilot: { options: { effort: 'minimal' } }
+    },
+    nativeChatSessionOptions: {
+      codex: {
+        interactive: {
+          model: 'gpt-5.5',
+          valuesByModel: { 'gpt-5.5': { effort: 'high' }, 'gpt-5.4': { effort: 'xhigh' } }
+        }
+      }
     }
   })
   verifyFirstLoad(stage, settings)

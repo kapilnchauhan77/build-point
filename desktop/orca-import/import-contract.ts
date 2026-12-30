@@ -1,16 +1,23 @@
-import type { ArchivePage, ArchiveQuery, ImportCandidate } from '#shared/build-point/orca-archive'
+import type {
+  ArchivePage,
+  ArchiveQuery,
+  ExistingImport,
+  ImportCandidate
+} from '#shared/build-point/orca-archive'
 import type { InputFence } from './read-snapshot'
 import type { FailureCode } from './import-errors'
 
 export const receipt = 'build-point-import.json'
 export type Receipt = { version: 1 | 2; source: string; profile: ImportCandidate }
 
+export type KnownImport = { source: string; profile: ExistingImport }
+
 export type PreviewJob = {
   action: 'preview'
   root: string
   target: string
   stage: string
-  known: Receipt[]
+  known: KnownImport[]
   homeConfig?: string
 }
 export type ImportJob =
@@ -20,7 +27,7 @@ export type ImportJob =
 
 export type Prepared = {
   root: string
-  receipts: Receipt[]
+  receipts: (Receipt | KnownImport)[]
   fence: InputFence
   excluded: number
 }

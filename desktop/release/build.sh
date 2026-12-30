@@ -17,6 +17,7 @@ timeout 540 npm test
 timeout 60 npm run demo
 timeout 180 npm run test:release
 timeout 15 python3 -I -B desktop/paired-invite/verify-peer.py
+timeout 40 node --experimental-strip-types desktop/group-setup/verify.mjs
 
 echo 'Checking the shared desktop against the pinned decoder'
 args=(--production "$stage/source")
@@ -27,7 +28,9 @@ mkdir "$stage/original"
 timeout 100 git -C "$stage/source" archive HEAD src | tar -x -C "$stage/original"
 timeout 60 node tools/reference.mjs "$stage/original"
 BP_PARITY_STRESS=1 timeout 220 npm run test:parity
-timeout 220 node desktop/smoke.mjs "$stage/source"
+# Use the private short directory for synthetic profiles and sockets. A long
+# path or a slow dependency volume can stall isolated skills and CLI checks.
+TMPDIR="${BUILD_POINT_TOOL_TMP:-$TMPDIR}" timeout 220 node desktop/smoke.mjs "$stage/source"
 timeout 40 node desktop/remote/verify-remote.mjs "$stage/source" --staged
 timeout 40 node desktop/compact-desktop/verify.mjs "$stage/source" --staged
 echo 'Preparing the locked desktop dependencies'

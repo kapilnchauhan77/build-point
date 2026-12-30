@@ -1,5 +1,9 @@
 import { Checkbox } from '@/components/ui/checkbox'
-import type { ImportCandidate, ImportReport } from '#shared/build-point/orca-archive'
+import type {
+  ExistingImport,
+  ImportCandidate,
+  ImportReport
+} from '#shared/build-point/orca-archive'
 
 function count(value: number, name: string) {
   return `${value.toLocaleString()} ${name}${value === 1 ? '' : 's'}`
@@ -93,7 +97,7 @@ export function ImportSummary({
   selected,
   onToggle
 }: {
-  profile: ImportCandidate
+  profile: ImportCandidate | ExistingImport
   selected: boolean
   onToggle: () => void
 }) {
@@ -110,9 +114,11 @@ export function ImportSummary({
           <span className="text-xs text-muted-foreground">Already imported</span>
         )}
       </div>
-      <div className={profile.existing ? '' : 'pl-6'}>
-        <ImportDetails report={profile.report} />
-      </div>
+      {!profile.existing && (
+        <div className="pl-6">
+          <ImportDetails report={profile.report} />
+        </div>
+      )}
     </section>
   )
 }

@@ -12,8 +12,18 @@ import {
 } from '../native-chat/agent-session-journal/database/journal-database-schema'
 import { JOURNAL_DOMAIN_SCHEMA_VERSION } from '../native-chat/agent-session-journal/database/journal-domain-migrations'
 import {
+  JOURNAL_LEGACY_COMPARE,
+  JOURNAL_LEGACY_COPY_DUE,
+  prefixEnd,
+  revisionHoldsHistory
+} from '../native-chat/agent-session-journal/database/journal-legacy-reconcile-marks'
+import {
+  journalLegacyChatRevision,
   journalLegacyChatRevisionKey,
   journalLegacyConversionSource,
+  journalLegacyCopySourceKey,
+  journalLegacyFailureKey,
+  journalLegacyPendingCopyKey,
   openJournalLegacySourceChecked
 } from '../native-chat/agent-session-journal/database/journal-legacy-source'
 import { loadAgentSessionStoreTabs } from '../runtime/agent-session/records/agent-session-record-rows'
@@ -27,6 +37,58 @@ import type { TerminalPreviews } from './terminal-previews'
 
 type Stores = { domain?: Database.Database; legacy?: Database.Database }
 type Catalog = Map<string, { head: HistoryHead; db: Database.Database }>
+
+// A legacy revision can advance after conversion, or after a chat was deliberately removed.
+// Only Orca can decide whether a new copy is needed and settle the original's ownership.
+function requireReconciledHistory({ domain, legacy }: Stores): void {
+  if (!domain) {
+    return
+  }
+  const outstanding = domain.prepare(
+    'SELECT 1 FROM agent_session_store_meta WHERE key>=? AND key<? LIMIT 1'
+  )
+  for (const prefix of [
+    JOURNAL_LEGACY_COMPARE,
+    JOURNAL_LEGACY_COPY_DUE,
+    journalLegacyPendingCopyKey(''),
+    journalLegacyCopySourceKey('')
+  ]) {
+    if (outstanding.get(prefix, prefixEnd(prefix))) {
+      throw new ImportFailure('reconcile')
+    }
+  }
+  if (!legacy) {
+    return
+  }
+  const converted = domain.prepare(
+    'SELECT 1 FROM journal_chat_state WHERE session_id=? AND epoch IS NOT NULL'
+  )
+  const has = domain.prepare('SELECT 1 FROM agent_session_store_meta WHERE key=?')
+  const matches = domain.prepare(
+    'SELECT 1 FROM agent_session_store_meta WHERE key=? AND value=? COLLATE BINARY'
+  )
+  const originals = legacy.prepare(`SELECT session_id FROM agent_session_records
+    UNION ALL SELECT session_id FROM journal_sessions AS j WHERE NOT EXISTS
+    (SELECT 1 FROM agent_session_records AS r WHERE r.session_id=j.session_id)`)
+  for (const { session_id: id } of originals.iterate()) {
+    if (typeof id !== 'string') {
+      continue
+    }
+    // A failed adoption can record the new revision without retaining the corresponding turns.
+    if (has.get(journalLegacyFailureKey(id))) {
+      throw new ImportFailure('reconcile')
+    }
+    const key = journalLegacyChatRevisionKey(id)
+    const recorded = has.get(key)
+    if (!recorded && !converted.get(id)) {
+      continue
+    }
+    const revision = journalLegacyChatRevision(legacy, id) ?? 'null'
+    if (recorded ? !matches.get(key, revision) : revisionHoldsHistory(revision)) {
+      throw new ImportFailure('reconcile')
+    }
+  }
+}
 
 function snapshot(directory: string, file: string): string | undefined {
   const path = join(directory, file)
@@ -209,7 +271,7 @@ function readCatalog(
     if (!head) {
       previews?.clear()
     }
-    // A ready or already retired chat wins over the older file, even after deletion.
+    // Reconciled above. Retired records stay deleted at the same legacy revision.
     if (
       domain &&
       typeof id === 'string' &&
@@ -311,6 +373,7 @@ export function readHistory(
         throw new ImportFailure('invalid')
       }
     }
+    requireReconciledHistory(files)
     // Catalog warnings have no owning thread. Report them before the first start().
     const catalog: Catalog = new Map()
     if (files.domain) {

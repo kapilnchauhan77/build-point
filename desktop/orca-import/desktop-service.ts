@@ -15,7 +15,7 @@ import { readProfileIndex, writeProfileIndex } from '../orca-profiles/profile-in
 import { acquireProfileStateRuntimeAdmission } from '../persistence/profile-state/access/profile-state-access'
 import { ImportFailure, failureCode, failures } from './import-errors'
 import { filteredCopyId, knownImports, publish, readReceipt, requireArchive } from './publish'
-import type { Prepared } from './import-contract'
+import type { Prepared, Receipt } from './import-contract'
 import { runImportWorker } from './worker-client'
 
 type Review = {
@@ -249,7 +249,8 @@ async function commit(owner: WebContents, base: string, ticket: unknown, selecte
     throw new ImportFailure('expired')
   }
   const chosen = entry.data.receipts.filter(
-    (item) => !item.profile.existing && selected.includes(item.profile.id)
+    (item): item is Receipt =>
+      'version' in item && !item.profile.existing && selected.includes(item.profile.id)
   )
   if (chosen.length !== selected.length) {
     throw new ImportFailure('expired')

@@ -19,6 +19,8 @@ import { verifyConversationPrivacy } from './conversation-privacy-verify.mjs'
 import { verifyLineage } from './verify-lineage.mjs'
 import { verifyHistory } from './history-verify.mjs'
 import { verifyWorktrees } from './worktree-verify.mjs'
+import { verifyFolderOwnership } from './folder-ownership-verify.mjs'
+import { verifyProjectRelationships } from './project-relationships-verify.mjs'
 import { verifyGroupArchive } from './group-verify.mjs'
 import { verifyContinueChat } from './continue-verify.mjs'
 
@@ -33,6 +35,8 @@ function load(root) {
         export { LoadedCohortMigrationOperations } from '../persistence/loading-store/profile-loading/loaded-cohort-migrations'
         export { readPrivateConversations } from './conversation-privacy'
         export { assignCatalog } from './catalog'
+        export { owners, findOwner } from './catalog-utils'
+        export { mergeProjectHostSetupCompatibilityState } from '../persistence/tracking-repos/project-host-compatibility'
         export { collectTerminalPreviews } from './terminal-previews'
         export { prepareImport } from './prepare-import'
         export { saveCheckedCopy, pageRequest } from './archive-access'
@@ -172,9 +176,21 @@ function liveCopy(api, root, target, work, fixture) {
     assert.equal(updated.profiles[1].kind, 'local')
     assert.equal(updated.profiles[1].cloud, undefined)
     assert.equal(readFileSync(join(old, 'unchanged'), 'utf8'), 'existing data')
-    assert.equal(api.knownImports(target, updated).length, 1)
-    const repeated = api.prepareImport({ ...job, known: api.knownImports(target, updated) })
-    assert.equal(repeated.receipts[0].profile.existing, true)
+    // An earlier profile's report can include accounts or paths since removed
+    // from Orca. Even the worker's duplicate list must omit those details.
+    const stored = join(target, 'profiles', id, 'build-point-import.json')
+    const prior = api.readReceipt(target, id)
+    const sensitive = { paths: ['/previous-private-folder'], accounts: ['previous-private-account'] }
+    save(stored, { ...prior, profile: { ...prior.profile, report: { ...report, ...sensitive } } })
+    const duplicates = api.knownImports(target, updated)
+    const badge = { id, name: updated.profiles[1].name, existing: true }
+    assert.deepEqual(duplicates, [{ source: prior.source, profile: badge }])
+    const repeated = api.prepareImport({ ...job, known: duplicates })
+    assert.deepEqual(repeated.receipts.map((item) => item.profile), [badge])
+    assert.ok(!JSON.stringify(repeated).includes('previous-private-'))
+    assert.throws(() => api.publish(target, stage, repeated.receipts, updated, save))
+    assert.deepEqual(api.readReceipt(target, id).profile.report.paths, sensitive.paths)
+    save(stored, prior)
     assert.deepEqual(readdirSync(stage), [])
     assert.throws(() => api.publish(target, stage, receipts, updated, save))
     const destination = join(target, 'profiles', id)
@@ -421,6 +437,8 @@ export async function verifyImport(stage) {
     const project = folder(join(work, 'checkout'))
     folder(join(project, '.git'))
     verifyWorktrees(api, project)
+    verifyFolderOwnership(api, project)
+    verifyProjectRelationships(api, project)
     const fixture = await seedSource(stage, root, project)
     verifyImportedChoices(api, work, root, target, project, fixture)
     verifyConversationPrivacy(api, work)

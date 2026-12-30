@@ -10,7 +10,7 @@ export function prepareOneTimeImport({ edit, write }) {
     'archive-access', 'archive-pages', 'archive-store', 'catalog', 'catalog-utils', 'conversation-privacy', 'desktop-service', 'fresh-profile',
     'group-lines', 'group-reader', 'history-journal', 'history-lines', 'history-reader',
     'import-contract', 'import-errors', 'import-types', 'import-worker-entry',
-    'prefs-layout', 'prefs-map', 'prefs-providers', 'prefs-safe', 'prepare-import',
+    'prefs-layout', 'prefs-map', 'prefs-providers', 'prefs-safe', 'prepare-import', 'project-relationships',
     'publish', 'read-snapshot', 'session-privacy', 'snapshot-profiles', 'terminal-previews', 'worker-client', 'worktree-identities'
   ]) copy(main + 'build-point-import/', name + '.ts')
   for (const file of [

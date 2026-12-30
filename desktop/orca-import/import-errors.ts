@@ -4,6 +4,8 @@ export const failures = {
   unsafe:
     'Choose a local Orca data folder with regular files. Links, nested app data and unsupported files cannot be imported.',
   changed: 'Orca data changed during the import. Quit Orca, then review a new preview.',
+  reconcile:
+    'Orca has unresolved chat history from an older version. Open the latest Orca, let it finish recovering chats, check your history, then quit Orca and preview again.',
   diverged:
     'Orca’s current and legacy profile files disagree. Open Orca to resolve the conflict, quit it, then preview again.',
   invalid:

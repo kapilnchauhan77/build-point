@@ -22,11 +22,11 @@ Choose **Continue in new chat**, edit the suggested excerpt, and click **Open dr
 
 | Data | Result |
 | --- | --- |
-| Local projects and folders | Rebuilt with fresh identifiers and existing local paths. Repository membership, supported workspace labels, pins and project groups carry over. Missing and remote locations appear in the preview where identified. Reconnect remote hosts separately. |
+| Local projects and folders | Rebuilt with fresh identifiers and existing local paths. A unique local repository match can preserve project members, short codes and workspace links. Supported workspace labels, pins and project groups carry over. Ambiguous memberships and unsupported host setups are skipped. Missing and remote locations appear in the preview where identified. Build Point checks whether folders inherit a remote host from their group or repository before matching local paths. Reconnect remote hosts separately. |
 | Native chats | Local saved prompts, public replies, code and available tool output are preserved as a searchable read-only archive. Imported text can contain confidential data. |
 | Terminal chat previews | For an unambiguous local workspace, Orca’s saved terminal session can supply the last prompt and reply. These appear as partial previews. Full provider transcripts stay with the provider. |
 | Multi-agent groups | Local group discussions, their additional threads and saved replies are archived when membership can be attributed to the profile. Bots remain inactive. |
-| Provider settings | Supported agent choices, models, reasoning effort, display labels and account reminders. Managed accounts, credentials, API keys, active logins and their filesystem roots stay behind. An independently signed-in system CLI may already be available. |
+| Provider settings | Supported agent choices, models, reasoning effort for individual models, display labels and account reminders. Managed accounts, credentials, API keys, active logins and their filesystem roots stay behind. An independently signed-in system CLI may already be available. |
 | App preferences | Supported appearance, editor, chat and sidebar settings and safe shortcuts. Build Point retains its own security and account defaults. |
 | Cloud-linked profiles | Only data stored locally. Build Point does not download cloud history, transfer an organization membership or reuse a sign-in. |
 | Other data | Sidebar-only titles and snoozes, unsent drafts, active processes, pending work, tool permissions, shell commands, browser sessions, plugins, hook configuration, trust grants and room invitations are outside the import. |
@@ -43,6 +43,8 @@ From 0.7.5, opening a locked archive also checks for an existing filtered copy o
 
 If Orca kept both an older JSON file and a SQLite profile, Build Point checks Orca’s migration record. If the two files disagree, open Orca to resolve the conflict, quit it, and preview again. Keep both originals until you have verified the profile.
 
-The preview uses private snapshots. Build Point checks that the source has stayed unchanged before it publishes the selected profiles. If the preview expires or the source changes, quit Orca and preview again. The same source folder and profile are recognized on later attempts to prevent duplicate imports. A preview may take longer for large histories.
+If you used an older Orca version after an upgrade, Orca may still need to reconcile two chat histories. Build Point pauses the import if it detects inconsistent revisions or unfinished recovery. Open your current Orca version, let it finish recovering chats, verify the latest replies, then quit Orca and preview again. Keep both database files.
+
+The preview uses private snapshots. Build Point checks that the source has stayed unchanged before it publishes the selected profiles. If the preview expires or the source changes, quit Orca and preview again. The same source folder and profile are recognized on later attempts to prevent duplicate imports. A duplicate shows the registered name and **Already imported**. Open that profile to view its original import report. A preview may take longer for large histories.
 
 For developers, `node desktop/orca-import/verify.mjs /path/to/staged/source` runs against a production stage with the pinned desktop dependencies installed. It only creates synthetic data. The checks cover SQLite write-ahead logs, profile separation, provider and account filtering, role attribution, partial terminal previews, deep history searches, Unicode matching, private attachment saves, drafts, duplicate detection and failed publication.

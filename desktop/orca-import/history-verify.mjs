@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { compileFunction } from 'node:vm'
+import { verifyLegacySnapshot } from './legacy-snapshot-verify.mjs'
 
 const here = import.meta.dirname
 
@@ -33,6 +34,7 @@ async function bundle(root) {
         export { encodeAgentSessionRecord } from "#shared/agent-session/lifecycle/records/agent-session-record-stored-form"
         export { migrateJournalDomainSchema } from './native-chat/agent-session-journal/database/journal-domain-migrations'
         export { createAgentSessionRecordTablesSql, createJournalTablesSql } from './native-chat/agent-session-journal/database/journal-database-schema'
+        export { ensureJournalOutcomeTables } from './native-chat/agent-session-journal/outcomes/journal-outcome-format'
         export { insertJournalRow } from './native-chat/agent-session-journal/durable-rows/journal-row-table'
         export { storeJournalItemOutput } from './native-chat/agent-session-journal/output/journal-stored-output'
         export { ensureAgentSessionPastConversationsTable } from './runtime/agent-session/records/agent-session-past-conversation-rows'
@@ -146,9 +148,9 @@ function seed(api, folder) {
       "INSERT INTO agent_session_store_meta VALUES ('session_tabs_recorded','1'),('background_sessions_backfilled','1'),('background_sessions_rows','1')"
     )
     db.exec("INSERT INTO agent_session_background VALUES ('missing-state')")
-    db.exec(
-      "INSERT INTO agent_session_store_meta VALUES ('journal.legacy-revision:removed','past')"
-    )
+    const revision = db.prepare('INSERT INTO agent_session_store_meta VALUES(?,?)')
+    revision.run('journal.legacy-revision:removed', '["e1",0,null,null]')
+    revision.run(`journal.legacy-revision:${primary}`, '["e1",3,null,null]')
     db.prepare('INSERT INTO agent_session_records(session_id,record_json) VALUES (?,?)').run(
       'broken-record',
       '{'
@@ -482,6 +484,7 @@ function checkTerminalPreviews(api, folder, files) {
 
 export async function verifyHistory(stage) {
   const api = await bundle(resolve(stage))
+  verifyLegacySnapshot(api, seed)
   const folder = mkdtempSync(join(here, '.history-fixture-'))
   try {
     const files = seed(api, folder)

@@ -2,9 +2,21 @@ import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute, parse, relative, sep } from 'node:path'
 import { isBotGroupMemberSession } from '#shared/bots/groups/bot-group'
 import { isPlainRecord } from '#shared/validation/plain-record'
-import { isRepoOnCatalogHost } from '#shared/execution-host/execution-host'
+import {
+  canonicalExecutionHostId,
+  isRepoOnCatalogHost,
+  parseExecutionHostId,
+  toRuntimeExecutionHostId,
+  toSshExecutionHostId
+} from '#shared/execution-host/execution-host'
+import { buildFolderHostGroupIndex } from '#shared/folder-workspaces/folder-host-group-index'
+import {
+  findFolderWorkspaceCandidateRepos,
+  resolveFolderWorkspaceRowHost
+} from '#shared/folder-workspaces/folder-workspace-execution-host'
 import {
   isWorktreeHostIdentity,
+  getExecutionHostIdFromWorktreeHostIdentity,
   getWorktreeIdFromHostIdentity
 } from '#shared/worktree/host-qualified-identity'
 import type { HistoryKey } from './import-types'
@@ -48,6 +60,86 @@ export function local(row: Row): boolean {
     return false
   }
   return isRepoOnCatalogHost(row) && !row.orcadRetained
+}
+
+// Orca's resolver expects validated rows. Keep malformed host stamps distinct
+// from missing ones, which can legitimately inherit a project's host.
+function hostFields(row: Row) {
+  const raw = key(row.executionHostId)
+  const host = raw.isWellFormed() ? parseExecutionHostId(raw) : null
+  const connectionId = key(row.connectionId).trim() || null
+  const invalid =
+    (row.executionHostId != null && !host) ||
+    (row.connectionId != null && (!connectionId || !connectionId.isWellFormed())) ||
+    (!!connectionId &&
+      (host?.kind === 'local' || (host?.kind === 'ssh' && host.targetId !== connectionId)))
+  return { executionHostId: host?.id, connectionId: invalid ? null : connectionId, invalid }
+}
+
+// A path existing on this computer is never evidence that a remote folder
+// belongs to it. Resolve against the full snapshot before filtering any repos.
+export function folderHosts(fields: Fields): Map<string, string | null> {
+  const result = new Map<string, string | null>()
+  const folders = rows(fields.get('folderWorkspaces'))
+  if (!folders.length) {
+    return result
+  }
+  const groups = rows(fields.get('projectGroups')).map((row) => ({
+    id: key(row.id),
+    parentGroupId: key(row.parentGroupId) || null,
+    ...hostFields(row)
+  }))
+  const index = buildFolderHostGroupIndex(groups)
+  const invalidGroups = new Set(groups.filter((group) => group.invalid).map((group) => group.id))
+  const repos = rows(fields.get('repos')).map((row) => ({
+    projectGroupId: key(row.projectGroupId) || null,
+    path: key(row.path),
+    ...hostFields(row)
+  }))
+  const suspect = (row: (typeof repos)[number]) =>
+    row.invalid || row.executionHostId?.startsWith('runtime:')
+  const verifyCandidates = repos.some(suspect)
+  const state = { folderWorkspaces: [], projectGroups: groups, repos }
+  for (const row of folders) {
+    const id = key(row.id)
+    const projectGroupId = key(row.projectGroupId)
+    const workspace = { id, projectGroupId, folderPath: key(row.folderPath), ...hostFields(row) }
+    const direct = index.byId.get(projectGroupId) ?? []
+    const explicit = workspace.executionHostId || workspace.connectionId
+    if (
+      !id ||
+      result.has(id) ||
+      workspace.invalid ||
+      (!explicit &&
+        ((row.projectGroupId != null && !projectGroupId) ||
+          (projectGroupId && direct.length !== 1) ||
+          invalidGroups.has(projectGroupId)))
+    ) {
+      result.set(id, null)
+      continue
+    }
+    const host = resolveFolderWorkspaceRowHost(state, workspace, direct, index.children)
+    // A legacy folder can inherit a host from repositories in the group
+    // tree or at the same path. A runtime repo with no SSH target cannot
+    // prove local ownership even when the resolver sees no SSH candidates.
+    if (
+      verifyCandidates &&
+      !workspace.executionHostId &&
+      !direct.some((group) => group.executionHostId || group.connectionId) &&
+      findFolderWorkspaceCandidateRepos({ ...state, folderWorkspaces: [workspace] }, id).some(
+        suspect
+      )
+    ) {
+      result.set(id, null)
+    } else if (host.kind === 'ssh') {
+      result.set(id, toSshExecutionHostId(host.targetId))
+    } else if (host.kind === 'runtime') {
+      result.set(id, toRuntimeExecutionHostId(host.environmentId))
+    } else {
+      result.set(id, host.kind === 'local' ? 'local' : null)
+    }
+  }
+  return result
 }
 
 export function localFolder(value: unknown, blocked: string[]): string {
@@ -171,11 +263,18 @@ export function owners(fields: Fields) {
   const excluded = new Set<string>()
   const records = [...rows(fields.get('bots')), ...rows(fields.get('botsNewerAgents'))]
   const restrictions = shareRestrictions(fields, records)
+  const folders = folderHosts(fields)
   for (const bot of records) {
     const id = key(bot.id)
     const folder = key(bot.folderWorkspaceId)
     const session = key(bot.chatSessionId)
-    if (!id || bot.sharedFrom || bot.shareViewer || (bot.hostId && bot.hostId !== 'local')) {
+    if (
+      !id ||
+      bot.sharedFrom ||
+      bot.shareViewer ||
+      (bot.hostId && bot.hostId !== 'local') ||
+      (folder && folders.has(folder) && folders.get(folder) !== 'local')
+    ) {
       if (folder) {
         excluded.add(folder)
       }
@@ -201,8 +300,13 @@ export function owners(fields: Fields) {
         continue
       }
       const host =
-        key(row.executionHostId) ||
-        (key(row.connectionId) ? `ssh:${key(row.connectionId)}` : 'local')
+        domain === 'folderWorkspaces'
+          ? folders.get(id)
+          : key(row.executionHostId) ||
+            (key(row.connectionId) ? `ssh:${key(row.connectionId)}` : 'local')
+      if (!host) {
+        continue
+      }
       const workspace = domain === 'repos' ? id : `folder:${id}`
       if (!labels.has(owner(host, workspace))) {
         labels.set(owner(host, workspace), label(row.displayName ?? row.name, 'Project'))
@@ -225,7 +329,24 @@ export function owners(fields: Fields) {
     ) {
       return null
     }
-    const host = input.executionHostId
+    let host = input.executionHostId
+    if (folders.has(folder)) {
+      const expected = folders.get(folder)
+      const raw = input.workspaceId.replace(/^worktree:/, '')
+      if (!expected || !raw.isWellFormed() || !host.isWellFormed()) {
+        return null
+      }
+      host = canonicalExecutionHostId(host) ?? ''
+      if (
+        isWorktreeHostIdentity(raw) &&
+        canonicalExecutionHostId(getExecutionHostIdFromWorktreeHostIdentity(raw)) !== host
+      ) {
+        return null
+      }
+      if (expected !== host) {
+        return sessions.has(input.sessionId) ? null : undefined
+      }
+    }
     return (
       sessions.get(input.sessionId) ??
       labels.get(owner(host, workspace)) ??
@@ -235,6 +356,7 @@ export function owners(fields: Fields) {
   }
   return {
     bots,
+    folders,
     sessions,
     identify,
     excluded,
@@ -266,7 +388,14 @@ export function findOwner<T extends { owner: ReturnType<typeof owners> }>(
   if (isBotGroupMemberSession(key.sessionId)) {
     return target?.owner.sessions.has(key.sessionId) ? target : undefined
   }
-  if (!target && allowRemoved && profiles.length === 1 && !profiles[0]!.owner.uncertain) {
+  // A known folder on a different host was never a removed local workspace.
+  if (
+    !target &&
+    allowRemoved &&
+    profiles.length === 1 &&
+    !profiles[0]!.owner.uncertain &&
+    !profiles[0]!.owner.folders.has(bareWorktree(key.workspaceId).replace(/^folder:/, ''))
+  ) {
     return profiles[0]
   }
   return target

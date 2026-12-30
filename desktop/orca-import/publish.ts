@@ -8,7 +8,7 @@ import {
 import { isPlainRecord } from '#shared/validation/plain-record'
 import { normalizeProfileIndex, sanitizeProfileName } from '../orca-profiles/profile-index-schema'
 import { ImportFailure } from './import-errors'
-import { receipt, type Receipt } from './import-contract'
+import { receipt, type KnownImport, type Receipt } from './import-contract'
 
 const importedId = /^local-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 
@@ -86,13 +86,15 @@ export function filteredCopyId(
   return match
 }
 
-export function knownImports(base: string, index: OrcaProfileIndex): Receipt[] {
+export function knownImports(base: string, index: OrcaProfileIndex): KnownImport[] {
   return index.profiles.flatMap(({ id, name }) => {
     const item = readReceipt(base, id)
     if (item?.version !== 2) {
       return []
     }
-    return [{ ...item, profile: { ...item.profile, name } }]
+    // The source fingerprint is a worker-only matching key. Never forward
+    // another profile's stored paths, provider labels or account reminders.
+    return [{ source: item.source, profile: { id, name, existing: true as const } }]
   })
 }
 

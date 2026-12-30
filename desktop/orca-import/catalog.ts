@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import { projectCompatibilityFromRepos } from '#shared/project/catalog/project-compatibility-merge'
-import type { ProjectMember } from '#shared/project/project-config-types'
 import type { PersistedState } from '#shared/orca-profiles/persisted-state-types'
 import type { ImportReport } from '#shared/build-point/orca-archive'
-import { buildStandaloneProjectRecord } from '../persistence/tracking-repos/project-record-mutations'
+import { restoreProjectRelationships } from './project-relationships'
 import {
   color,
+  folderHosts,
   key,
   label,
   local,
@@ -29,29 +29,6 @@ function workspaceInfo(row: Row) {
   }
 }
 
-function projectMember(
-  row: Row,
-  ids: Map<string, string>,
-  path: (raw: unknown) => string
-): ProjectMember | undefined {
-  const repoId = ids.get(key(row.repoId))
-  const sourcePath =
-    !repoId && (!row.sourceHostId || row.sourceHostId === 'local') ? path(row.sourcePath) : ''
-  if (!repoId && !sourcePath) {
-    return
-  }
-  const displayName = label(row.displayName, sourcePath ? basename(sourcePath) : 'Member')
-  if (/[\\/]/.test(displayName) || /^\.{1,2}$/.test(displayName)) {
-    return
-  }
-  return {
-    id: randomUUID(),
-    displayName,
-    kind: row.kind === 'folder' ? 'folder' : 'git',
-    ...(repoId ? { repoId } : { sourcePath, sourceHostId: 'local' })
-  }
-}
-
 // Rebuild the catalog with new IDs. Project scripts, trust, remote targets and runnable jobs never cross.
 export function assignCatalog(
   state: PersistedState,
@@ -61,7 +38,6 @@ export function assignCatalog(
 ): void {
   const groups = new Map<string, string>()
   const repoIds = new Map<string, string>()
-  const projectIds = new Map<string, string>()
   const rootIds = new Map<string, string>()
   const paths = new Set<string>()
   const now = Date.now()
@@ -97,6 +73,7 @@ export function assignCatalog(
   }
   const groupRows = rows(fields.get('projectGroups'))
   const folders = rows(fields.get('folderWorkspaces'))
+  const hosts = folderHosts(fields)
   const botFolders = new Set(
     [...rows(fields.get('bots')), ...rows(fields.get('botsNewerAgents'))]
       .map((bot) => key(bot.folderWorkspaceId))
@@ -162,36 +139,9 @@ export function assignCatalog(
   const projection = projectCompatibilityFromRepos(state.repos)
   state.projects = [...projection.projects]
   state.projectHostSetups = [...projection.projectHostSetups]
-  for (const project of rows(fields.get('projects'))) {
-    if (project.isStandalone !== true || !key(project.id)) {
-      continue
-    }
-    const members: ProjectMember[] = []
-    for (const member of rows(project.members)) {
-      const item = projectMember(member, repoIds, path)
-      if (item) {
-        members.push(item)
-      } else {
-        omit(member)
-      }
-    }
-    const standalone = buildStandaloneProjectRecord(
-      state.projects,
-      {
-        displayName: label(project.displayName, 'Imported project'),
-        badgeColor: color(project.badgeColor),
-        members,
-        shortCode: /^[A-Za-z][A-Za-z0-9]{0,11}$/.test(key(project.shortCode))
-          ? key(project.shortCode)
-          : undefined
-      },
-      number(project.createdAt, now)
-    )
-    projectIds.set(key(project.id), standalone.id)
-    state.projects.push(standalone)
-  }
+  const links = restoreProjectRelationships(state, fields, repoIds, blocked, paths, omit)
   for (const row of regular) {
-    const root = local(row) ? path(row.folderPath) : ''
+    const root = hosts.get(key(row.id)) === 'local' && local(row) ? path(row.folderPath) : ''
     if (!root) {
       omit(row)
       continue
@@ -201,7 +151,7 @@ export function assignCatalog(
     state.folderWorkspaces.push({
       id: randomUUID(),
       projectGroupId: groupId,
-      projectId: projectIds.get(key(row.projectId)),
+      projectId: links.folderProject(row),
       name: label(row.name, basename(root)),
       folderPath: root,
       linkedTask: null,
@@ -210,7 +160,8 @@ export function assignCatalog(
       ...workspaceInfo(row)
     })
   }
-  for (const [worktree, entry] of worktreeMetadata(fields).entries) {
+  const metadata = worktreeMetadata(fields)
+  for (const [worktree, entry] of metadata.entries) {
     const old = worktree.split('::')[0]!
     const next = repoIds.get(old)
     if (!next) {
@@ -218,6 +169,7 @@ export function assignCatalog(
     }
     state.worktreeMeta[next + worktree.slice(old.length)] = {
       ...workspaceInfo(entry),
+      ...(!metadata.excluded.has(worktree) ? links.worktreeProject(entry, old) : {}),
       displayName: label(entry.displayName),
       displayNameIsPinned: entry.displayNameIsPinned === true,
       linkedIssue: null,

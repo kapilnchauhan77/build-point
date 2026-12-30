@@ -30,16 +30,20 @@ export type ImportReport = {
 export type ImportCandidate = {
   id: string
   name: string
-  existing?: boolean
+  existing?: false
   needsReimport?: boolean
   filteredCopyId?: string
   report: ImportReport
 }
 
+// A duplicate only identifies a registered profile. Its import report belongs
+// to that profile and must not cross into the active profile's review.
+export type ExistingImport = { id: string; name: string; existing: true }
+
 export type ImportPreview = {
   ticket: string
   source: string
-  profiles: ImportCandidate[]
+  profiles: (ImportCandidate | ExistingImport)[]
   excluded: number
 }
 

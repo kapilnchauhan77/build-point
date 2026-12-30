@@ -2,10 +2,10 @@ import { isAbsolute } from 'node:path'
 import { isWslUncPath } from '#shared/file-access/wsl-paths'
 import { isPlainRecord } from '#shared/validation/plain-record'
 import { sleepingAgentSessionRecordSchema } from '#shared/workspace-session/workspace-session-sleeping-agents'
-import { findOwner, key, rows, type owners, type Fields } from './catalog-utils'
+import { findOwner, folderHosts, key, rows, type owners, type Fields } from './catalog-utils'
 import { privateLocal, worktreeMetadata } from './worktree-identities'
 import type { createArchive } from './archive-store'
-import type { Receipt } from './import-contract'
+import type { KnownImport, Receipt } from './import-contract'
 import type { HistoryLine } from './import-types'
 
 type Preview = {
@@ -27,6 +27,7 @@ function privateRoots(fields: Fields, imported: ReadonlySet<string>) {
     )
   )
   const roots = new Map<string, string>()
+  const hosts = folderHosts(fields)
   for (const domain of ['repos', 'folderWorkspaces']) {
     const repo = domain === 'repos'
     const candidates = rows(fields.get(domain))
@@ -54,7 +55,7 @@ function privateRoots(fields: Fields, imported: ReadonlySet<string>) {
       const workspace = repo ? `${id}::${path}` : `folder:${id}`
       const approved =
         !roots.has(workspace) &&
-        (repo || !folders.has(id)) &&
+        (repo || (!folders.has(id) && hosts.get(id) === 'local')) &&
         privateLocal(row) &&
         imported.has(path)
       roots.set(workspace, approved ? path : '')
@@ -146,7 +147,7 @@ export function collectTerminalPreviews(
 
 type Destination = {
   owner: ReturnType<typeof owners>
-  item: Receipt
+  item: Receipt | KnownImport
   archive?: Pick<ReturnType<typeof createArchive>, 'start' | 'warn' | 'append'>
 }
 
@@ -163,7 +164,7 @@ export function writeTerminalPreviews(previews: TerminalPreviews, profiles: Dest
       wslDistro: null
     }
     const target = findOwner(profiles, key)
-    if (!target?.archive || target.item.source !== preview.source) {
+    if (!target?.archive || target.item.source !== preview.source || target.item.profile.existing) {
       continue
     }
     const name = target.owner.identify(key)
