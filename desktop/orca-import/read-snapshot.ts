@@ -111,6 +111,11 @@ export class FrozenInput {
   }
 
   text(path: string, limit = 4 * MiB): string | undefined {
+    return this.rawText(path, limit)?.replace(/^\uFEFF/, '')
+  }
+
+  // The migration marker includes every original character, including a BOM.
+  rawText(path: string, limit: number): string | undefined {
     if (!this.track(path)) {
       return undefined
     }
@@ -124,7 +129,7 @@ export class FrozenInput {
         }
         pos += count
       }
-      value = data.toString('utf8').replace(/^\uFEFF/, '')
+      value = data.toString('utf8')
     })
     return value
   }

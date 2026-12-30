@@ -35,6 +35,8 @@ Only claimed, available uploads are copied. A missing history or attachment is r
 
 ## If the preview changes
 
+If Orca kept both an older JSON file and a SQLite profile, Build Point checks Orca’s migration record. If the two files disagree, open Orca to resolve the conflict, quit it, and preview again. Keep both originals until you have verified the profile.
+
 The preview uses private snapshots. Build Point checks that the source has stayed unchanged before it publishes the selected profiles. If the preview expires or the source changes, quit Orca and preview again. The same source folder and profile are recognized on later attempts to prevent duplicate imports. A preview may take longer for large histories.
 
 For developers, `node desktop/orca-import/verify.mjs /path/to/staged/source` runs against a production stage with the pinned desktop dependencies installed. It only creates synthetic data. The checks cover SQLite write-ahead logs, profile separation, provider and account filtering, role attribution, partial terminal previews, deep history searches, Unicode matching, private attachment saves, drafts, duplicate detection and failed publication.

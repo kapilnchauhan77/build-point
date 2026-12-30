@@ -6,7 +6,9 @@ import {
 } from '#shared/orca-profiles/orca-profiles'
 import { SCHEMA_VERSION } from '#shared/orca-profiles/constants'
 import { parseSettingsFile } from '../settings-file/settings-file-document'
-import { readProfileStateDomains } from '../persistence/profile-state/documents/profile-state-domain-reader'
+import { openProfileStateDatabaseReadOnly } from '../persistence/profile-state/database/profile-state-database'
+import { readProfileStateDomainsWithRevisionFromDatabase } from '../persistence/profile-state/documents/profile-state-domain-reader'
+import { profileStateJsonMatchesAcceptance } from '../persistence/profile-state/documents/profile-state-documents'
 import { profileStateAuthorityMarkerPath } from '../persistence/profile-state/database/profile-state-authority-marker'
 import { ImportFailure } from './import-errors'
 import { label, type Fields } from './catalog-utils'
@@ -23,6 +25,7 @@ const domains = [
   'projectGroups',
   'worktreeMeta',
   'worktreeMetaByIdentity',
+  'worktreeIdentityAliases',
   'workspaceSession',
   'bots',
   'botsNewerAgents',
@@ -106,11 +109,26 @@ export function profileFields(profile: SourceProfile, input: FrozenInput, scratc
   const sqlite = input.database(profile.dir, database, dir)
   let fields: Fields
   if (sqlite) {
-    const values = readProfileStateDomains(join(dir, database), profile.id, domains)
-    if (values.kind !== 'values') {
-      throw new ImportFailure('invalid')
+    // A migration may leave both formats. Check the same acceptance record
+    // Orca uses on startup, against the private copy, before choosing SQLite.
+    // An absent JSON must also stay absent until the import is committed.
+    const retained = input.rawText(join(profile.dir, legacy), 128 * 1024 * 1024)
+    let opened: ReturnType<typeof openProfileStateDatabaseReadOnly> | undefined
+    try {
+      opened = openProfileStateDatabaseReadOnly(join(dir, database), profile.id)
+      if (retained !== undefined && !profileStateJsonMatchesAcceptance(opened.db, retained)) {
+        throw new ImportFailure('diverged')
+      }
+      const values = readProfileStateDomainsWithRevisionFromDatabase(opened.db, domains)
+      if (values.kind !== 'values') {
+        throw new ImportFailure('invalid')
+      }
+      fields = values.values
+    } catch (error) {
+      throw error instanceof ImportFailure ? error : new ImportFailure('invalid')
+    } finally {
+      opened?.db.close()
     }
-    fields = values.values
   } else {
     const obj = parseObject(input.text(join(profile.dir, legacy), 128 * 1024 * 1024) ?? '')
     fields = new Map(

@@ -32,6 +32,7 @@ function load(root) {
         export { archivePage, archiveAttachment, attachmentName, createArchive } from './archive-store'
         export { knownImports, publish } from './publish'
         export { verifyInput } from './read-snapshot'
+        export { migrateProfileStateToSqlite } from '../persistence/profile-state/startup/profile-state-migration'
         export { readProfileStateDomains } from '../persistence/profile-state/documents/profile-state-domain-reader'
         export { createDefaultLocalOrcaProfile } from '#shared/orca-profiles/orca-profiles'
       `
@@ -164,6 +165,37 @@ function legacy(api, root, target, work, project) {
   assert.throws(() => api.prepareImport({ ...job, root: target }), (e) => e.code === 'unsafe')
 }
 
+function mixedStorage(api, work, target, project) {
+  const id = api.createDefaultLocalOrcaProfile(Date.now()).id
+  const root = folder(join(work, 'both-formats'))
+  const dir = folder(join(root, 'profiles', id))
+  const dataFile = join(dir, 'orca-data.json')
+  const databaseFile = join(dir, 'profile-state.db')
+  const serializedState = JSON.stringify({
+    schemaVersion: 1, settings: { theme: 'light' }, repos: [{ id: 'local', path: project, kind: 'folder' }]
+  })
+  const expectedLegacyJson = '\uFEFF' + serializedState + '\n'
+  writeFileSync(dataFile, expectedLegacyJson)
+  writeFileSync(join(root, 'orca-profile-index.json'), JSON.stringify({
+    schemaVersion: 1, activeProfileId: id, profiles: [{ id, kind: 'local', name: 'Legacy' }]
+  }))
+  api.migrateProfileStateToSqlite({ profileId: id, dataFile, databaseFile, expectedLegacyJson, serializedState }).authority.close()
+  const preview = name => api.prepareImport({ root, target, action: 'preview', known: [], stage: folder(join(work, name)) })
+  const before = bytes(root)
+  const matching = preview('accepted-pair')
+  assert.equal(matching.receipts[0].profile.report.projects, 1)
+  assert.deepEqual(bytes(root), before)
+  api.verifyInput(matching.fence)
+  writeFileSync(dataFile, serializedState)
+  assert.throws(() => api.verifyInput(matching.fence), e => e.code === 'changed')
+  assert.throws(() => preview('diverged-pair'), e => e.code === 'diverged')
+  rmSync(dataFile)
+  const sqliteOnly = preview('current-db')
+  api.verifyInput(sqliteOnly.fence)
+  writeFileSync(dataFile, expectedLegacyJson)
+  assert.throws(() => api.verifyInput(sqliteOnly.fence), e => e.code === 'changed')
+}
+
 function multipleProfiles(api, work, root, fixture) {
   const indexFile = join(root, 'orca-profile-index.json')
   const a = JSON.parse(readFileSync(indexFile, 'utf8'))
@@ -273,6 +305,7 @@ export async function verifyImport(stage) {
     await verifyWorker(stage, work, root, target)
     liveCopy(api, root, target, work, fixture)
     legacy(api, root, target, work, project)
+    mixedStorage(api, work, target, project)
     multipleProfiles(api, work, root, fixture)
     console.log('Private one-time import, WAL, search, drafts, profile integrity, ownership and rollback passed')
   } finally {

@@ -4,6 +4,8 @@ export const failures = {
   unsafe:
     'Choose a local Orca data folder with regular files. Links, nested app data and unsupported files cannot be imported.',
   changed: 'Orca data changed during the import. Quit Orca, then review a new preview.',
+  diverged:
+    'Orca’s current and legacy profile files disagree. Open Orca to resolve the conflict, quit it, then preview again.',
   invalid:
     'This copy of Orca data is damaged or uses an unsupported version. Open it in Orca first, then try again.',
   large:

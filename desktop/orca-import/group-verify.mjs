@@ -14,7 +14,13 @@ async function load(stage) {
     ? target
     : dirname(fileURLToPath(import.meta.url))
   const build = await require('esbuild').build({
-    entryPoints: [join(source, 'group-reader.ts')],
+    stdin: {
+      resolveDir: source,
+      contents: `
+        export { openGroupArchive } from './group-reader'
+        export { owners, findOwner } from './catalog-utils'
+      `
+    },
     platform: 'node',
     format: 'cjs',
     bundle: true,
@@ -40,11 +46,13 @@ async function load(stage) {
     module.exports,
     require
   )
-  return module.exports.openGroupArchive
+  return module.exports
 }
 
 const a = 'bot-group-member-a',
   b = 'bot-group-member-b',
+  rejected = 'bot-group-member-rejected',
+  shared = 'bot-group-member-shared',
   thread = 'bot-group-thread-one'
 const roster = new Map([['atlas', 'Atlas']])
 const record = {
@@ -114,7 +122,17 @@ function seed(file) {
         ...record,
         id: 'unknown',
         threads: [],
-        members: [{ botId: 'unknown', sessionId: 'PRIVATE' }]
+        members: [{ botId: 'unknown', sessionId: rejected }]
+      })
+    )
+    add.run(
+      'shared',
+      JSON.stringify({
+        ...record,
+        id: 'shared',
+        sharedFrom: 'other',
+        threads: [],
+        members: [{ botId: 'atlas', sessionId: shared }]
       })
     )
     const put = db.prepare('INSERT INTO bot_group_messages VALUES (?, ?, ?, ?)')
@@ -189,8 +207,41 @@ function seed(file) {
   }
 }
 
+function verifyNativeSeats({ owners, findOwner }, rooms) {
+  const owner = owners(
+    new Map([
+      [
+        'bots',
+        [{ id: 'atlas', name: 'Atlas', folderWorkspaceId: 'local', chatSessionId: rejected }]
+      ]
+    ])
+  )
+  // Mirror importRooms and the native history sink, including the removed-project fallback.
+  for (const room of rooms) {
+    for (const session of room.memberSessionIds) {
+      owner.sessions.set(session, room.title)
+    }
+  }
+  const profile = { owner }
+  for (const workspaceId of ['folder:local', 'removed']) {
+    const match = (sessionId) =>
+      findOwner(
+        [profile],
+        { sessionId, workspaceId, executionHostId: 'local', wslDistro: null },
+        true
+      )
+    for (const id of [a, b, 'bot-group-member-former', 'ordinary-chat']) {
+      assert.equal(match(id), profile)
+    }
+    for (const id of [shared, rejected, 'bot-group-member-ambiguous']) {
+      assert.equal(match(id), undefined, `unassigned group seat in ${workspaceId}`)
+    }
+  }
+}
+
 export async function verifyGroupArchive(stage) {
-  const open = await load(resolve(stage))
+  const api = await load(resolve(stage))
+  const open = api.openGroupArchive
   const directory = mkdtempSync(join(tmpdir(), 'bp-group-'))
   const file = join(directory, 'orchestration.db')
   try {
@@ -200,12 +251,13 @@ export async function verifyGroupArchive(stage) {
     const unchanged = readFileSync(file)
     const archive = open(directory, roster)
     try {
-      assert.equal(archive.skipped, 3)
+      assert.equal(archive.skipped, 4)
       assert.equal(archive.rooms.length, 2)
       const [main, side] = archive.rooms
       assert.equal(main.updatedAt, 66)
       assert.deepEqual(main.memberSessionIds, [a, 'bot-group-member-former'])
       assert.deepEqual(side.memberSessionIds, [b])
+      verifyNativeSeats(api, archive.rooms)
       assert.equal(side.title, 'Design · Review')
       const collect = (id) => {
         const lines = [],

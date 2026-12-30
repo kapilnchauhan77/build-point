@@ -1,5 +1,6 @@
 import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute, parse, relative, sep } from 'node:path'
+import { isBotGroupMemberSession } from '#shared/bots/groups/bot-group'
 import { isPlainRecord } from '#shared/validation/plain-record'
 import { isRepoOnCatalogHost } from '#shared/execution-host/execution-host'
 import {
@@ -125,7 +126,8 @@ export function owners(fields: Fields) {
     }
     const name = label(bot.name, 'Bot')
     bots.set(id, name)
-    if (session) {
+    // Only importRooms can claim a group seat, never a bot's Home record.
+    if (session && !isBotGroupMemberSession(session)) {
       sessions.set(session, name)
     }
     if (folder) {
@@ -189,6 +191,10 @@ export function findOwner<T extends { owner: ReturnType<typeof owners> }>(
       return
     }
     target = profile
+  }
+  // A rejected or ambiguous seat must not inherit a matching folder or a removed project.
+  if (isBotGroupMemberSession(key.sessionId)) {
+    return target?.owner.sessions.has(key.sessionId) ? target : undefined
   }
   if (!target && allowRemoved && profiles.length === 1) {
     return profiles[0]
