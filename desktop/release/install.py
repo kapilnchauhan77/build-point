@@ -125,8 +125,12 @@ def build(stage, project, args, revision):
             if (args.archives / name).exists():
                 env[key] = str((args.archives / name).resolve(strict=True))
     cpus = ",".join(map(str, sorted(os.sched_getaffinity(0))[:2]))
-    run("taskset", "-c", cpus, "bash", project / "desktop/release/build.sh", stage, revision,
-        env=env, timeout=9000)
+    # tsx binds a socket under TMPDIR. A long cache mount can exceed Linux's 108-byte
+    # sun_path limit. A real short directory also works for tools that canonicalize paths.
+    with tempfile.TemporaryDirectory(prefix="bp-build-", dir="/tmp") as short:
+        env["BUILD_POINT_TOOL_TMP"] = short
+        run("taskset", "-c", cpus, "bash", project / "desktop/release/build.sh", stage, revision,
+            env=env, timeout=9000)
     return {name: env[name] for name in ("BLOOD_CC", "BLOOD_WASM_LD") if name in env}
 
 

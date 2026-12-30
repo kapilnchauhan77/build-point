@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -46,6 +47,23 @@ class Activation(unittest.TestCase):
             method.start()
             self.addCleanup(method.stop)
         self.next_stage()
+
+    def test_build_uses_short_private_socket_path_on_long_mount(self):
+        stage = self.home / ("mount-name-" * 10) / "stage"
+        stage.mkdir(parents=True)
+        project = stage / "project"
+        args = SimpleNamespace(source=None, archives=None)
+        with patch.object(install, "run") as run:
+            def check(*_command, env, timeout):
+                tmp = Path(env["BUILD_POINT_TOOL_TMP"])
+                self.assertLess(len(bytes(tmp / "tsx-1234567890/12345678.pipe")), 108)
+                self.assertEqual(tmp.resolve(), tmp)
+                self.assertEqual(tmp.stat().st_mode & 0o077, 0)
+                (tmp / "build-output").touch()
+            run.side_effect = check
+            install.build(stage, project, args, "a" * 40)
+            tmp = Path(run.call_args.kwargs["env"]["BUILD_POINT_TOOL_TMP"])
+        self.assertFalse(tmp.exists())
 
     def next_stage(self):
         self.stage = Path(tempfile.mkdtemp(dir=self.home))

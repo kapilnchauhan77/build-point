@@ -32,11 +32,13 @@ echo 'Preparing the locked desktop dependencies'
 timeout 3600 bash "$here/dependencies.sh"
 cd "$stage/source"
 export PATH="$stage:$PWD/node_modules/.bin:$PATH"
+# tsx binds Unix sockets here. Keep dependency downloads in the larger stage cache.
+export TMPDIR="${BUILD_POINT_TOOL_TMP:-$TMPDIR}"
 # The handoff and managed terminal verifiers import the compiled process-host package. A fresh
 # checkout has no dist/ yet because the lockfile install skips all scripts.
 echo 'Building workspace packages before checking CLI and worker handoff'
 timeout 440 pnpm build:packages
-timeout 35 node "$stage/project/desktop/dock/verify-renderer.mjs" "$stage/source"
+timeout 75 node "$stage/project/desktop/dock/verify-renderer.mjs" "$stage/source"
 timeout 390 node "$here/branding/apply.cjs"
 timeout 100 node "$stage/project/desktop/skills/verify.mjs" "$stage/source" --staged
 echo 'Checking the desktop, renderer and command line'

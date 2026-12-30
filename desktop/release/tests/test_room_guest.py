@@ -39,7 +39,7 @@ async def receive(process):
 class GuestTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         # Release staging paths can already exceed the Unix socket address limit.
-        base = tempfile.gettempdir()
+        base = os.path.realpath(tempfile.gettempdir())
         folder = tempfile.TemporaryDirectory(dir=base if len(os.fsencode(base)) < 40 else "/tmp")
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name).resolve()
