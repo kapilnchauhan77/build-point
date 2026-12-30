@@ -20,6 +20,8 @@ const domains = [
   'schemaVersion',
   'settings',
   'repos',
+  'retiredWorktreeNamesByRepo',
+  'retiredWorktreeNamesByNamespace',
   'projects',
   'projectHostSetups',
   'folderWorkspaces',

@@ -19,6 +19,7 @@ import { verifyConversationPrivacy } from './conversation-privacy-verify.mjs'
 import { verifyLineage } from './verify-lineage.mjs'
 import { verifyHistory } from './history-verify.mjs'
 import { verifyWorktrees } from './worktree-verify.mjs'
+import { verifyCatalogRetirements } from './catalog-verify.mjs'
 import { verifyFolderOwnership } from './folder-ownership-verify.mjs'
 import { verifyProjectRelationships } from './project-relationships-verify.mjs'
 import { verifyGroupArchive } from './group-verify.mjs'
@@ -84,6 +85,15 @@ function verifyImportedChoices(api, work, source, target, project, fixture) {
         editorFontSize: 17,
         agentDefaultSurface: 'chat',
         ...(kind === 'sqlite' ? { nativeChatResumeWorkOnRestart: false } : {}),
+        codexShareHistoryAcrossAccounts: false,
+        claudeOAuthUsageEnabled: false,
+        nativeChatIdleCompaction: false,
+        nativeChatInheritShellEnvironment: false,
+        nativeChatShellEnvironmentVariables: ['OMIT_THIS_NAME'],
+        nativeChatAutoContinueAfterUsageLimitDefaultedOn: true,
+        nativeChatAutoContinueAfterUsageLimit: false,
+        pluginSystemDefaultedOn: true,
+        pluginSystemEnabled: false,
         nativeChatProviders: { claude: false, codex: true }
       },
       repos: [{ id: 'fa4e8d10-e82f-4000-866d-bfc6c78acceb', path: project, kind: 'git' }],
@@ -129,6 +139,15 @@ function verifyImportedChoices(api, work, source, target, project, fixture) {
     assert.deepEqual(restored.settings.nativeChatProviders, { claude: false, codex: true })
     assert.equal(restored.settings.editorFontSize, 21)
     assert.equal(restored.settings.nativeChatResumeWorkOnRestart, false)
+    assert.equal(restored.settings.codexShareHistoryAcrossAccounts, false)
+    assert.equal(restored.settings.claudeOAuthUsageEnabled, false)
+    assert.equal(restored.settings.nativeChatIdleCompaction, false)
+    assert.equal(restored.settings.nativeChatInheritShellEnvironment, false)
+    assert.ok(!JSON.stringify(restored.settings).includes('OMIT_THIS_NAME'))
+    assert.equal(restored.settings.nativeChatAutoContinueAfterUsageLimit, false)
+    assert.equal(restored.settings.nativeChatAutoContinueAfterUsageLimitDefaultedOn, true)
+    assert.equal(restored.settings.pluginSystemEnabled, false)
+    assert.equal(restored.settings.pluginSystemDefaultedOn, true)
     assert.deepEqual(bytes(root), snapshot)
   }
 }
@@ -440,6 +459,7 @@ export async function verifyImport(stage) {
     const project = folder(join(work, 'checkout'))
     folder(join(project, '.git'))
     verifyWorktrees(api, project)
+    verifyCatalogRetirements(api, work)
     verifyFolderOwnership(api, project)
     verifyProjectRelationships(api, project)
     const fixture = await seedSource(stage, root, project)

@@ -35,8 +35,8 @@ export async function verifyArchiveAccess(api, folder) {
 }
 
 export function verifyArchivePages(api, directory) {
-  const stats = { threads: 0, rooms: 0, messages: 0, attachments: 0, incomplete: 0, empty: 0 }
-  const archive = api.createArchive(directory, directory, {}, stats)
+  const stats = { threads: 0, rooms: 0, messages: 0, attachments: 0, attachment: 0, incomplete: 0, empty: 0 }
+  const archive = api.createArchive(directory, directory, { track: () => false }, stats)
   const start = (title, updatedAt) =>
     archive.start({ title, provider: 'codex', updatedAt, closed: true }, 'Quartz')
   const add = (role, text) => archive.append({ role, text })
@@ -93,11 +93,29 @@ export function verifyArchivePages(api, directory) {
     add('user', 'An unrelated later prompt')
     unnamed(513)
     add('tool', 'Tool output only')
+    start('Absent uploads', 514)
+    const uploadId = '2f0e2652-38fb-4976-8f26-ab9e34cd45b4'
+    archive.append({
+      role: 'user', text: 'Compare both examples',
+      attachments: [{ uploadId, name: 'left.png' }, { uploadId, name: 'right.png' }]
+    })
+    add('assistant', 'Complete response')
+    start('Complete sibling', 515)
+    add('user', 'No files needed')
     archive.commit()
   } finally { archive.close() }
   const list = (query, offset = 0) => api.archivePage(directory, { action: 'list', query, offset })
   const messages = (thread, params = {}) =>
     api.archivePage(directory, { action: 'messages', thread, before: 0, ...params })
+  const partial = list('Absent uploads').results[0]
+  assert.equal(partial.incomplete, true)
+  assert.equal(list('Complete sibling').results[0].incomplete, false)
+  assert.equal(stats.attachment, 2)
+  assert.equal(stats.attachments, 0)
+  assert.equal(stats.incomplete, 1)
+  const saved = messages(partial.id).results
+  assert.deepEqual(saved.map(row => row.text), ['Compare both examples', 'Complete response'])
+  assert.deepEqual(saved[0].attachments, [])
   const result = list('Acacia').results
   const byTime = (time) => result.find(row => row.updatedAt === time)
   assert.equal(result.length, 14)

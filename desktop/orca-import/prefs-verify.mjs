@@ -33,7 +33,7 @@ function mapper(stage) {
 
 // Run the actual .327 settings normalization and chat launch selection in memory.
 // Keep this separate from the importer's stricter no-imports test above.
-function verifyFirstLoad(stage, settings, inactive) {
+function verifyFirstLoad(stage, settings, inactive, disabled) {
   const require = createRequire(join(stage, 'package.json'))
   const { outputFiles } = require('esbuild').buildSync({
     absWorkingDir: stage,
@@ -92,6 +92,12 @@ function verifyFirstLoad(stage, settings, inactive) {
       cohort.captureChatUiLaunchTipAudience(saved)
     ).settings
   }
+  const optedOut = reload(disabled)
+  for (const key of Object.keys(disabled)) {
+    assert.equal(optedOut[key], false, key + ' was enabled on first launch')
+  }
+  assert.equal(optedOut.pluginSystemDefaultedOn, true)
+  assert.equal(optedOut.nativeChatAutoContinueAfterUsageLimitDefaultedOn, true)
   const dormant = reload(inactive)
   assert.deepEqual(dormant.nativeChatSessionOptions, inactive.nativeChatSessionOptions)
   for (const [agent, model, effort] of [['codex', 'gpt-5.5', 'high'], ['claude', 'sonnet', 'medium']]) {
@@ -131,6 +137,36 @@ function verifyFirstLoad(stage, settings, inactive) {
       assert.equal(launch[key], value)
     }
   }
+}
+
+function verifySavedOptOuts(map) {
+  const keys = [
+    'agentBrowserUseEnabled', 'agentStatusHooksEnabled', 'antigravityServerAutoUpdateEnabled',
+    'claudeOAuthUsageEnabled', 'codexShareHistoryAcrossAccounts', 'editorRemoteJsonSchemas',
+    'mobileEmulatorAndroidClipboardSync', 'nativeChatIdleCompaction', 'nativeChatInheritShellEnvironment'
+  ]
+  const guarded = {
+    pluginSystemEnabled: 'pluginSystemDefaultedOn',
+    nativeChatAutoContinueAfterUsageLimit: 'nativeChatAutoContinueAfterUsageLimitDefaultedOn'
+  }
+  const choices = keys.concat(Object.keys(guarded))
+  const flags = (value) => Object.fromEntries(choices.map((key) => [key, value]))
+  const stamps = Object.fromEntries(Object.values(guarded).map((key) => [key, true]))
+  const disabled = map({
+    ...flags(false), ...stamps, nativeChatShellEnvironmentVariables: ['OMIT_NAME'],
+    agentHookAdmission: { codex: true }, pluginInstallations: ['OMIT_PACKAGE']
+  }, new Map(Object.entries(flags(true))))
+  assert.deepEqual(disabled.settings, flags(false))
+  assert.deepEqual(map({}, { ...flags(false), ...stamps }).settings, {})
+  for (const value of [true, 0, null, 'false', [], {}]) {
+    assert.deepEqual(map({ ...flags(value), ...stamps }).settings, {})
+  }
+  for (const [key, stamp] of Object.entries(guarded)) {
+    for (const invalid of [false, undefined, 'true', 1, null]) {
+      assert.deepEqual(map({ [key]: false, [stamp]: invalid }, stamps).settings, {})
+    }
+  }
+  return disabled.settings
 }
 
 function verifyIndependentChoices(stage, map) {
@@ -234,7 +270,7 @@ function verifyIndependentChoices(stage, map) {
       claude: { interactiveByAccount: { system: { valuesByModel: { sonnet: { effort: 'medium' } } } } }
     }
   })
-  verifyFirstLoad(stage, settings, inactive)
+  verifyFirstLoad(stage, settings, inactive, verifySavedOptOuts(map))
   assert.deepEqual(
     map({
       agentLaunchChoices: {

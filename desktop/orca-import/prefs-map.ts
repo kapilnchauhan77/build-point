@@ -46,6 +46,39 @@ const disableOnly = new Set<PortableSettingKey>([
   'terminalInlineImages', 'followSymlinkedDirectories'
 ])
 
+// A saved opt-out must survive the move. Keep security decisions, environment
+// contents, hook permissions and plugin registrations out of this projection.
+const profileOptOuts = [
+  'agentBrowserUseEnabled',
+  'agentStatusHooksEnabled',
+  'antigravityServerAutoUpdateEnabled',
+  'claudeOAuthUsageEnabled',
+  'codexShareHistoryAcrossAccounts',
+  'editorRemoteJsonSchemas',
+  'mobileEmulatorAndroidClipboardSync',
+  'nativeChatIdleCompaction',
+  'nativeChatInheritShellEnvironment'
+] as const satisfies readonly (keyof GlobalSettings)[]
+
+function applySavedOptOuts(input: Record<string, unknown>, settings: Partial<GlobalSettings>) {
+  for (const key of profileOptOuts) {
+    if (input[key] === false) {
+      settings[key] = false
+    }
+  }
+  // Older Orca releases wrote false as the default. A migration marker
+  // distinguishes a later explicit off choice. The new profile owns its stamps.
+  if (input.pluginSystemDefaultedOn === true && input.pluginSystemEnabled === false) {
+    settings.pluginSystemEnabled = false
+  }
+  if (
+    input.nativeChatAutoContinueAfterUsageLimitDefaultedOn === true &&
+    input.nativeChatAutoContinueAfterUsageLimit === false
+  ) {
+    settings.nativeChatAutoContinueAfterUsageLimit = false
+  }
+}
+
 function allowed(key: PortableSettingKey, value: unknown) {
   if (!isValidPortableSetting(key, value)) {
     return false
@@ -106,7 +139,8 @@ export function mapPreferences(
       Object.assign(settings, { [key]: value })
     }
   }
-  // Host preference. Only the saved local profile can supply it, never settings.json.
+  // Only the saved local profile can supply host preferences, never settings.json.
+  applySavedOptOuts(input, settings)
   if (typeof input.nativeChatResumeWorkOnRestart === 'boolean') {
     settings.nativeChatResumeWorkOnRestart = input.nativeChatResumeWorkOnRestart
   }

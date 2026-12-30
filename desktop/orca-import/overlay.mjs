@@ -7,7 +7,7 @@ export function prepareOneTimeImport({ edit, write }) {
   const copy = (root, file) => write(root + file, readFileSync(new URL(file, import.meta.url), 'utf8'))
   copy('src/shared/build-point/', 'orca-archive.ts')
   for (const name of [
-    'archive-access', 'archive-pages', 'archive-store', 'catalog', 'catalog-utils', 'conversation-privacy', 'desktop-service', 'fresh-profile',
+    'archive-access', 'archive-pages', 'archive-store', 'catalog', 'catalog-utils', 'retired-workspaces', 'conversation-privacy', 'desktop-service', 'fresh-profile',
     'group-lines', 'group-reader', 'history-journal', 'history-lines', 'history-reader',
     'import-contract', 'import-errors', 'import-types', 'import-worker-entry',
     'prefs-layout', 'prefs-map', 'prefs-providers', 'prefs-safe', 'prepare-import', 'project-relationships',

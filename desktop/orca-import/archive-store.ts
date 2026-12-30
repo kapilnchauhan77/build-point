@@ -99,13 +99,18 @@ function writer(
     }
   }
   const warn: HistorySink['warn'] = (code) => {
-    if (active && code !== 'attachment') {
-      if (missing.has(code)) {
+    const issue = active && code === 'attachment' ? 'incomplete' : code
+    if (active) {
+      // Count unavailable files individually and flag their conversation once.
+      if (code === 'attachment') {
+        report.attachment++
+      }
+      if (missing.has(issue)) {
         return
       }
-      missing.add(code)
+      missing.add(issue)
     }
-    report[code]++
+    report[issue]++
   }
   function attach(id: number, upload: string, name: string) {
     if (

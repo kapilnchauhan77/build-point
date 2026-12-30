@@ -3,6 +3,7 @@ import { basename } from 'node:path'
 import { projectCompatibilityFromRepos } from '#shared/project/catalog/project-compatibility-merge'
 import type { PersistedState } from '#shared/orca-profiles/persisted-state-types'
 import type { ImportReport } from '#shared/build-point/orca-archive'
+import { restoreRetirements } from './retired-workspaces'
 import { restoreProjectRelationships } from './project-relationships'
 import {
   color,
@@ -136,6 +137,7 @@ export function assignCatalog(
       projectGroupOrder: number(row.projectGroupOrder, state.repos.length)
     })
   }
+  restoreRetirements(state, fields, repos, repoIds)
   const projection = projectCompatibilityFromRepos(state.repos)
   state.projects = [...projection.projects]
   state.projectHostSetups = [...projection.projectHostSetups]
