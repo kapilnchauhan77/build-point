@@ -15,6 +15,8 @@ export function verifyAgentDefaults(stage) {
       contents: `
         export { buildDefaultSettings } from './shared/settings/default-global-settings'
         export * from './shared/agent-launch/permissions/tui-agent-permission-choice'
+        export { configuredChatPermissionMode } from './shared/agent-launch/permissions/agent-chat-permission-mode'
+        export { savedYoloPermissions } from './renderer/src/components/onboarding/use-onboarding-yolo-permissions'
         export { localAgentExample } from './renderer/src/components/settings/agents/launch/build-point-agent-example'
       `
     },
@@ -29,6 +31,19 @@ export function verifyAgentDefaults(stage) {
   assert.deepEqual(clean.agentDefaultArgs, {})
   assert.deepEqual(clean.agentDefaultEnv, {})
   assert.equal(clean.agentWorkspaceTrustEnabled, false)
+  assert.equal(clean.nativeChatPermissionMode, 'ask')
+  for (const settings of [undefined, null, {}, clean, { agentPermissionDefault: 'ask' }]) {
+    assert.equal(api.savedYoloPermissions(settings), false)
+  }
+  assert.equal(api.savedYoloPermissions({ agentPermissionDefault: 'full-access' }), true)
+  assert.equal(api.savedYoloPermissions({ agentPermissionDefault: 'auto' }), true)
+  for (const provider of ['claude', 'codex']) {
+    assert.equal(api.configuredChatPermissionMode(provider, null, clean), 'own')
+    assert.equal(api.configuredChatPermissionMode(provider, null, {
+      nativeChatPermissionMode: clean.nativeChatPermissionMode
+    }), 'ask')
+    assert.equal(api.configuredChatPermissionMode(provider, 'full-access', clean), 'full-access')
+  }
   for (const agent of ['claude', 'codex', 'claude-agent-teams', 'goose']) {
     const { choice } = api.resolveAgentPermission(agent, clean)
     assert.equal(choice, 'own')

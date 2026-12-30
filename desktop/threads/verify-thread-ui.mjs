@@ -183,7 +183,8 @@ export async function verifyThreadUI(stage) {
     assert.equal(choose.disabled, project === term);
     assert(!JSON.stringify(form).includes("Full access is enabled"));
     choose.onValueChange("contributor"); // Even a forged change cannot elevate a terminal viewer.
-    const warns = () => JSON.stringify(render()).includes("Full access is enabled");
+    assert.equal(JSON.stringify(render()).includes("Check each agent’s permissions on its host"), project === chat);
+    const warns = () => JSON.stringify(render()).includes("Full access is enabled for local agents");
     assert.equal(warns(), project === chat);
     settings = { agentPermissionDefault: "own" };
     assert.equal(warns(), false);
