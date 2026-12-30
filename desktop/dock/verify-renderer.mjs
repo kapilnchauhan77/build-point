@@ -6,6 +6,56 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { stagedLoader } from './verify-source.mjs'
 
+async function verifyShortcutNotice(stage) {
+  const require = createRequire(join(stage, 'package.json'))
+  const notices = []
+  const opened = []
+  const load = stagedLoader(stage, {
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    'lucide-react': require('lucide-react'),
+    sonner: { toast: { message: (title, options) => notices.push({ title, ...options }) } },
+    '../../../../shared/keybindings/formatting': { formatKeybindingList: () => 'Ctrl+Shift+E' },
+    '../../../../shared/keybindings/effective': {
+      getEffectiveKeybindingsForAction: () => [],
+      isKeybindingPotentialTerminalConflict: () => true
+    },
+    '../../../../shared/keybindings/definitions': { getKeybindingDefinition: () => ({}) },
+    '../../store/index': { useAppStore: { getState: () => ({
+      openSettingsPage: () => opened.push('settings'),
+      openSettingsTarget: (target) => opened.push(target.sectionId)
+    }) } },
+    '@/i18n/i18n': { translate: (_, label) => label },
+    '@/app-shell/startup/lazy-with-retry': {
+      loadChunkWithRetry: async () => ({ localizedKeybindingTitle: () => 'Show Explorer' })
+    }
+  })
+  const { showTerminalShortcutCaptureNotification: notify } = load(
+    'shortcut',
+    'renderer/src/lib/notifications/terminal-shortcut-capture-notification.tsx'
+  )
+  const input = { actionId: 'explorer', platform: 'linux' }
+  notify(input)
+  notify(input)
+  await new Promise((resolve) => setImmediate(resolve))
+  notify(input)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(notices.length, 1)
+  const hint = notices[0]
+  assert.equal(hint.position, 'top-center')
+  assert.equal(hint.description, 'Show Explorer (Ctrl+Shift+E)')
+  assert.ok(hint.duration >= 4000 && hint.duration <= 6500)
+  assert.ok(hint.dismissible)
+  assert.ok(hint.classNames.content.includes('!basis-0'))
+  assert.equal(hint.action.label, 'Open Shortcuts')
+  assert.deepEqual(opened, [])
+  hint.action.onClick()
+  assert.deepEqual(opened, ['settings', 'terminal-shortcut-policy'])
+  notify({ ...input, actionId: 'terminal' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(notices.length, 2)
+  assert.ok(hint.id && hint.id === notices[1].id, 'Do not stack shortcut notices over the workspace')
+}
+
 async function verify(stage, window) {
   const require = createRequire(join(stage, 'package.json'))
   const { act, createElement } = require('react')
@@ -525,6 +575,7 @@ const window = new Window({
 })
 for (const key of [
   'window',
+  'localStorage',
   'navigator',
   'document',
   'HTMLElement',
@@ -536,6 +587,7 @@ for (const key of [
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 try {
+  await verifyShortcutNotice(stage)
   await verify(stage, window)
   console.log('Shared thread dock, live replies, local and remote workspace actions and permissions passed')
 } finally {

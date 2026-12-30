@@ -38,7 +38,13 @@ type Context = {
   signal: AbortSignal
   track: (work: () => Promise<void>) => Promise<void>
 }
-type Visitor = { seen: number; next: number; nextPost: number; active: number }
+type Visitor = {
+  seen: number
+  next: number
+  nextPost: number
+  active: number
+  follow?: { version: string; interval: number }
+}
 
 const identifier = z
   .string()
@@ -65,6 +71,9 @@ const guestPrefix = (name: string) => `[Guest · ${name}] `
 const authorKey = (operation: string, name: string) => hash(JSON.stringify([operation, name]))
 const MAX_LINES = 48
 const VISIT_INTERVAL_MS = 400
+// A small active thread can refresh up to eight times per second. Larger
+// histories, more readers and slower machines reduce that frequency.
+const LIVE_INTERVAL_MS = 125
 const ONLINE_MS = 15_000
 const hosts = new WeakMap<OrcaRuntimeService, ThreadRooms>()
 
@@ -218,26 +227,44 @@ class ThreadRooms {
     }
   }
 
-  private admit(grant: ThreadGrant): Visitor {
+  private admit(grant: ThreadGrant, input: RoomVisit) {
     const now = Date.now()
     for (const [id, visitor] of this.visitors) {
       if (!visitor.active && now - visitor.seen > ONLINE_MS) {
         this.visitors.delete(id)
       }
     }
-    const visitor = this.visitors.get(grant.id) ?? { seen: now, next: now, nextPost: 0, active: 0 }
+    const visitor: Visitor = this.visitors.get(grant.id) ?? {
+      seen: now,
+      next: now,
+      nextPost: 0,
+      active: 0
+    }
     if (visitor.active >= 3 || visitor.next - now > 3500) {
       throw new ThreadRequestError(429)
     }
     const joined = now - visitor.seen >= ONLINE_MS || !this.visitors.has(grant.id)
+    // Only the next long poll from the same live tail earns the faster rate.
+    // A post, arbitrary snapshot or replay of a consumed cursor pays full cost.
+    let interval = VISIT_INTERVAL_MS
+    if (
+      visitor.follow &&
+      input.kind === 'read' &&
+      input.waitForChange &&
+      input.before === undefined &&
+      input.version === visitor.follow.version
+    ) {
+      interval = visitor.follow.interval
+      delete visitor.follow
+    }
     visitor.active++
-    visitor.next = Math.max(now, visitor.next) + VISIT_INTERVAL_MS
+    visitor.next = Math.max(now, visitor.next) + interval
     visitor.seen = now
     this.visitors.set(grant.id, visitor)
     if (joined) {
       this.wake(grant.fence)
     }
-    return visitor
+    return { visitor, interval }
   }
 
   private async post(
@@ -360,14 +387,20 @@ class ThreadRooms {
 
   // Arm the journal observer before reading the snapshot. This closes the gap
   // in which the next reply could otherwise be missed until the next poll.
-  private follow(grant: ThreadGrant, thread: Thread, signal: AbortSignal, tail: boolean) {
+  private follow(
+    grant: ThreadGrant,
+    thread: Thread,
+    signal: AbortSignal,
+    tail: boolean,
+    interval: number
+  ) {
     const callbacks = this.waiting.get(grant.fence) ?? new Set<() => void>()
     let wake!: () => void
     const changed = new Promise<void>((resolve) => {
       wake = resolve
     })
     // A provider can emit many appends in one visit. Keep only a wakeup, never the text.
-    const next = Date.now() + VISIT_INTERVAL_MS
+    const next = Date.now() + interval
     let liveTimer: ReturnType<typeof setTimeout> | undefined
     const unsubscribe = thread.watch?.(wake, () => {
       if (tail && !liveTimer) {
@@ -424,7 +457,7 @@ class ThreadRooms {
     }
     const grant = access()
     const target = Selection.parse(JSON.parse(grant.target))
-    const visitor = this.admit(grant)
+    const { visitor, interval } = this.admit(grant, input)
     const open = async () => {
       const thread = await this.resolve(target).catch(() => null)
       access()
@@ -434,6 +467,7 @@ class ThreadRooms {
       return thread
     }
     const result = async (thread: Thread) => {
+      const started = performance.now()
       const snapshot = await thread.read()
       access()
       const page = this.page(
@@ -447,7 +481,28 @@ class ThreadRooms {
         .matching(grant.scope, grant.fence)
         .filter((row) => row.fence === grant.fence && this.link(row).online)
         .map((row) => row.name)
-      const version = hash(JSON.stringify([page, online]))
+      const encoded = JSON.stringify([page, online])
+      const version = hash(encoded)
+      if (input.kind === 'read' && input.before === undefined && version !== input.version) {
+        // Retain only a digest and cadence. Never cache a journal, message
+        // or permission. Large or expensive snapshots retain the old rate.
+        if (thread.watch && page.thread?.working && !snapshot.limited) {
+          visitor.follow = {
+            version,
+            interval: Math.min(
+              VISIT_INTERVAL_MS,
+              Math.max(
+                LIVE_INTERVAL_MS,
+                Math.ceil((1000 * Buffer.byteLength(encoded)) / (192 * 1024)),
+                Math.ceil((performance.now() - started) * 8),
+                online.length * 100
+              )
+            )
+          }
+        } else {
+          delete visitor.follow
+        }
+      }
       return {
         viewer: this.link(grant),
         online,
@@ -466,7 +521,7 @@ class ThreadRooms {
       if (!input.waitForChange || !input.version) {
         return await result(thread)
       }
-      const watch = this.follow(grant, thread, context.signal, input.before === undefined)
+      const watch = this.follow(grant, thread, context.signal, input.before === undefined, interval)
       try {
         const initial = await result(thread)
         if (initial.page) {

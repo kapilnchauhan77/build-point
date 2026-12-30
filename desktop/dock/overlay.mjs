@@ -46,6 +46,17 @@ import { AppShellLeftColumn }`],
     ["                    <SharedBotPendingPageHost />\n                  </div>",
       "                    <SharedBotPendingPageHost />\n                  </div>\n                  {window.buildPointDock && <ThreadDockMount />}"],
   ]);
+  // A terminal shortcut can open Files and leave a notice across the
+  // next chat's provider and Send controls. Keep it above the composer.
+  edit(renderer + "lib/notifications/terminal-shortcut-capture-notification.tsx", [
+    ["const NOTICE_DURATION_MS = 20_000", "const NOTICE_DURATION_MS = 6_000"],
+    ["  // Keep this longer-lived toast compact while showing shortcut and edit path.", "  // Keep the agent picker and Send button visible on smaller desktops."],
+    ["      // Allow reading time for one-time shortcut rebinding without making the toast persistent.", `      id: 'build-point-shortcut-hint',
+      position: 'top-center',
+      style: { marginTop: 'var(--app-header-height, 36px)' },`],
+    ["content: 'min-w-0 flex-1 !gap-0.5'", "content: 'min-w-0 flex-1 !basis-0 !gap-0.5'"],
+    ["actionButton: '!h-7 !shrink-0", "actionButton: '!m-0 !self-center !h-7 !shrink-0"],
+  ]);
   prepareGuestView(edit);
 }
 

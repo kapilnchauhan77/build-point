@@ -210,6 +210,62 @@ export async function verifyThreadRooms(stage) {
     assert(!readFileSync(path).includes('next partial reply'))
     stop = start()
     assert.equal((await visit(viewer)).page.lines.at(-1).sequence, initial.sequence)
+    // Simulate many faster-than-render appends on a small, busy thread, then
+    // a large public page. A fresh successful long poll can follow the head
+    // more quickly without opening a new allowance for arbitrary reads.
+    const tick = () => new Promise((resolve) => setImmediate(resolve))
+    const now = Date.now() + 16_000
+    mock.timers.enable({ apis: ['setTimeout', 'Date'], now })
+    const perf = mock.method(performance, 'now', () => Date.now() - now)
+    const initialText = reply.text
+    try {
+      reply.status = 'pending'
+      let version = (await visit(viewer)).version
+      const frame = async (ms) => {
+        let arrived
+        const pending = visit(viewer, { kind: 'read', version, waitForChange: true })
+          .then((value) => { arrived = value })
+        await tick()
+        assert.equal(typeof appended, 'function')
+        for (const c of 'abcdef') {
+          reply.text += c
+          appended()
+        }
+        mock.timers.tick(ms - 1)
+        await tick()
+        assert.equal(arrived, undefined, 'A live update bypassed coalescing')
+        mock.timers.tick(1)
+        await tick()
+        assert.ok(arrived?.page, 'An active update missed its flush budget')
+        assert.equal(arrived.page.lines.at(-1).replies[0].text, reply.text)
+        assert.notEqual(arrived.version, version)
+        version = arrived.version
+        await pending
+      }
+      for (let step = 0; step < 24; step++) await frame(125)
+      // Eleven 8 kB messages in the visible tail exceed the live transfer
+      // budget. Subsequent frames use the regular cadence.
+      const large = history.slice(-12, -1)
+      const saved = large.map((entry) => entry.text)
+      try {
+        for (const row of large) row.text = 'x'.repeat(8000)
+        version = (await visit(viewer)).version
+        await frame(400)
+      } finally {
+        large.forEach((entry, index) => { entry.text = saved[index] })
+      }
+      mock.timers.tick(5000)
+      // Plain reads never qualify, even when a small pending reply is visible.
+      for (let i = 0; i < 9; i++) await visit(viewer)
+      await denied(visit(viewer), 429)
+    } finally {
+      reply.status = 'completed'
+      reply.text = initialText
+      perf.mock.restore()
+      mock.timers.reset()
+    }
+    stop()
+    stop = start()
     const controller = new AbortController()
     follow.version = (await visit(viewer)).version
     const aborted = denied(visit(viewer, follow, { signal: controller.signal }), 503)
