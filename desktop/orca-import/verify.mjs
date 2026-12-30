@@ -16,6 +16,7 @@ import { verifyArchiveAccess, verifyArchivePages } from './archive-verify.mjs'
 import { seedSource } from './fixture.mjs'
 import { verifyPreferences } from './prefs-verify.mjs'
 import { verifyHistory } from './history-verify.mjs'
+import { verifyWorktrees } from './worktree-verify.mjs'
 import { verifyGroupArchive } from './group-verify.mjs'
 import { verifyContinueChat } from './continue-verify.mjs'
 
@@ -27,6 +28,8 @@ function load(root) {
     stdin: {
       resolveDir: join(root, 'src/main/build-point-import'), loader: 'ts',
       contents: `
+        export { assignCatalog } from './catalog'
+        export { collectTerminalPreviews } from './terminal-previews'
         export { prepareImport } from './prepare-import'
         export { saveCheckedCopy, pageRequest } from './archive-access'
         export { archivePage, archiveAttachment, attachmentName, createArchive } from './archive-store'
@@ -301,6 +304,7 @@ export async function verifyImport(stage) {
     const target = folder(join(work, 'target'))
     const project = folder(join(work, 'checkout'))
     folder(join(project, '.git'))
+    verifyWorktrees(api, project)
     const fixture = await seedSource(stage, root, project)
     await verifyWorker(stage, work, root, target)
     liveCopy(api, root, target, work, fixture)

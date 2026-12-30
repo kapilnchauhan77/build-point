@@ -2,7 +2,8 @@ import { isAbsolute } from 'node:path'
 import { isWslUncPath } from '#shared/file-access/wsl-paths'
 import { isPlainRecord } from '#shared/validation/plain-record'
 import { sleepingAgentSessionRecordSchema } from '#shared/workspace-session/workspace-session-sleeping-agents'
-import { findOwner, key, local, rows, type owners, type Fields, type Row } from './catalog-utils'
+import { findOwner, key, rows, type owners, type Fields } from './catalog-utils'
+import { privateLocal, worktreeMetadata } from './worktree-identities'
 import type { createArchive } from './archive-store'
 import type { Receipt } from './import-contract'
 import type { HistoryLine } from './import-types'
@@ -19,20 +20,6 @@ type Preview = {
 // reason to omit a preview. Never fill gaps from a transcript path or a launch recipe.
 export type TerminalPreviews = Map<string, Preview | null>
 
-function privateLocal(row: Row) {
-  return (
-    local(row) &&
-    row.connectionId == null &&
-    (row.executionHostId == null || row.executionHostId === 'local') &&
-    (row.hostId == null || row.hostId === 'local') &&
-    row.wslDistro == null &&
-    row.sharedFrom == null &&
-    row.shareViewer == null &&
-    row.shares == null &&
-    row.botOwner == null
-  )
-}
-
 function privateRoots(fields: Fields, imported: ReadonlySet<string>) {
   const folders = new Set(
     [...rows(fields.get('bots')), ...rows(fields.get('botsNewerAgents'))].map((bot) =>
@@ -42,10 +29,26 @@ function privateRoots(fields: Fields, imported: ReadonlySet<string>) {
   const roots = new Map<string, string>()
   for (const domain of ['repos', 'folderWorkspaces']) {
     const repo = domain === 'repos'
-    for (const row of rows(fields.get(domain))) {
+    const candidates = rows(fields.get(domain))
+    const ids = new Set<string>()
+    const repeated = new Set<string>()
+    for (const row of candidates) {
+      const id = key(row.id)
+      if (ids.has(id)) {
+        repeated.add(id)
+      }
+      ids.add(id)
+    }
+    for (const row of candidates) {
       const id = key(row.id)
       const path = key(repo ? row.path : row.folderPath)
-      if (!id || !isAbsolute(path) || path.startsWith('\\\\') || path.startsWith('//')) {
+      if (
+        !id ||
+        repeated.has(id) ||
+        !isAbsolute(path) ||
+        path.startsWith('\\\\') ||
+        path.startsWith('//')
+      ) {
         continue
       }
       const workspace = repo ? `${id}::${path}` : `folder:${id}`
@@ -57,16 +60,12 @@ function privateRoots(fields: Fields, imported: ReadonlySet<string>) {
       roots.set(workspace, approved ? path : '')
     }
   }
-  for (const domain of ['worktreeMeta', 'worktreeMetaByIdentity']) {
-    const meta = fields.get(domain)
-    if (!isPlainRecord(meta)) {
-      continue
-    }
-    for (const [workspace, row] of Object.entries(meta)) {
-      if (!isPlainRecord(row) || !privateLocal(row)) {
-        roots.delete(workspace.replace(/^local\|/, ''))
-      }
-    }
+  const { complete, excluded } = worktreeMetadata(fields)
+  if (!complete) {
+    roots.clear()
+  }
+  for (const workspace of excluded) {
+    roots.delete(workspace)
   }
   return roots
 }

@@ -11,7 +11,7 @@ export function prepareOneTimeImport({ edit, write }) {
     'group-lines', 'group-reader', 'history-journal', 'history-lines', 'history-reader',
     'import-contract', 'import-errors', 'import-types', 'import-worker-entry',
     'prefs-layout', 'prefs-map', 'prefs-providers', 'prefs-safe', 'prepare-import',
-    'publish', 'read-snapshot', 'snapshot-profiles', 'terminal-previews', 'worker-client'
+    'publish', 'read-snapshot', 'snapshot-profiles', 'terminal-previews', 'worker-client', 'worktree-identities'
   ]) copy(main + 'build-point-import/', name + '.ts')
   for (const file of [
     'ArchiveDialog.tsx', 'ArchiveMessages.tsx', 'ArchiveReader.tsx', 'ImportDialogs.tsx', 'ImportMount.tsx',

@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
-import { isPlainRecord } from '#shared/validation/plain-record'
 import { projectCompatibilityFromRepos } from '#shared/project/catalog/project-compatibility-merge'
 import type { ProjectMember } from '#shared/project/project-config-types'
 import type { PersistedState } from '#shared/orca-profiles/persisted-state-types'
@@ -17,6 +16,7 @@ import {
   type Fields,
   type Row
 } from './catalog-utils'
+import { worktreeMetadata } from './worktree-identities'
 
 function workspaceInfo(row: Row) {
   return {
@@ -210,29 +210,19 @@ export function assignCatalog(
       ...workspaceInfo(row)
     })
   }
-  for (const name of ['worktreeMeta', 'worktreeMetaByIdentity']) {
-    const metadata = fields.get(name)
-    if (!isPlainRecord(metadata)) {
+  for (const [worktree, entry] of worktreeMetadata(fields).entries) {
+    const old = worktree.split('::')[0]!
+    const next = repoIds.get(old)
+    if (!next) {
       continue
     }
-    for (const [raw, entry] of Object.entries(metadata)) {
-      if (!isPlainRecord(entry) || entry.botOwner || (entry.hostId && entry.hostId !== 'local')) {
-        continue
-      }
-      const worktree = name === 'worktreeMeta' ? raw : raw.startsWith('local|') ? raw.slice(6) : ''
-      const old = worktree.split('::')[0]!
-      const next = repoIds.get(old)
-      if (!next) {
-        continue
-      }
-      state.worktreeMeta[next + worktree.slice(old.length)] = {
-        ...workspaceInfo(entry),
-        displayName: label(entry.displayName),
-        displayNameIsPinned: entry.displayNameIsPinned === true,
-        linkedIssue: null,
-        linkedPR: null,
-        linkedLinearIssue: null
-      }
+    state.worktreeMeta[next + worktree.slice(old.length)] = {
+      ...workspaceInfo(entry),
+      displayName: label(entry.displayName),
+      displayNameIsPinned: entry.displayNameIsPinned === true,
+      linkedIssue: null,
+      linkedPR: null,
+      linkedLinearIssue: null
     }
   }
   report.projects = state.projects.length
