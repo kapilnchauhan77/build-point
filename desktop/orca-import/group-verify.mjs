@@ -4,15 +4,12 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { fileURLToPath } from 'node:url'
 import { compileFunction } from 'node:vm'
 
 async function load(stage) {
   const require = createRequire(join(stage, 'package.json'))
   const target = join(stage, 'src/main/build-point-import')
-  const source = existsSync(join(target, 'group-reader.ts'))
-    ? target
-    : dirname(fileURLToPath(import.meta.url))
+  const source = existsSync(join(target, 'group-reader.ts')) ? target : import.meta.dirname
   const build = await require('esbuild').build({
     stdin: {
       resolveDir: source,
@@ -34,7 +31,7 @@ async function load(stage) {
             path: join(source, 'group-lines.ts')
           }))
           builder.onResolve({ filter: /^\.\.\// }, ({ importer, path }) =>
-            dirname(importer) === source ? { path: resolve(target, path + '.ts') } : undefined
+            dirname(importer) === source ? { path: resolve(target, `${path}.ts`) } : undefined
           )
         }
       }
@@ -90,6 +87,41 @@ const turn = {
 }
 const uploadId = '12345678-1234-1234-1234-123456789abc'
 const outsider = '00000000-1234-1234-1234-123456789abc'
+const retiredSeat = 'bot-group-member-retired'
+
+function membershipFixtures(add) {
+  // Removing the last bot preserves previous sessions, messages and attachments.
+  add.run(
+    'retired',
+    JSON.stringify({
+      ...record,
+      id: 'retired',
+      members: [],
+      formerSessionIds: [retiredSeat],
+      threads: [{ id: 'retired-thread', createdAt: 20, members: [] }]
+    })
+  )
+  const room = (id, ...botIds) => ({
+    id,
+    createdAt: 20,
+    members: botIds.map((botId, index) => ({ botId, sessionId: `bot-group-member-${id}-${index}` }))
+  })
+  add.run(
+    'pair',
+    JSON.stringify({
+      ...record,
+      ...room('pair', 'atlas', 'nova'),
+      formerSessionIds: [],
+      threads: [
+        room('reordered', 'nova', 'atlas'),
+        room('missing', 'atlas'),
+        room('empty'),
+        room('different', 'atlas', 'lunar'),
+        room('repeated', 'atlas', 'atlas')
+      ]
+    })
+  )
+}
 
 function seed(file) {
   const permits = new DatabaseSync(join(dirname(file), 'agent-session-domain.db'))
@@ -98,6 +130,7 @@ function seed(file) {
     const claim = permits.prepare('INSERT INTO agent_session_attachment_claims VALUES (?,?)')
     claim.run(b, uploadId)
     claim.run(a, outsider)
+    claim.run(retiredSeat, outsider)
   } finally {
     permits.close()
   }
@@ -115,6 +148,7 @@ function seed(file) {
     `)
     const add = db.prepare('INSERT INTO bot_groups VALUES (?, ?)')
     add.run('g', JSON.stringify(record))
+    membershipFixtures(add)
     add.run('foreign', JSON.stringify({ ...record, id: 'foreign', hostId: 'remote' }))
     add.run(
       'unknown',
@@ -136,6 +170,26 @@ function seed(file) {
       })
     )
     const put = db.prepare('INSERT INTO bot_group_messages VALUES (?, ?, ?, ?)')
+    put.run(
+      10,
+      'retired-message',
+      'retired',
+      JSON.stringify({
+        id: 'retired-message',
+        groupId: 'retired',
+        text: 'PRIVATE',
+        author: { kind: 'owner' },
+        createdAt: 15,
+        turns: [],
+        images: [
+          {
+            path: `/PRIVATE/agent-session-attachments/${outsider}/private.png`,
+            name: 'private.png',
+            bytes: 2
+          }
+        ]
+      })
+    )
     const post = (sequence, id, text, extras = {}) =>
       put.run(
         sequence,
@@ -156,12 +210,12 @@ function seed(file) {
       threadId: thread,
       images: [
         {
-          path: '/PRIVATE/agent-session-attachments/' + uploadId + '/tile.png',
+          path: `/PRIVATE/agent-session-attachments/${uploadId}/tile.png`,
           name: 'tile.png',
           bytes: 4
         },
         {
-          path: '/PRIVATE/agent-session-attachments/' + outsider + '/other.png',
+          path: `/PRIVATE/agent-session-attachments/${outsider}/other.png`,
           name: 'other.png',
           bytes: 2
         }
@@ -233,9 +287,32 @@ function verifyNativeSeats({ owners, findOwner }, rooms) {
     for (const id of [a, b, 'bot-group-member-former', 'ordinary-chat']) {
       assert.equal(match(id), profile)
     }
-    for (const id of [shared, rejected, 'bot-group-member-ambiguous']) {
+    for (const id of [shared, rejected, retiredSeat, 'bot-group-member-ambiguous']) {
       assert.equal(match(id), undefined, `unassigned group seat in ${workspaceId}`)
     }
+  }
+}
+
+function verifyMembership(open, directory) {
+  const unrelated = open(directory, new Map([['lunar', 'Lunar']]))
+  try {
+    assert.deepEqual(unrelated.rooms, [])
+    unrelated.read('retired', { append: () => assert.fail('Unowned room content'), warn() {} })
+  } finally {
+    unrelated.close()
+  }
+  const local = open(directory, new Map([...roster, ['nova', 'Nova'], ['lunar', 'Lunar']]))
+  try {
+    assert.deepEqual(
+      local.rooms.map(({ id }) => id),
+      ['g', thread, 'pair', 'reordered']
+    )
+    assert.deepEqual(local.rooms.at(-1).memberSessionIds, [
+      'bot-group-member-reordered-0',
+      'bot-group-member-reordered-1'
+    ])
+  } finally {
+    local.close()
   }
 }
 
@@ -249,9 +326,10 @@ export async function verifyGroupArchive(stage) {
     assert(!existsSync(file))
     seed(file)
     const unchanged = readFileSync(file)
+    verifyMembership(open, directory)
     const archive = open(directory, roster)
     try {
-      assert.equal(archive.skipped, 4)
+      assert.equal(archive.skipped, 6)
       assert.equal(archive.rooms.length, 2)
       const [main, side] = archive.rooms
       assert.equal(main.updatedAt, 66)
@@ -291,7 +369,7 @@ export async function verifyGroupArchive(stage) {
     }
     assert.deepEqual(readFileSync(file), unchanged)
     if (process.platform !== 'win32') {
-      symlinkSync(file, file + '-wal')
+      symlinkSync(file, `${file}-wal`)
       assert.throws(() => open(directory, roster))
     }
   } finally {
@@ -299,7 +377,7 @@ export async function verifyGroupArchive(stage) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   await verifyGroupArchive(process.argv[2])
   console.log('Verified private group snapshots, threads, answer placement, identities and scope')
 }

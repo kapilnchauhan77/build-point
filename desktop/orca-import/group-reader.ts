@@ -71,7 +71,14 @@ function discover(db: Database, bots: ReadonlyMap<string, string>) {
     }
     const { threads, ...home } = data
     const group = BotGroupSchema.safeParse(home).data ?? LegacyBotGroupSchema.safeParse(home).data
-    if (!group || group.members.some(({ botId }) => !bots.has(botId))) {
+    // Removing the last local bot leaves the room, former sessions and frozen turns
+    // behind. None of them identifies a profile in the host-wide orchestration DB.
+    if (!group?.members.length || group.members.some(({ botId }) => !bots.has(botId))) {
+      skipped++
+      continue
+    }
+    const roster = new Set(group.members.map(({ botId }) => botId))
+    if (roster.size !== group.members.length) {
       skipped++
       continue
     }
@@ -94,9 +101,17 @@ function discover(db: Database, bots: ReadonlyMap<string, string>) {
         skipped++
         continue
       }
-      if (room.members.some(({ botId }) => !bots.has(botId))) {
-        skipped++
-        continue
+      // Each child gets its own sessions for the same bots. Ignore ordering.
+      if (position > 0) {
+        const ids = new Set(room.members.map(({ botId }) => botId))
+        if (
+          ids.size !== room.members.length ||
+          ids.size !== roster.size ||
+          room.members.some(({ botId }) => !roster.has(botId))
+        ) {
+          skipped++
+          continue
+        }
       }
       const links = botGroupSessionIds([room]).filter(
         (id) => isBotGroupMemberSession(id) && isAgentSessionId(id)

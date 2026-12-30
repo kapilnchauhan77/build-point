@@ -1,11 +1,15 @@
 // Local window and command availability only. Keep the persisted rollout
 // cohorts and paired clients' owner-scoped settings untouched.
 import { prepareQuietStart } from "./quiet-start.mjs";
+import { prepareAgentUpdateNotice } from "./agent-update-notice.mjs";
+import { prepareSystemNotices } from "./system-notices.mjs";
 
 const panels = "src/shared/settings/build-point-workspace-panels.ts";
 
 export function prepareWorkspacePanels({ edit, read, write }) {
   prepareQuietStart({ edit, write });
+  prepareAgentUpdateNotice({ edit, read });
+  prepareSystemNotices({ edit, read, write });
   // These are rollout markers, not permissions or user-controlled settings.
   // Reviewing the overlay is necessary if either ever becomes writable.
   const sanitizer = read("src/main/ipc/settings/renderer-settings-update.ts");

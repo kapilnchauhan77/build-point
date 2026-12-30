@@ -1,6 +1,8 @@
-import { PanelLeft, PanelRight, X } from 'lucide-react'
-import { useLayoutEffect, useRef, type JSX } from 'react'
-import { subscribeAppStoreKeys } from '@/store/use-app-store-keys'
+import { Layers, Menu, PanelLeft, PanelRight, X } from 'lucide-react'
+import { useCallback, useLayoutEffect, useRef, type JSX } from 'react'
+import { navigateFromRail, returnToTerminalView } from '@/components/app-rail/app-rail-navigation'
+import { useAppStore } from '@/store/index'
+import { subscribeAppStoreKeys, useAppStoreKey } from '@/store/use-app-store-keys'
 import { useTranslate } from '@/i18n/use-translate'
 import { TitlebarLeftControls } from './TitlebarLeftControls'
 import type { AppChromeLayout } from './use-app-chrome-layout'
@@ -9,7 +11,9 @@ import type { CompactWebPanel } from './compact-web-state'
 import './compact-web.css'
 
 export function compactWebChrome(layout: AppChromeLayout, panel: CompactWebPanel): AppChromeLayout {
-  if (panel === 'wide') return layout
+  if (panel === 'wide') {
+    return layout
+  }
   return {
     ...layout,
     appRailWidth: 0,
@@ -29,32 +33,51 @@ export function CompactWebToolbar({
   layout: AppChromeLayout
 }): JSX.Element {
   const t = useTranslate()
+  // A paired tab first renders a default workspace. Its restored page may be
+  // Settings, which has a guarded exit and no workspace list in its rail.
+  const ready = useAppStoreKey('persistedUIReady')
   const navigation = panel === 'navigation'
   const tools = panel === 'tools'
-  const canNavigate = layout.showSidebar || layout.appRailVisible
-  const canInspect = layout.showRightSidebarControls
+  const canNavigate = ready && (layout.showSidebar || layout.appRailVisible)
+  const canInspect = ready && layout.showRightSidebarControls
   const navTrigger = useRef<HTMLButtonElement>(null)
   const toolsTrigger = useRef<HTMLButtonElement>(null)
+  const dismiss = useCallback(() => {
+    const opener = (navigation ? navTrigger : toolsTrigger).current
+    closeWebPanel()
+    opener?.focus({ preventScroll: true })
+  }, [navigation])
   useLayoutEffect(() => {
-    if (!navigation && !tools) return
+    if (!navigation && !tools) {
+      return
+    }
     if ((navigation && !canNavigate) || (tools && !canInspect)) {
       closeWebPanel()
       return
     }
-    const opener = (navigation ? navTrigger : toolsTrigger).current
     function escape(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.key !== 'Escape' || event.isComposing) return
-      const overlays = document.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="menu"]')
-      if (Array.from(overlays).some((overlay) => overlay.getClientRects().length > 0)) return
+      if (event.defaultPrevented || event.key !== 'Escape' || event.isComposing) {
+        return
+      }
+      const overlays = document.querySelectorAll(
+        '[role="dialog"],[role="alertdialog"],[role="menu"]'
+      )
+      if (Array.from(overlays).some((overlay) => overlay.getClientRects().length > 0)) {
+        return
+      }
       event.preventDefault()
-      closeWebPanel()
-      opener?.focus({ preventScroll: true })
+      dismiss()
     }
     document.addEventListener('keydown', escape)
     const unsubscribe = subscribeAppStoreKeys(
       [
-        'activeView', 'activeWorktreeId', 'worktreeNavHistoryIndex', 'activeTabType',
-        'activeTabId', 'activeFileId', 'activeBrowserTabId'
+        'activeView',
+        'activeWorktreeId',
+        'worktreeNavHistoryIndex',
+        'activeTabType',
+        'activeTabId',
+        'activeFileId',
+        'activeBrowserTabId'
       ],
       closeWebPanel
     )
@@ -62,7 +85,21 @@ export function CompactWebToolbar({
       unsubscribe()
       document.removeEventListener('keydown', escape)
     }
-  }, [canInspect, canNavigate, navigation, tools])
+  }, [canInspect, canNavigate, dismiss, navigation, tools])
+
+  if (!ready) {
+    return (
+      <div
+        role="status"
+        data-build-point-web-toolbar=""
+        className="flex min-h-11 shrink-0 items-center border-b border-border bg-app-canvas text-xs text-muted-foreground"
+      >
+        <span className="px-2">
+          {t('sidebar.startupWorktreeRefresh.loading', 'Loading workspaces…')}
+        </span>
+      </div>
+    )
+  }
 
   return (
     <nav
@@ -78,13 +115,49 @@ export function CompactWebToolbar({
           aria-controls={navigation ? 'build-point-navigation' : undefined}
           onClick={() => toggleWebPanel('navigation')}
         >
-          {navigation ? <X aria-hidden size={17} /> : <PanelLeft aria-hidden size={17} />}
-          {t('buildPoint.web.navigation', 'Navigation')}
+          {layout.showSidebar ? (
+            <PanelLeft aria-hidden size={17} />
+          ) : (
+            <Menu aria-hidden size={17} />
+          )}
+          {layout.showSidebar
+            ? t('buildPoint.web.navigation', 'Navigation')
+            : t('buildPoint.web.menu', 'Menu')}
         </button>
       )}
-      <div className="flex h-11 min-w-0 items-center justify-center">
-        <TitlebarLeftControls layout={{ ...layout, showSidebar: false, showTitlebarAppName: false }} />
-      </div>
+      {navigation || tools ? (
+        <button
+          type="button"
+          aria-label={
+            tools
+              ? t('buildPoint.web.closeTools', 'Close tools')
+              : layout.showSidebar
+                ? t('buildPoint.web.closeNavigation', 'Close navigation')
+                : t('buildPoint.web.closeMenu', 'Close menu')
+          }
+          aria-controls={navigation ? 'build-point-navigation' : 'build-point-tools'}
+          onClick={dismiss}
+        >
+          <X aria-hidden size={17} />
+          {t('common.close', 'Close')}
+        </button>
+      ) : !layout.showSidebar ? (
+        // Settings, Activity and Space have no worktree list. Use the normal
+        // guarded page exit without toggling the owner's saved sidebar.
+        <button
+          type="button"
+          onClick={() => navigateFromRail(() => returnToTerminalView(useAppStore))}
+        >
+          <Layers aria-hidden size={17} />
+          {t('appRail.workspaces', 'Workspaces')}
+        </button>
+      ) : (
+        <div className="flex h-11 min-w-0 items-center justify-center">
+          <TitlebarLeftControls
+            layout={{ ...layout, showSidebar: false, showTitlebarAppName: false }}
+          />
+        </div>
+      )}
       {canInspect && (
         <button
           type="button"
@@ -93,7 +166,7 @@ export function CompactWebToolbar({
           aria-controls={tools ? 'build-point-tools' : undefined}
           onClick={() => toggleWebPanel('tools')}
         >
-          {tools ? <X aria-hidden size={17} /> : <PanelRight aria-hidden size={17} />}
+          <PanelRight aria-hidden size={17} />
           {t('buildPoint.web.tools', 'Tools')}
         </button>
       )}

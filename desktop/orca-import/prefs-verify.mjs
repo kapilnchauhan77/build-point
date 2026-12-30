@@ -31,8 +31,118 @@ function mapper(stage) {
   return mod.exports.mapPreferences
 }
 
+// Run the actual .327 settings normalization and chat launch selection in memory.
+// Keep this separate from the importer's stricter no-imports test above.
+function verifyFirstLoad(stage, settings) {
+  const require = createRequire(join(stage, 'package.json'))
+  const { outputFiles } = require('esbuild').buildSync({
+    absWorkingDir: stage,
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    packages: 'external',
+    alias: { '#shared': join(stage, 'src/shared') },
+    stdin: {
+      resolveDir: join(stage, 'src/main/persistence/loading-store/profile-loading'),
+      contents: `
+        export { prepareLoadedProfileSettings } from './prepare-loaded-profile-settings'
+        export { prepareLoadedTerminalSettings } from './prepare-loaded-terminal-settings'
+        export { normalizeLoadedGlobalSettings } from './normalize-loaded-global-settings'
+        export { LoadedCohortMigrationOperations } from './loaded-cohort-migrations'
+        export { NEW_PROFILE_CHAT_UI_LAUNCH_TIP_AUDIENCE } from '#shared/feature-education/chat-ui-launch-tip-audience'
+        export { getDefaultPersistedState } from '#shared/orca-profiles/constants'
+        export { structuredLaunchSeedOptions } from '#shared/native-chat/input/session-options/native-chat-session-option-defaults'
+      `
+    }
+  })
+  const mod = { exports: {} }
+  const home = '/synthetic'
+  compileFunction(outputFiles[0].text, ['module', 'exports', 'require', '__filename', '__dirname'])(
+    mod,
+    mod.exports,
+    (name) => {
+      if (name === 'node:os') {
+        return { homedir: () => home }
+      }
+      if (name === 'node:fs') {
+        return {}
+      }
+      assert.ok(['zod', 'smol-toml', 'node:crypto', 'node:path'].includes(name))
+      return require(name)
+    },
+    join(home, 'check.cjs'),
+    home
+  )
+  const api = mod.exports
+  const state = api.getDefaultPersistedState(home)
+  state.chatUiLaunchTipAudience = api.NEW_PROFILE_CHAT_UI_LAUNCH_TIP_AUDIENCE
+  Object.assign(state.settings, settings)
+  const saved = JSON.parse(JSON.stringify(state))
+  const terminal = api.prepareLoadedTerminalSettings(saved, () => {})
+  const profile = api.prepareLoadedProfileSettings(saved, terminal.defaults, () => {})
+  const normalized = api.normalizeLoadedGlobalSettings(saved, terminal, profile)
+  const cohort = new api.LoadedCohortMigrationOperations({ load: { requestSave() {} } })
+  const restored = cohort.carryChatUiChoices(
+    { ...saved, settings: normalized },
+    saved,
+    cohort.captureChatUiLaunchTipAudience(saved)
+  ).settings
+  assert.deepEqual(restored.agentLaunchChoices, settings.agentLaunchChoices)
+  for (const agent of ['claude', 'codex']) {
+    const launch = api.structuredLaunchSeedOptions(restored, agent, 'chat')
+    assert.equal(launch.model, undefined)
+    for (const [key, value] of Object.entries(settings.agentLaunchChoices[agent].options)) {
+      assert.equal(launch[key], value)
+    }
+  }
+}
+
+function verifyIndependentChoices(stage, map) {
+  const { settings } = map({
+    agentLaunchChoices: {
+      claude: { options: { effort: 'high', fastMode: 'false', permissionMode: 'full-access' } },
+      codex: { options: { effort: 'xhigh', serviceTier: 'default', token: 'sk-synthetic' } },
+      copilot: { options: { effort: 'minimal' } },
+      cursor: { options: { effort: 'high' } },
+      gemini: { options: { effort: 'high' } }
+    }
+  })
+  assert.deepEqual(settings, {
+    agentLaunchChoices: {
+      claude: { options: { effort: 'high', fastMode: 'false' } },
+      codex: { options: { effort: 'xhigh', serviceTier: 'default' } },
+      copilot: { options: { effort: 'minimal' } }
+    }
+  })
+  verifyFirstLoad(stage, settings)
+  assert.deepEqual(
+    map({
+      agentLaunchChoices: {
+        claude: { options: { effort: 'ultra', fastMode: 'true' } },
+        codex: { options: { effort: '--help', serviceTier: 'fast' } },
+        copilot: { model: '../bad', options: { effort: 'high' } }
+      }
+    }).settings,
+    {}
+  )
+  assert.deepEqual(
+    map({
+      agentLaunchChoices: {
+        claude: { options: { fastMode: 'false' } },
+        codex: { model: 'gpt-5.5', options: { effort: 'persistent', serviceTier: 'default' } }
+      }
+    }).settings.agentLaunchChoices,
+    {
+      claude: { options: { fastMode: 'false' } },
+      codex: { model: 'gpt-5.5', options: { serviceTier: 'default' } }
+    }
+  )
+}
+
 export function verifyPreferences(stage) {
   const map = mapper(resolve(stage))
+  verifyIndependentChoices(resolve(stage), map)
   const secret = 'sk-synthetic-denied'
   const raw = {
     theme: 'dark',
@@ -42,7 +152,7 @@ export function verifyPreferences(stage) {
     nativeChatAppearance: { fontFamily: 'JetBrains Mono', codeFontSize: 17, token: secret },
     unifiedSidebarView: { workspaces: false, threadGroupBy: 'repo', status: true, auth: secret },
     newTabMenuLayout: {
-      order: ['browser', 'plugin-file:' + secret, 'terminal:' + secret, 'browser', 'markdown'],
+      order: ['browser', `plugin-file:${secret}`, `terminal:${secret}`, 'browser', 'markdown'],
       hidden: ['mobile-emulator', secret]
     },
     disabledTuiAgents: ['aider', 'aider', secret],
@@ -153,8 +263,9 @@ export function verifyPreferences(stage) {
     JSON.stringify(result),
     /synthetic-denied|old-id|example[.]invalid|fake|managed:|unsafe/
   )
-  for (const value of [null, 42, 'bad', [], JSON.parse('{"__proto__":{"theme":"light"}}')])
+  for (const value of [null, 42, 'bad', [], JSON.parse('{"__proto__":{"theme":"light"}}')]) {
     assert.deepEqual(map(value).settings, {})
+  }
   for (const value of [
     '../unsafe',
     '--help',
@@ -166,7 +277,7 @@ export function verifyPreferences(stage) {
     'auth token'
   ]) {
     const dropped = map({
-      agentLaunchChoices: { codex: { model: value } },
+      agentLaunchChoices: { codex: { model: value, options: { effort: 'high' } } },
       managedAccountDisplayNames: { codex: { a: value } },
       codexManagedAccounts: [{ id: 'a' }]
     })
@@ -201,6 +312,6 @@ export function verifyPreferences(stage) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   verifyPreferences(process.argv[2])
   console.log(
-    'Synthetic import verified. Preferences, provider choices, relogin labels and shortcut precedence passed without loading a profile.'
+    'Synthetic import verified. Provider choices survived first-load normalization. Account filtering and shortcut precedence passed.'
   )
 }

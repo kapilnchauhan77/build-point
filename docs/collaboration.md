@@ -27,7 +27,7 @@ Files and browser tabs follow the workspace you selected. Starting with 0.7.1 th
 
 ## Share several agents
 
-In 0.7.3, choose **Rooms → Set Up Multi-Agent Group…**. Pick a local project and use the Claude and Codex buttons to create the agents you want, or select existing bots. Review permissions and account choices in each form. Open the group editor, choose the members, then share the group from its conversation.
+In 0.7.4, choose **Rooms → Set Up Multi-Agent Group…**. Pick a local project and use the Claude and Codex buttons to create the agents you want, or select existing bots. Review permissions and account choices in each form. Open the group editor, choose the members, then share the group from its conversation.
 
 In **Bots**, set up the agents on the host and create a group. Open the group or a discussion within it and use **Share**. From the guest panel, select one or more agents before sending a request. Deselect all agents to post a note. Each agent has its own turn. Guests see explicitly public text as it becomes available and each published answer. Private work between tools stays with the host. A project chat always targets its own agent.
 

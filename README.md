@@ -11,7 +11,7 @@
 
 ## Bring existing work over
 
-Open **Settings → General → Import from Orca** for a one-time preview. Projects use their existing folders. Open **Imported chats** in the new profile to search saved replies or start a new draft. [See what transfers](docs/import.md).
+Open **Settings → General → Profile → Import from Orca** for a one-time preview. Projects use their existing folders. Open **Imported chats** in the new profile to search saved replies or start a new draft. [See what transfers](docs/import.md).
 
 ## Work together
 

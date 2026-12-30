@@ -215,8 +215,8 @@ function ImportWizard({ api, onView, onClose }: Props) {
             <RestartProfile key={profile.id} id={profile.id} name={profile.name} />
           ))}
           <p className="text-muted-foreground">
-            Reconnect accounts in Settings → Accounts. You can switch back from Build Point
-            profiles.
+            Reconnect providers in Settings → AI Provider Accounts. Use Build Point Profiles… to
+            return to your original profile.
           </p>
         </div>
       ) : preview ? (
@@ -321,6 +321,23 @@ export default function ImportDialogs(props: Props) {
     >
       {props.view === 'import' ? (
         <ImportWizard {...props} />
+      ) : props.view === 'archive' && props.archive?.needsReimport ? (
+        <DialogContent size="form" scrollable>
+          <DialogHeader>
+            <DialogTitle>Re-import your Orca chats</DialogTitle>
+            <DialogDescription>
+              Build Point locked this archive because an earlier import could include another
+              person’s private bot messages. Import the original Orca profile again to create a
+              filtered copy. Your existing profile and files will stay in place.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="secondary" onClick={props.onClose}>
+              Close
+            </Button>
+            <Button onClick={() => props.onView('import')}>Import from Orca…</Button>
+          </DialogFooter>
+        </DialogContent>
       ) : props.view === 'archive' && props.archive ? (
         <ArchiveDialog
           api={props.api}

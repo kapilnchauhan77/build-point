@@ -1,14 +1,14 @@
 # Bring your Orca work into Build Point
 
-Build Point 0.7.3 can take a one-time copy of Orca data saved on this computer. You can keep using both apps. There is no sync service and the importer makes no changes to Orca.
+Build Point 0.7.4 can take a one-time copy of Orca data saved on this computer. You can keep using both apps. There is no sync service and the importer makes no changes to Orca.
 
 ## Import once
 
-1. Quit Orca. In Build Point, open **Settings → General → Import from Orca**. The same command is in **File** on Linux and the **Build Point** menu on macOS.
+1. Quit Orca. In Build Point, open **Settings → General → Profile → Import from Orca**. The same command is in **File** on Linux and the **Build Point** menu on macOS.
 2. Choose **Preview import**. Build Point looks beside its own data directory for `orca`. For a different installation, use **Choose folder** and select the trusted data directory containing `orca-profile-index.json` or a legacy `orca-data.json`. Do not select a project directory.
 3. Review the profile names, counts, provider choices, account reminders and any warnings. Expand **Review project folders**. Only import data you trust. Uncheck any profile you want to leave behind. Cancel while scanning or reviewing to discard the preview. Closing the folder picker keeps the previous preview.
 4. Click **Import profile**. Each selected Orca profile becomes a new local Build Point profile. The current Build Point profile stays active. Save open work before choosing **Switch & restart**.
-5. Open **Settings → Accounts** to reconnect any providers that need a sign-in. Use **Build Point Profiles…** in the same desktop menu to return to the original profile.
+5. Open **Settings → AI Provider Accounts** to reconnect any providers that need a sign-in. Use **Build Point Profiles…** in the same desktop menu to return to the original profile.
 
 **Project files are shared on disk.** The import registers existing checkout paths. It does not clone, move or reset the repositories. Changes you save to those files are visible in either app. To keep independent edits, use separate Git worktrees.
 
@@ -32,6 +32,10 @@ Choose **Continue in new chat**, edit the suggested excerpt, and click **Open dr
 | Other data | Sidebar-only titles and snoozes, unsent drafts, active processes, pending work, tool permissions, shell commands, browser sessions, plugins, hook configuration, trust grants and room invitations are outside the import. |
 
 Only claimed, available uploads are copied. A missing history or attachment is reported when recognized. A conversation that cannot be attributed to one profile may be omitted. Teammates’ private bot chats are excluded. The importer never follows paths to outside provider transcripts. Keep the original installation for anything it stored separately.
+
+## Upgrading from 0.7.3
+
+Earlier imports could include another person’s private bot conversation when Orca saved sharing permissions separately. Build Point 0.7.4 locks older archives, including their attachments. It keeps the original files on disk and leaves the rest of that Build Point profile usable. Do not share the old archive folder. Choose **Imported chats → Import from Orca** and preview the original Orca profile again. The new copy has its own name and uses the updated privacy checks. Later previews recognize that copy and skip duplicates.
 
 ## If the preview changes
 

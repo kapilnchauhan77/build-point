@@ -8,6 +8,8 @@ import { FrozenInput, sourceDirectory } from './read-snapshot'
 import { catalogProfiles, configFile, profileFields } from './snapshot-profiles'
 import { createArchive } from './archive-store'
 import { openGroupArchive } from './group-reader'
+import { SessionPrivacy } from './session-privacy'
+import { readPrivateConversations } from './conversation-privacy'
 import { readHistory } from './history-reader'
 import {
   collectTerminalPreviews,
@@ -34,9 +36,17 @@ function checkSnapshot(file: string) {
   }
 }
 
-function importRooms(dir: string, profiles: Destination[]) {
+type Pending = { destination: Destination; groups: ReturnType<typeof openGroupArchive> }
+
+function indexRooms(
+  dir: string,
+  profiles: Destination[],
+  privacy: SessionPrivacy,
+  pending: Pending[]
+) {
   const seen = new Set<string>()
   const ambiguous = new Set<string>()
+  const seats = new Set<string>()
   for (const { owner } of profiles) {
     for (const id of owner.bots.keys()) {
       if (seen.has(id)) {
@@ -44,8 +54,12 @@ function importRooms(dir: string, profiles: Destination[]) {
       }
       seen.add(id)
     }
+    for (const id of owner.denied) {
+      privacy.denied.add(id)
+    }
   }
-  for (const { owner, item, archive } of profiles) {
+  for (const destination of profiles) {
+    const { owner } = destination
     for (const id of ambiguous) {
       owner.bots.delete(id)
     }
@@ -53,28 +67,45 @@ function importRooms(dir: string, profiles: Destination[]) {
       continue
     }
     const groups = openGroupArchive(dir, owner.bots)
-    try {
-      if (archive) {
-        item.profile.report.bots = owner.bots.size
-        item.profile.report.unsupported += groups.skipped
-      }
-      for (const room of groups.rooms) {
-        for (const session of room.memberSessionIds) {
-          owner.sessions.set(session, room.title)
+    pending.push({ destination, groups })
+    for (const room of groups.rooms) {
+      // The transcript and its claimed images span every seat in this room.
+      const first = room.memberSessionIds[0]
+      for (const session of room.memberSessionIds) {
+        if (seats.has(session)) {
+          privacy.denied.add(session)
         }
-        if (!archive) {
-          continue
-        }
-        archive.start(
-          { title: room.title, updatedAt: room.updatedAt, provider: 'Group', closed: false },
-          room.participants.join(', '),
-          true
-        )
-        groups.read(room.id, archive)
-        archive.flush()
+        seats.add(session)
+        owner.sessions.set(session, room.title)
+        privacy.link(first, session)
+        privacy.link(session, first)
       }
-    } finally {
-      groups.close()
+    }
+  }
+}
+
+function importRooms(pending: Pending[], denied: ReadonlySet<string>) {
+  for (const {
+    destination: { owner, archive, item },
+    groups
+  } of pending) {
+    if (!archive) {
+      continue
+    }
+    item.profile.report.bots = owner.bots.size
+    item.profile.report.unsupported += groups.skipped
+    for (const room of groups.rooms) {
+      if (room.memberSessionIds.some((id) => denied.has(id))) {
+        item.profile.report.unsupported++
+        continue
+      }
+      archive.start(
+        { title: room.title, updatedAt: room.updatedAt, provider: 'Group', closed: false },
+        room.participants.join(', '),
+        true
+      )
+      groups.read(room.id, archive)
+      archive.flush()
     }
   }
 }
@@ -87,43 +118,59 @@ function importHistory(
 ) {
   let current: Archive | undefined
   const unassigned = new Set<string>()
-  const resolve = (key: HistoryKey) => findOwner(profiles, key, excluded === 0)
-  let unsupported = 0
-  readHistory(
-    dir,
-    {
-      accepts(key) {
-        const match = resolve(key)
-        if (!match) {
-          unassigned.add(key.sessionId)
-        }
-        return !!match?.archive
-      },
-      start(head) {
-        current?.flush()
-        const target = resolve(head)
-        if (!target?.archive) {
-          throw new ImportFailure('invalid')
-        }
-        current = target.archive
-        current.start(head, target.owner.identify(head) || 'Other conversations')
-      },
-      append(line) {
-        if (!current) {
-          throw new ImportFailure('invalid')
-        }
-        current.append(line)
-      },
-      warn(code) {
-        if (current) {
-          current.warn(code)
-        } else {
-          unsupported++
-        }
-      }
-    },
-    previews
+  const denied = readPrivateConversations(dir)
+  const pending: Pending[] = []
+  const resolve = (key: HistoryKey) =>
+    denied.has(key.sessionId) ? undefined : findOwner(profiles, key, excluded === 0)
+  const privacy = new SessionPrivacy(
+    denied,
+    (key) => resolve(key)?.item.source,
+    () => importRooms(pending, denied)
   )
+  let unsupported = 0
+  try {
+    indexRooms(dir, profiles, privacy, pending)
+    readHistory(
+      dir,
+      {
+        accepts(key) {
+          const match = resolve(key)
+          if (!match) {
+            unassigned.add(key.sessionId)
+          }
+          return !!match?.archive
+        },
+        start(head) {
+          current?.flush()
+          const target = resolve(head)
+          if (!target?.archive) {
+            throw new ImportFailure('invalid')
+          }
+          current = target.archive
+          current.start(head, target.owner.identify(head) || 'Other conversations')
+        },
+        append(line) {
+          if (!current) {
+            throw new ImportFailure('invalid')
+          }
+          current.append(line)
+        },
+        warn(code) {
+          if (current) {
+            current.warn(code)
+          } else {
+            unsupported++
+          }
+        }
+      },
+      previews,
+      privacy
+    )
+  } finally {
+    for (const { groups } of pending) {
+      groups.close()
+    }
+  }
   writeTerminalPreviews(previews, profiles)
   for (const { archive, item } of profiles) {
     if (!archive) {
@@ -170,9 +217,7 @@ export function prepareImport(job: PreviewJob): Prepared {
         warnings++
       }
       const settingsRoot =
-        profile.id === DEFAULT_LOCAL_ORCA_PROFILE_ID && job.homeConfig
-          ? job.homeConfig
-          : profile.dir
+        profile.id === DEFAULT_LOCAL_ORCA_PROFILE_ID ? (job.homeConfig ?? root) : profile.dir
       const settings = configFile(join(settingsRoot, 'settings.json'), input, warning)
       const keys = configFile(join(job.homeConfig ?? root, 'keybindings.json'), input, warning)
       const report = prepareFreshProfile(
@@ -184,7 +229,7 @@ export function prepareImport(job: PreviewJob): Prepared {
         { linked: !!profile.linked, legacy }
       )
       const item: Receipt = {
-        version: 1,
+        version: 2,
         source: profile.source,
         profile: { id, name: `Imported · ${profile.name}`, report }
       }
@@ -199,7 +244,6 @@ export function prepareImport(job: PreviewJob): Prepared {
           checkSnapshot(join(scratch, name))
         }
       }
-      importRooms(scratch, destinations)
       importHistory(scratch, destinations, excluded, previews)
     }
     const fence = input.seal()

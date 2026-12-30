@@ -3,7 +3,7 @@ import type { InputFence } from './read-snapshot'
 import type { FailureCode } from './import-errors'
 
 export const receipt = 'build-point-import.json'
-export type Receipt = { version: 1; source: string; profile: ImportCandidate }
+export type Receipt = { version: 1 | 2; source: string; profile: ImportCandidate }
 
 export type PreviewJob = {
   action: 'preview'

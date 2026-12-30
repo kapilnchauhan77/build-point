@@ -10,7 +10,9 @@
   justify-content: center;
   gap: .375rem;
   padding-inline: .5rem;
+  min-width: 44px;
   min-height: 44px;
+  overflow-wrap: anywhere;
   font-size: .8125rem;
   font-weight: 500;
   border-radius: .5rem;
@@ -62,6 +64,18 @@
 [data-build-point-web-panel] [data-app-left-column] {
   left: 0;
   padding-left: env(safe-area-inset-left);
+}
+
+/* Activity and Space have an app rail but no list. Fit the rail instead
+   of obscuring the page with an empty, full-width workspace drawer. */
+[data-build-point-web-panel=navigation] [data-build-point-rail-only] {
+  width: auto !important;
+  min-width: 2.5rem;
+}
+
+/* The toolbar already clears the titlebar above the drawer. */
+[data-build-point-web-panel=navigation] [data-left-column-list] {
+  margin-top: 0;
 }
 
 [data-build-point-web-panel] [data-build-point-tools] {

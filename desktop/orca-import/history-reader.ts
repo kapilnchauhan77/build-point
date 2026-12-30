@@ -22,6 +22,7 @@ import { readDomainItems, readLegacyItems } from './history-journal'
 import { historyLines, type HistoryLines } from './history-lines'
 import { ImportFailure } from './import-errors'
 import type { HistoryHead, HistoryKey, HistorySink } from './import-types'
+import type { SessionPrivacy } from './session-privacy'
 import type { TerminalPreviews } from './terminal-previews'
 
 type Stores = { domain?: Database.Database; legacy?: Database.Database }
@@ -43,7 +44,8 @@ function sessionHead(
   id: unknown,
   json: unknown,
   closed: boolean,
-  previews?: TerminalPreviews
+  previews?: TerminalPreviews,
+  privacy?: SessionPrivacy
 ): HistoryHead | undefined {
   if (!isAgentSessionId(id) || typeof json !== 'string') {
     return undefined
@@ -54,6 +56,7 @@ function sessionHead(
   } catch {
     return undefined
   }
+  privacy?.observe(id, record)
   if (!isPersistedAgentSessionObservationRecord(record) || record.sessionId !== id) {
     return undefined
   }
@@ -185,7 +188,8 @@ function readCatalog(
   db: Database.Database,
   sink: HistorySink,
   catalog: Catalog,
-  previews?: TerminalPreviews
+  previews?: TerminalPreviews,
+  privacy?: SessionPrivacy
 ): void {
   const domain = db !== stores.domain ? stores.domain : undefined
   const tabs = loadAgentSessionStoreTabs(db)
@@ -198,7 +202,10 @@ function readCatalog(
       tabs?.backgroundBackfilled === true &&
       !tabs.tabIdFor(id) &&
       !tabs.isInBackground(id)
-    const head = sessionHead(id, row.record_json, closed, previews)
+    const head = sessionHead(id, row.record_json, closed, previews, privacy)
+    if (privacy && typeof id === 'string' && db === stores.domain && stores.legacy) {
+      privacy.link(journalLegacyConversionSource(db, id), id)
+    }
     if (!head) {
       previews?.clear()
     }
@@ -214,6 +221,9 @@ function readCatalog(
       continue
     }
     if (!head) {
+      if (typeof id === 'string') {
+        privacy?.denied.add(id)
+      }
       sink.warn('unsupported')
       continue
     }
@@ -273,7 +283,8 @@ function warnOrphans(stores: Stores, sink: HistorySink, previews?: TerminalPrevi
 export function readHistory(
   directory: string,
   sink: HistorySink,
-  previews?: TerminalPreviews
+  previews?: TerminalPreviews,
+  privacy?: SessionPrivacy
 ): void {
   const files: Stores = {}
   try {
@@ -303,12 +314,18 @@ export function readHistory(
     // Catalog warnings have no owning thread. Report them before the first start().
     const catalog: Catalog = new Map()
     if (files.domain) {
-      readCatalog(files, files.domain, sink, catalog, previews)
+      readCatalog(files, files.domain, sink, catalog, previews, privacy)
     }
     if (files.legacy) {
-      readCatalog(files, files.legacy, sink, catalog, previews)
+      readCatalog(files, files.legacy, sink, catalog, previews, privacy)
     }
     warnOrphans(files, sink, previews)
+    if (privacy) {
+      for (const { head } of catalog.values()) {
+        privacy.assign(head)
+      }
+      privacy.finish()
+    }
     const admitted = new Set<string>()
     for (const { head, db } of catalog.values()) {
       if (!accepts(sink, head)) {

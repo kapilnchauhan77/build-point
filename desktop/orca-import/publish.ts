@@ -32,7 +32,7 @@ export function readReceipt(base: string, id: string): Receipt | undefined {
   const data: unknown = JSON.parse(readFileSync(path, 'utf8'))
   if (
     !isPlainRecord(data) ||
-    data.version !== 1 ||
+    (data.version !== 1 && data.version !== 2) ||
     typeof data.source !== 'string' ||
     !/^[a-f0-9]{64}$/.test(data.source) ||
     !isPlainRecord(data.profile) ||
@@ -45,10 +45,18 @@ export function readReceipt(base: string, id: string): Receipt | undefined {
   return data as Receipt
 }
 
+// Older archives may contain private bot messages from other people. Keep the
+// profile intact, but allow only a new, filtered copy to serve chats and files.
+export function requireArchive(entry: Receipt | undefined, current: string, requested: unknown) {
+  if (entry?.version !== 2 || entry.profile.id !== current || requested !== current) {
+    throw new ImportFailure('archive')
+  }
+}
+
 export function knownImports(base: string, index: OrcaProfileIndex): Receipt[] {
   return index.profiles.flatMap(({ id, name }) => {
     const item = readReceipt(base, id)
-    if (!item) {
+    if (item?.version !== 2) {
       return []
     }
     return [{ ...item, profile: { ...item.profile, name } }]
@@ -106,8 +114,9 @@ export function publish(
     throw new ImportFailure('unsafe')
   }
   const names = new Set(current.profiles.map(({ name }) => name))
-  const imported = chosen.map(({ source: origin, profile }) => {
+  const imported = chosen.map(({ version, source: origin, profile }) => {
     if (
+      version !== 2 ||
       profile.existing ||
       !importedId.test(profile.id) ||
       oldKeys.has(origin) ||

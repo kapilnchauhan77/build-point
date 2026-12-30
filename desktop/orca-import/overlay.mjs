@@ -7,11 +7,11 @@ export function prepareOneTimeImport({ edit, write }) {
   const copy = (root, file) => write(root + file, readFileSync(new URL(file, import.meta.url), 'utf8'))
   copy('src/shared/build-point/', 'orca-archive.ts')
   for (const name of [
-    'archive-access', 'archive-pages', 'archive-store', 'catalog', 'catalog-utils', 'desktop-service', 'fresh-profile',
+    'archive-access', 'archive-pages', 'archive-store', 'catalog', 'catalog-utils', 'conversation-privacy', 'desktop-service', 'fresh-profile',
     'group-lines', 'group-reader', 'history-journal', 'history-lines', 'history-reader',
     'import-contract', 'import-errors', 'import-types', 'import-worker-entry',
     'prefs-layout', 'prefs-map', 'prefs-providers', 'prefs-safe', 'prepare-import',
-    'publish', 'read-snapshot', 'snapshot-profiles', 'terminal-previews', 'worker-client', 'worktree-identities'
+    'publish', 'read-snapshot', 'session-privacy', 'snapshot-profiles', 'terminal-previews', 'worker-client', 'worktree-identities'
   ]) copy(main + 'build-point-import/', name + '.ts')
   for (const file of [
     'ArchiveDialog.tsx', 'ArchiveMessages.tsx', 'ArchiveReader.tsx', 'ImportDialogs.tsx', 'ImportMount.tsx',

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import {
-  lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync,
+  copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync,
   rmSync, symlinkSync, writeFileSync
 } from 'node:fs'
 import { join } from 'node:path'
@@ -15,6 +15,8 @@ import { buildWorker } from './build-worker.mjs'
 import { verifyArchiveAccess, verifyArchivePages } from './archive-verify.mjs'
 import { seedSource } from './fixture.mjs'
 import { verifyPreferences } from './prefs-verify.mjs'
+import { verifyConversationPrivacy } from './conversation-privacy-verify.mjs'
+import { verifyLineage } from './verify-lineage.mjs'
 import { verifyHistory } from './history-verify.mjs'
 import { verifyWorktrees } from './worktree-verify.mjs'
 import { verifyGroupArchive } from './group-verify.mjs'
@@ -28,12 +30,14 @@ function load(root) {
     stdin: {
       resolveDir: join(root, 'src/main/build-point-import'), loader: 'ts',
       contents: `
+        export { LoadedCohortMigrationOperations } from '../persistence/loading-store/profile-loading/loaded-cohort-migrations'
+        export { readPrivateConversations } from './conversation-privacy'
         export { assignCatalog } from './catalog'
         export { collectTerminalPreviews } from './terminal-previews'
         export { prepareImport } from './prepare-import'
         export { saveCheckedCopy, pageRequest } from './archive-access'
         export { archivePage, archiveAttachment, attachmentName, createArchive } from './archive-store'
-        export { knownImports, publish } from './publish'
+        export { knownImports, publish, readReceipt, requireArchive } from './publish'
         export { verifyInput } from './read-snapshot'
         export { migrateProfileStateToSqlite } from '../persistence/profile-state/startup/profile-state-migration'
         export { readProfileStateDomains } from '../persistence/profile-state/documents/profile-state-domain-reader'
@@ -60,6 +64,67 @@ function bytes(path) {
 function folder(path) {
   mkdirSync(path, { recursive: true, mode: 0o700 })
   return path
+}
+
+function verifyImportedChoices(api, work, source, target, project, fixture) {
+  for (const kind of ['json', 'sqlite']) {
+    const root = folder(join(work, 'detached-' + kind))
+    const stage = folder(join(work, 'detached-profile-' + kind))
+    const { id } = api.createDefaultLocalOrcaProfile(Date.now())
+    const dir = folder(join(root, 'profiles', id))
+    const dataFile = join(dir, 'orca-data.json')
+    const databaseFile = join(dir, 'profile-state.db')
+    const serializedState = JSON.stringify({
+      schemaVersion: 1,
+      settings: {
+        editorFontSize: 17,
+        agentDefaultSurface: 'chat',
+        nativeChatProviders: { claude: false, codex: true }
+      },
+      repos: [{ id: 'fa4e8d10-e82f-4000-866d-bfc6c78acceb', path: project, kind: 'git' }],
+      bots: [{ id: 'bot', name: 'Test', chatSessionId: 'owner', folderWorkspaceId: 'shared' }],
+      botShares: {
+        bot: { shares: [{ kind: 'account', homeSessionId: 'fixture-session-codex' }] }
+      }
+    })
+    writeFileSync(join(root, 'orca-profile-index.json'), JSON.stringify({
+      schemaVersion: 1, activeProfileId: id, profiles: [{ id, kind: 'local', name: 'Local' }]
+    }))
+    writeFileSync(join(root, 'settings.json'), JSON.stringify({ 'editor.fontSize': 21 }))
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ 'editor.fontSize': 28 }))
+    copyFileSync(join(source, 'agent-session-domain.db'), join(root, 'agent-session-domain.db'))
+    if (kind === 'json') {
+      writeFileSync(dataFile, serializedState)
+    } else {
+      api.migrateProfileStateToSqlite({
+        profileId: id, dataFile, databaseFile, expectedLegacyJson: undefined, serializedState
+      }).authority.close()
+    }
+    const snapshot = bytes(root)
+    const { receipts } = api.prepareImport({ root, target, stage, action: 'preview', known: [] })
+    const profile = receipts[0].profile
+    const destination = join(stage, profile.id)
+    const page = api.archivePage(destination, { action: 'list', query: '', offset: 0 })
+    assert.deepEqual(page.results.map(r => r.provider), ['claude'])
+    assert.equal(profile.report.unassigned, 1)
+    const hidden = fixture.chats.find(chat => chat.provider === 'codex').search
+    for (const [file] of bytes(destination)) {
+      const content = readFileSync(join(destination, file))
+      assert.ok(!content.includes(hidden) && !content.includes('fixture-session-codex'))
+    }
+    const domains = api.readProfileStateDomains(join(destination, 'profile-state.db'), profile.id, [
+      'settings', 'chatUiLaunchTipAudience'
+    ])
+    assert.equal(domains.kind, 'values')
+    const saved = Object.fromEntries(domains.values)
+    const cohorts = new api.LoadedCohortMigrationOperations({ load: { requestSave() {} } })
+    const audience = cohorts.captureChatUiLaunchTipAudience(saved)
+    const restored = cohorts.carryChatUiChoices(saved, saved, audience)
+    assert.equal(restored.settings.agentDefaultSurface, 'chat')
+    assert.deepEqual(restored.settings.nativeChatProviders, { claude: false, codex: true })
+    assert.equal(restored.settings.editorFontSize, 21)
+    assert.deepEqual(bytes(root), snapshot)
+  }
 }
 
 function liveCopy(api, root, target, work, fixture) {
@@ -136,6 +201,33 @@ function liveCopy(api, root, target, work, fixture) {
     const [image] = bytes(root).filter(([key]) => key.endsWith(fixture.attachmentName))
     assert.deepEqual(readFileSync(api.archiveAttachment(destination, 1)), readFileSync(join(root, image[0])))
     assert.throws(() => api.archiveAttachment(destination, -1))
+    const manifest = join(destination, 'build-point-import.json')
+    const fresh = api.readReceipt(target, id)
+    assert.equal(fresh.version, 2)
+    api.requireArchive(fresh, id, id)
+    const locked = error => error.code === 'archive'
+    assert.throws(() => api.requireArchive(fresh, id, base.id), locked)
+    assert.throws(() => api.requireArchive(undefined, id, id), locked)
+    save(manifest, { ...fresh, version: 3 })
+    assert.throws(() => api.readReceipt(target, id), locked)
+    save(manifest, { ...fresh, version: 1 })
+    const legacyReceipt = api.readReceipt(target, id)
+    assert.equal(legacyReceipt.version, 1)
+    assert.throws(() => api.requireArchive(legacyReceipt, id, id), locked)
+    const originals = bytes(destination)
+    const known = api.knownImports(target, updated)
+    assert.deepEqual(known, [])
+    const replacement = api.prepareImport({ ...job, known })
+    const [copy] = replacement.receipts
+    assert.equal(copy.version, 2)
+    assert.notEqual(copy.profile.id, id)
+    assert.throws(() => api.publish(target, stage, [{ ...copy, version: 1 }], updated, save))
+    api.publish(target, stage, replacement.receipts, updated, save)
+    const next = JSON.parse(readFileSync(path, 'utf8'))
+    assert.deepEqual(next.profiles.slice(0, 2), updated.profiles)
+    assert.notEqual(next.profiles[1].name, next.profiles[2].name)
+    assert.deepEqual(bytes(destination), originals)
+    assert.deepEqual(api.knownImports(target, next).map(item => item.profile.id), [copy.profile.id])
     assert.deepEqual(bytes(root), before)
     db.exec('UPDATE agent_session_records SET record_json=record_json || char(32)')
     assert.throws(() => api.verifyInput(fence), (err) => err.code === 'changed')
@@ -306,6 +398,9 @@ export async function verifyImport(stage) {
     folder(join(project, '.git'))
     verifyWorktrees(api, project)
     const fixture = await seedSource(stage, root, project)
+    verifyImportedChoices(api, work, root, target, project, fixture)
+    verifyConversationPrivacy(api, work)
+    await verifyLineage(api, stage, work, project)
     await verifyWorker(stage, work, root, target)
     liveCopy(api, root, target, work, fixture)
     legacy(api, root, target, work, project)

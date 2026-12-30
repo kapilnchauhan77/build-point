@@ -31,6 +31,7 @@ export type ImportCandidate = {
   id: string
   name: string
   existing?: boolean
+  needsReimport?: boolean
   report: ImportReport
 }
 

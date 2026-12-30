@@ -6,6 +6,8 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { compileFunction } from "node:vm";
 import { verifyQuietStart } from "./quiet-start.mjs";
+import { verifyAgentUpdateNotice } from "./verify-agent-update-notice.mjs";
+import { verifySystemNotices } from "./verify-system-notices.mjs";
 import { prepareWorkspacePanels } from "./overlay.mjs";
 
 function checkout(stage, staged) {
@@ -70,6 +72,8 @@ export async function verifyWorkspacePanels(directory, { staged = true } = {}) {
   const require = createRequire(join(deps, "package.json"));
   const read = checkout(stage, staged);
   verifyQuietStart(read, assert);
+  await verifyAgentUpdateNotice(read, require("esbuild"));
+  verifySystemNotices(read, require("esbuild"));
   const load = policy(read, require("esbuild"));
   const app = load({ location: { pathname: "/index.html" } });
   const stock = Object.freeze({

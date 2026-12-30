@@ -364,6 +364,47 @@ function checkTerminalPreviews(api, folder, files) {
   const missing = { ...key, sessionId: 'removed', workspaceId: 'missing' }
   assert.equal(api.findOwner([destination], missing), undefined)
   assert.equal(api.findOwner([destination], missing, true), destination)
+  // Real profiles save shares separately. Neither the surviving folder label nor the
+  // single-profile fallback may claim a participant's old or current Home.
+  const stored = {
+    bot: {
+      shares: [
+        { kind: 'account', homeSessionId: 'other', homeAgent: { sessionId: 'old-home' } },
+        { kind: 'revoked', homeSessionId: 'revoked' },
+        { kind: 'unknown', homeAgent: { sessionId: 'replaced' } }
+      ]
+    },
+    removed: { shares: [{ kind: 'account', homeSessionId: 'orphan' }] }
+  }
+  for (const domain of ['bots', 'botsNewerAgents']) {
+    const detached = new Map(fields)
+    detached.delete('bots')
+    detached.set(domain, [{
+      id: 'bot', name: 'Owner', folderWorkspaceId: 'shared', chatSessionId: 'owner',
+      shares: [{ kind: 'account', homeSessionId: 'legacy' }]
+    }])
+    detached.set('botShares', stored)
+    const source = { owner: api.owners(detached) }
+    for (const sessionId of ['other', 'old-home', 'revoked', 'replaced', 'orphan', 'legacy']) {
+      for (const workspaceId of ['folder:shared', worktreeId, 'missing']) {
+        const input = { ...key, sessionId, workspaceId }
+        assert.equal(source.owner.identify(input), null, sessionId)
+        assert.equal(api.findOwner([source], input, true), undefined)
+        assert.equal(api.findOwner([source, { owner: api.owners(new Map()) }], input), undefined)
+      }
+    }
+    assert.equal(source.owner.identify({ ...key, sessionId: 'owner', workspaceId: 'folder:shared' }), 'Owner')
+    assert.equal(api.findOwner([source], { ...key, sessionId: 'public' }), source)
+    assert.equal(api.findOwner([source], missing, true), undefined)
+  }
+  for (const store of [[], false, { bot: null }, { bot: { shares: [null] } }, { bot: {} }]) {
+    const source = new Map(fields)
+    source.set('bots', [{ id: 'bot', folderWorkspaceId: 'shared', chatSessionId: 'owner' }])
+    source.set('botShares', store)
+    const guarded = { owner: api.owners(source) }
+    assert.equal(guarded.owner.identify({ ...key, workspaceId: 'folder:shared' }), null)
+    assert.equal(api.findOwner([guarded], missing, true), undefined)
+  }
   const viewer = api.owners(
     new Map([
       [

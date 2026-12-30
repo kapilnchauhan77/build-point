@@ -59,7 +59,77 @@ export function prepareCompactWeb({ edit, write, read }) {
   ]);
 
   edit(root + chrome + "AppShellLeftColumn.tsx", [
-    ['      data-app-left-column=""', '      id="build-point-navigation"\n      data-app-left-column=""'],
+    ['      data-app-left-column=""', `      id="build-point-navigation"
+      data-app-left-column=""
+      data-build-point-rail-only={railOn && !layout.showSidebar ? '' : undefined}`],
+  ]);
+
+  // On touch screens an off-edge, hover-only rail is inaccessible. Dock
+  // it within the temporary menu, leaving the host's auto-hide choice alone.
+  patch("components/app-rail/AppRailFrame.tsx", "useCompactWebViewport", [
+    ["  autoHide,\n  divider,", "  autoHide: requestedAutoHide,\n  divider,"],
+    ["  const navRef = useRef<HTMLElement | null>(null)", `  const compactWeb = useCompactWebViewport()
+  const autoHide = requestedAutoHide && !compactWeb
+  const navRef = useRef<HTMLElement | null>(null)`],
+    ["        <AppRailHideHandle autoHide={autoHide} />",
+     "        {!compactWeb && <AppRailHideHandle autoHide={autoHide} />}"],
+  ]);
+
+  // A second press on the active rail item closes this drawer. Neither
+  // opening the list from another page nor closing it changes sidebarOpen.
+  patch("components/app-rail/AppRail.tsx", "closeWebPanel, useCompactWebViewport", [
+    ["  const autoHide = useAppStore(selectAppRailAutoHide)", `  const closeDrawer = useCompactWebViewport() ? closeWebPanel : undefined
+  const autoHide = useAppStore(selectAppRailAutoHide)`],
+    ["activateListRailItem(useAppStore, 'workspaces')", "activateListRailItem(useAppStore, 'workspaces', closeDrawer)"],
+    ["              onClick={() => navigateFromRail(() => activateListRailItem(useAppStore, 'activity'))}",
+      `              onClick={() =>
+                navigateFromRail(() => activateListRailItem(useAppStore, 'activity', closeDrawer))
+              }`],
+  ]);
+  edit(root + "components/app-rail/app-rail-navigation.ts", [
+    ["export function activateListRailItem(store: RailNavigationStore, item: ListRailItemId): void {",
+      `export function activateListRailItem(
+  store: RailNavigationStore,
+  item: ListRailItemId,
+  closeDrawer?: () => void
+): void {`],
+    ["    getState().toggleSidebar()", `    if (closeDrawer) {
+      closeDrawer()
+      return
+    }
+    getState().toggleSidebar()`],
+    ["  if (!getState().sidebarOpen) {", "  if (!closeDrawer && !getState().sidebarOpen) {"],
+  ]);
+
+  // The unified thread source pauses when the saved desktop list is closed.
+  // Follow the temporary list's visibility too, retaining all project filters.
+  patch("components/sidebar/threads/unified/UnifiedThreadsHost.tsx", "useCompactWebPanel", [
+    ["import { selectWorkspaceListShown }", `import {
+  selectWorkspaceListShown,
+  showsWorkspaceSidebarForView
+}`],
+    ["function useUnifiedThreadSources() {", `function useUnifiedThreadSources() {
+  const panel = useCompactWebPanel()`],
+    ["      selectWorkspaceListShown(state) &&", `      (panel === 'wide'
+        ? selectWorkspaceListShown(state)
+        : panel === 'navigation' && showsWorkspaceSidebarForView(state.activeView)) &&`],
+  ]);
+
+  // A paired browser can restore Settings from the host at launch. Keep
+  // the native unsaved-edit prompt and make the real exit discoverable.
+  patch("components/settings/navigation/SettingsHeader.tsx", "useCompactWebViewport", [
+    ["  const scrolled = useIsScrolledPastTop(scrollElement)", `  const compactWeb = useCompactWebViewport()
+  const scrolled = useIsScrolledPastTop(scrollElement)`],
+    [`          <Button variant="ghost-muted" size="icon-sm" onClick={onClose} aria-label={closeLabel}>
+            <X />`, `          <Button
+            variant="ghost-muted"
+            size={compactWeb ? 'toolbar' : 'icon-sm'}
+            className={compactWeb ? 'h-11 min-w-11 max-w-[42vw] px-2' : undefined}
+            onClick={onClose}
+            aria-label={closeLabel}
+          >
+            <X />
+            {compactWeb && <span className="truncate">{closeLabel}</span>}`],
   ]);
 
   patch("components/sidebar/index.tsx", "useCompactWebPanel", [

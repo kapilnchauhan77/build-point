@@ -29,6 +29,7 @@ const domains = [
   'workspaceSession',
   'bots',
   'botsNewerAgents',
+  'botShares',
   'ui'
 ]
 

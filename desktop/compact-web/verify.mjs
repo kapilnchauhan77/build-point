@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { compileFunction } from "node:vm";
+import { verifyToolbar } from "./verify-toolbar.mjs";
 import { prepareCompactWeb } from "./overlay.mjs";
 
 function checkout(stage, staged) {
@@ -65,11 +66,15 @@ export async function verifyCompactWeb(directory, { staged = true } = {}) {
     "components/right-sidebar/RightSidebar.tsx",
     "components/right-sidebar/activity-bar/use-right-sidebar-tab-routing.ts",
     "components/contextual-tours/use-contextual-tour.ts",
+    "components/settings/navigation/SettingsHeader.tsx", "components/app-rail/AppRailFrame.tsx",
+    "components/app-rail/AppRail.tsx", "components/app-rail/app-rail-navigation.ts",
+    "components/sidebar/threads/unified/UnifiedThreadsHost.tsx",
   ]) {
     const loader = name.split(".").at(-1);
     const { warnings } = esbuild.transformSync(read(name), { loader, sourcefile: name });
     assert.deepEqual(warnings, []);
   }
+  await verifyToolbar(read, esbuild);
   const load = policies(read, esbuild);
   const desktop = load({ location: { pathname: "/index.html" } });
   const web = load({ location: { pathname: "/web-index.html" } });
@@ -163,6 +168,15 @@ export async function verifyCompactWeb(directory, { staged = true } = {}) {
     assert.doesNotMatch(read("app-shell/chrome/" + name),
       /\.setState\(|appStoreActions\.|setSidebar|setRightSidebar|localStorage|sessionStorage|dismissContextualTour/);
   }
+  const settings = read("components/settings/navigation/SettingsHeader.tsx");
+  assert.match(settings, /onClick=\{onClose\}\s+aria-label=\{closeLabel\}/);
+  assert.match(settings, /compactWeb && <span[^>]*>\{closeLabel\}/);
+  assert.match(read("components/settings/page/settings-page-renderer.tsx"),
+    /onClose=\{interactions.closeSettingsPageWithPromptGuard\}/);
+  assert.match(read("components/app-rail/AppRailFrame.tsx"), /requestedAutoHide && !compactWeb/);
+  assert.match(read("app-shell/chrome/compact-web.css"), /\[data-build-point-rail-only\] \{\s+width: auto !important/);
+  assert.match(read("components/sidebar/threads/unified/UnifiedThreadsHost.tsx"),
+    /panel === 'navigation' && showsWorkspaceSidebarForView\(state.activeView\)\) &&\s+!selectSidebarShowingAgents\(state\) &&\s+selectSidebarProjectsShown\(state\)/);
   assert(read("app-shell/chrome/compact-web.ts").includes("isWebClientLocation() &&"));
   assert(read("components/contextual-tours/use-contextual-tour.ts").includes("const held = compact || requestedHold"));
   assert(read("app-shell/AppRootSurfaces.tsx").includes("!compact && activeContextualTourId !== null"));

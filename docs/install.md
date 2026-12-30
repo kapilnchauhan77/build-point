@@ -6,7 +6,7 @@ The installer builds on x86-64 Linux. It can also install the same desktop paylo
 
 ## Bring your work over
 
-In 0.7.3, use **Settings → General → Import from Orca** to preview local projects, conversations, provider choices and preferences. Each selection gets its own profile. [Review the import steps and exclusions](import.md) before switching.
+In 0.7.4, use **Settings → General → Profile → Import from Orca** to preview local projects, conversations, provider choices and preferences. Each selection gets its own profile. [Review the import steps and exclusions](import.md) before switching.
 
 ## Try a shared session
 

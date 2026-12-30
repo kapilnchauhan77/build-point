@@ -1,4 +1,5 @@
 import type { GlobalSettings } from '#shared/settings/global-settings-types'
+import type { AgentModelOptionChoices } from '#shared/agent-launch/choices/agent-launch-choices'
 import type { TuiAgent } from '#shared/agent-launch/catalog/tui-agent'
 import { isTuiAgent } from '#shared/agent-launch/catalog/tui-agent-config'
 import { normalizeDisabledTuiAgents } from '#shared/agent-launch/catalog/tui-agent-selection'
@@ -17,15 +18,24 @@ const liveModels = {
   gemini: /^gemini-\d(?:[.]\d)?-(?:flash|pro)(?:-lite)?(?:-preview)?$/
 }
 
-function selection(agent: TuiAgent, value: unknown, launch: boolean) {
+function selection(
+  agent: TuiAgent,
+  value: unknown,
+  launch: boolean
+): AgentModelOptionChoices | undefined {
   const entry = fields(value)
   const model = entry.model
-  if (typeof model !== 'string' || !model || model.length > 96) {
+  // A launch may keep the CLI's model. Never detach options from a rejected model.
+  if (model !== undefined && (typeof model !== 'string' || !model || model.length > 96)) {
     return
   }
   const catalog = getAgentSessionOptionLaunchCatalog(agent)
-  const known = catalog && findCatalogModel(catalog, model)
+  if (!catalog || (!launch && !model)) {
+    return
+  }
+  const known = model ? findCatalogModel(catalog, model) : undefined
   if (
+    model &&
     !known &&
     !(
       (agent === 'codex' || agent === 'claude' || agent === 'gemini') &&
@@ -34,24 +44,40 @@ function selection(agent: TuiAgent, value: unknown, launch: boolean) {
   ) {
     return
   }
-  const values = fields(launch ? entry.options : fields(entry.valuesByModel)[model])
+  const values = fields(launch ? entry.options : model && fields(entry.valuesByModel)[model])
   const level = values.effort
-  const option = known && findCatalogOption(known, 'effort')
-  const supported =
+  const option = known
+    ? findCatalogOption(known, 'effort')
+    : catalog.unknownModelOptions?.find(({ id }) => id === 'effort')
+  const options: Record<string, string> = {}
+  if (
     typeof level === 'string' &&
-    (known
-      ? option?.kind.type === 'select' && option.kind.choices.some((c) => c.value === level)
-      : /^(?:low|medium|high|xhigh|max)$/.test(level))
-  return { model, effort: supported ? level : undefined }
+    option?.kind.type === 'select' &&
+    (model || option.apply.launchArgs) &&
+    option.kind.choices.some((c) => c.value === level)
+  ) {
+    options.effort = level
+  }
+  // Only carry explicit standard speed. Never opt a new account into premium service.
+  if (launch && agent === 'claude' && values.fastMode === 'false') {
+    options.fastMode = 'false'
+  }
+  if (launch && agent === 'codex' && values.serviceTier === 'default') {
+    options.serviceTier = 'default'
+  }
+  if (Object.keys(options).length) {
+    return model ? { model, options } : { options }
+  }
+  return model ? { model } : undefined
 }
 
 function chatPick(agent: TuiAgent, value: unknown) {
   const choice = selection(agent, value, false)
-  if (!choice) {
+  if (!choice?.model) {
     return
   }
-  const { model, effort } = choice
-  return effort ? { model, valuesByModel: { [model]: { effort } } } : { model }
+  const { model, options } = choice
+  return options ? { model, valuesByModel: { [model]: options } } : { model }
 }
 
 function accountLabels(raw: Record<string, unknown>) {
@@ -106,9 +132,8 @@ export function mapProviders(raw: Record<string, unknown>, settings: Partial<Glo
     if (!choice) {
       continue
     }
-    const { model, effort } = choice
     settings.agentLaunchChoices ??= {}
-    settings.agentLaunchChoices[agent] = effort ? { model, options: { effort } } : { model }
+    settings.agentLaunchChoices[agent] = choice
   }
   for (const [agent, value] of Object.entries(fields(raw.nativeChatSessionOptions))) {
     if (!isTuiAgent(agent)) {

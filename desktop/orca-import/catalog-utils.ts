@@ -85,42 +85,102 @@ function owner(host: string, workspace: string): string {
   return JSON.stringify([host, workspace])
 }
 
+// Orca can keep share records on the bot, in botShares, or both during a
+// migration. Treat every form as evidence for exclusion only. Parsing into a
+// current share schema here would discard revoked and future-format records.
+function shareRestrictions(fields: Fields, records: Row[]) {
+  const sessions = new Set<string>()
+  const folders = new Set<string>()
+  const byBot = new Map<string, Set<string>>()
+  let uncertain = false
+
+  function deny(value: unknown) {
+    if (typeof value === 'string' && value) {
+      sessions.add(value)
+    }
+  }
+
+  function inspect(raw: unknown, homes: ReadonlySet<string> | undefined) {
+    const entries = Array.isArray(raw) ? raw : [raw]
+    if (!Array.isArray(raw)) {
+      uncertain = true
+    }
+    for (const item of entries) {
+      if (isPlainRecord(item)) {
+        deny(item.homeSessionId)
+        deny(isPlainRecord(item.homeAgent) ? item.homeAgent.sessionId : undefined)
+        if (item.kind === 'invite' && !item.homeSessionId && !item.homeAgent) {
+          continue
+        }
+      }
+      if (!homes?.size || !isPlainRecord(item)) {
+        uncertain = true
+      }
+      for (const home of homes ?? []) {
+        folders.add(home)
+      }
+    }
+  }
+
+  for (const bot of records) {
+    const id = key(bot.id)
+    const folder = key(bot.folderWorkspaceId)
+    if (id && folder) {
+      const homes = byBot.get(id) ?? new Set<string>()
+      homes.add(folder)
+      byBot.set(id, homes)
+    }
+  }
+  for (const bot of records) {
+    const homes = byBot.get(key(bot.id))
+    if (bot.shares !== undefined) {
+      inspect(bot.shares, homes)
+    }
+    const viewer = bot.shareViewer
+    if (isPlainRecord(viewer)) {
+      deny(viewer.ownerHomeSessionId)
+      if (viewer.teammates !== undefined) {
+        inspect(viewer.teammates, homes)
+      }
+    }
+  }
+  const store = fields.get('botShares')
+  if (store !== undefined) {
+    if (!isPlainRecord(store)) {
+      uncertain = true
+    } else {
+      for (const [id, entry] of Object.entries(store)) {
+        const homes = byBot.get(id)
+        if (!isPlainRecord(entry) || !Array.isArray(entry.shares)) {
+          uncertain = true
+          inspect(entry, homes)
+        }
+        if (isPlainRecord(entry) && entry.shares !== undefined) {
+          inspect(entry.shares, homes)
+        }
+      }
+    }
+  }
+  return { sessions, folders, uncertain }
+}
+
 export function owners(fields: Fields) {
   const labels = new Map<string, string>()
   const bots = new Map<string, string>()
   const sessions = new Map<string, string>()
   const excluded = new Set<string>()
-  const excludedSessions = new Set<string>()
-  const sharedHomes = new Set<string>()
-  for (const bot of [...rows(fields.get('bots')), ...rows(fields.get('botsNewerAgents'))]) {
+  const records = [...rows(fields.get('bots')), ...rows(fields.get('botsNewerAgents'))]
+  const restrictions = shareRestrictions(fields, records)
+  for (const bot of records) {
     const id = key(bot.id)
     const folder = key(bot.folderWorkspaceId)
     const session = key(bot.chatSessionId)
-    // A teammate's Home can name the owner's physical folder. A revoked share or an
-    // older homeAgent still identifies another person's conversation.
-    const viewer = isPlainRecord(bot.shareViewer) ? bot.shareViewer : undefined
-    if (typeof viewer?.ownerHomeSessionId === 'string') {
-      excludedSessions.add(viewer.ownerHomeSessionId)
-    }
-    for (const share of [...rows(bot.shares), ...rows(viewer?.teammates)]) {
-      if (folder && share.kind !== 'invite') {
-        sharedHomes.add(folder)
-      }
-      for (const value of [
-        share.homeSessionId,
-        isPlainRecord(share.homeAgent) ? share.homeAgent.sessionId : undefined
-      ]) {
-        if (typeof value === 'string' && value) {
-          excludedSessions.add(value)
-        }
-      }
-    }
     if (!id || bot.sharedFrom || bot.shareViewer || (bot.hostId && bot.hostId !== 'local')) {
       if (folder) {
         excluded.add(folder)
       }
       if (session) {
-        excludedSessions.add(session)
+        restrictions.sessions.add(session)
       }
       continue
     }
@@ -157,8 +217,11 @@ export function owners(fields: Fields) {
     if (
       /(?:^|[|:])person:/.test(input.workspaceId) ||
       excluded.has(folder) ||
-      (sharedHomes.has(folder) && !sessions.has(input.sessionId)) ||
-      excludedSessions.has(input.sessionId)
+      restrictions.sessions.has(input.sessionId) ||
+      (!sessions.has(input.sessionId) &&
+        (restrictions.folders.has(folder) ||
+          (restrictions.uncertain &&
+            (workspace.startsWith('folder:') || labels.has(owner('local', `folder:${folder}`))))))
     ) {
       return null
     }
@@ -170,7 +233,14 @@ export function owners(fields: Fields) {
       labels.get(owner(host, workspace.split('::')[0]!))
     )
   }
-  return { bots, sessions, identify, excluded }
+  return {
+    bots,
+    sessions,
+    identify,
+    excluded,
+    denied: restrictions.sessions,
+    uncertain: restrictions.uncertain
+  }
 }
 
 export function findOwner<T extends { owner: ReturnType<typeof owners> }>(
@@ -196,7 +266,7 @@ export function findOwner<T extends { owner: ReturnType<typeof owners> }>(
   if (isBotGroupMemberSession(key.sessionId)) {
     return target?.owner.sessions.has(key.sessionId) ? target : undefined
   }
-  if (!target && allowRemoved && profiles.length === 1) {
+  if (!target && allowRemoved && profiles.length === 1 && !profiles[0]!.owner.uncertain) {
     return profiles[0]
   }
   return target

@@ -88,7 +88,7 @@ export function ImportedHistoryButton() {
     return null
   }
   const current = profiles.find((item) => item.id === id)
-  const count = entry && entry.report.threads + entry.report.rooms
+  const count = entry && !entry.needsReimport && entry.report.threads + entry.report.rooms
   return (
     <div className="mx-2 flex items-center gap-1 py-1">
       {entry ? (

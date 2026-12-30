@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { isPlainRecord } from '#shared/validation/plain-record'
 import type { ImportReport } from '#shared/build-point/orca-archive'
+import { NEW_PROFILE_CHAT_UI_LAUNCH_TIP_AUDIENCE } from '#shared/feature-education/chat-ui-launch-tip-audience'
 import { getDefaultPersistedState } from '#shared/orca-profiles/constants'
 import { migrateProfileStateToSqlite } from '../persistence/profile-state/startup/profile-state-migration'
 import { mapPreferences } from './prefs-map'
@@ -46,6 +47,9 @@ export function prepareFreshProfile(
     ...flags
   }
   const state = getDefaultPersistedState(homedir())
+  // A newly created profile has no retired Chat UI toggle. Without this seed,
+  // the first desktop load treats explicit provider choices as legacy defaults.
+  state.chatUiLaunchTipAudience = NEW_PROFILE_CHAT_UI_LAUNCH_TIP_AUDIENCE
   state.settings = { ...state.settings, ...mapped.settings }
   const ui = fields.get('ui')
   if (isPlainRecord(ui)) {
