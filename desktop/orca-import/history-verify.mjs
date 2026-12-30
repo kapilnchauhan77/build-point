@@ -1,7 +1,8 @@
 // Build only the reader and its upstream codecs. All databases are synthetic and disposable.
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { compileFunction } from 'node:vm'
@@ -485,7 +486,7 @@ function checkTerminalPreviews(api, folder, files) {
 export async function verifyHistory(stage) {
   const api = await bundle(resolve(stage))
   verifyLegacySnapshot(api, seed)
-  const folder = mkdtempSync(join(here, '.history-fixture-'))
+  const folder = mkdtempSync(join(realpathSync(tmpdir()), 'bp-history-fixture-'))
   try {
     const files = seed(api, folder)
     const snapshots = files.map((file) => readFileSync(file))

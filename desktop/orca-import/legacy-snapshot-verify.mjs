@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 // Same epoch and record ID in both stores. A downgrade adds an answer to the old file.
 export function verifyLegacySnapshot(api, seed) {
-  const dir = mkdtempSync(join(import.meta.dirname, '.legacy-snapshot-'))
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'bp-legacy-snapshot-'))
   try {
     const files = seed(api, dir)
     const [current, original] = files
