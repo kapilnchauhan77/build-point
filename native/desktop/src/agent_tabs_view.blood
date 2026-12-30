@@ -5,11 +5,19 @@ priv fn tab_delivery_hint(s: State, name: str, id: u64) -> str {
     if s.targets.is_empty() { "Note only" } else { "See agents" }
 }
 
+// New thread already offers both providers. In a shared conversation
+// reserve the agent choices for the actual recipients of the message.
+priv fn show_shortcuts(s: State, mac: bool) -> bool {
+    if !mac { return true }
+    if s.page == .Thread || (s.page == .Chat && !s.snapshot.grants.is_empty()) { return false }
+    agent_tab_id(s, "claude") != 0 || agent_tab_id(s, "codex") != 0
+}
+
 // Keep these in the same order as the keyboard shortcuts. Protect the
 // writing area in short windows and give Find the whole transcript.
 priv fn tabs_by_thread(s: State, height: f32) -> bool {
     s.page == .Chat && s.thread != 0 && height >= 590.0 && !s.expanded_draft &&
-        !s.lookup.open && agent_tab_scope(s)
+        !s.lookup.open && agent_tab_scope(s) && show_shortcuts(s, mac_window())
 }
 
 // Mirror the local conversation heading after a confirmed first post.

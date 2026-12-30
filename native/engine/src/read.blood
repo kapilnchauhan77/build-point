@@ -23,7 +23,8 @@ priv fn active_total(db: u64, thread_id: u64, now: u64) -> u64 needs { Native } 
 
 // The owner sees job status. Prompts, provider session ids and worker leases
 // travel only on a successful worker claim.
-priv fn statuses(db: u64, thread_id: u64, now: u64) -> Vec<wire.Job> needs { Native } fails { Issue } {
+priv fn statuses(db: u64, thread_id: u64, now: u64, fits: bool = false)
+    -> Vec<wire.Job> needs { Native } fails { Issue } {
     // A zero thread is reserved for the owner fleet. Omit free-form error
     // details there, as they can include local paths. Reserve slots for live
     // work, running first. Fill only the remaining slots with recent history
@@ -44,6 +45,15 @@ priv fn statuses(db: u64, thread_id: u64, now: u64) -> Vec<wire.Job> needs { Nat
         FROM jobs WHERE id IN (SELECT id FROM active UNION ALL SELECT id FROM recent)
         ORDER BY updated DESC,id DESC
         """, ["$now"])?
+    } else if fits {
+        // Every job fits on the status page, so the ordinary descending
+        // display order already includes all live work. Keep the separate
+        // project-scoped total and its required index for every read.
+        query(db, """
+        SELECT id,line,agent,account,started,updated,writable,error,project,thread,
+               CASE WHEN state='running' AND NOT $LIVE_LEASE THEN 'expired' ELSE state END
+        FROM jobs WHERE thread=?2 ORDER BY id DESC LIMIT 80
+        """, ["$now", "$thread_id"])?
     } else {
         query(db, """
         WITH active AS (
@@ -100,14 +110,17 @@ priv fn snapshot(db: u64, who: Principal, after: u64, now: u64, before: u64 = 0)
         info[0].clone()
     } else {
         let info = one(db, """
-            SELECT t.project,t.title,t.updated,p.path FROM threads t
+            SELECT t.project,t.title,t.updated,p.path,
+                   CASE WHEN EXISTS(SELECT 1 FROM jobs WHERE thread=t.id LIMIT 1 OFFSET 80) THEN 0
+                        ELSE NOT EXISTS(SELECT 1 FROM jobs WHERE thread=t.id AND project<>t.project) END
+            FROM threads t
             JOIN projects p ON p.id=t.project WHERE t.id=?
             """, ["$id"])?
         response.title = info[1].clone()
         response.project = number(info[0])?
         response.read_only_agents = read_only_agents(db, id)?
         response.grants = active_grants(db, id, now)?
-        response.jobs = statuses(db, id, now)?
+        response.jobs = statuses(db, id, now, info[4] == "1")?
         response.active_tasks = active_total(db, id, now)?
         response.threads.push(wire.Thread {
             id, project: response.project, title: response.title.clone(), updated: number(info[2])?,

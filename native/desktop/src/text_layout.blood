@@ -228,9 +228,10 @@ priv fn fence_overflows(block: Block, text: str, height: f32) -> bool {
 priv fn history_row(s: State, line: wire.Line, width: f32, metrics: TextWidths = TextWidths {}) -> HistoryRow {
     let formatted = read_blocks(line.body)
     let preview = fold_prompt(s, line, formatted.blocks.len())
-    // While finding, let neighboring lines use the space below the avatar.
-    // Keep text at its normal size and share one offset with input and paint.
-    let indent = if s.lookup.open { 0.0 } else { MSG_INDENT }
+    // A narrow tile can borrow the avatar gutter to fit a search hit.
+    // In a Mac window, keep the same line wraps when Find opens or closes.
+    let compact_find = s.lookup.open && (!mac_window() || width < 600.0)
+    let indent = if compact_find { 0.0 } else { MSG_INDENT }
     let row = HistoryRow { height: MSG_HEAD + MSG_AFTER, width, indent, truncated: formatted.truncated }
     let runs = 0u64
     for block in formatted.blocks {
@@ -242,8 +243,12 @@ priv fn history_row(s: State, line: wire.Line, width: f32, metrics: TextWidths =
             row.truncated = true
             break
         }
-        let p = layout_block(block, line.body, width - row.indent, metrics)
-        if s.lookup.open && p.source.kind == .Prose {
+        let room = width - row.indent
+        let measure = if mac_window() && block.kind == .Prose && !compact_find {
+            std.num.min(room, 670.0)
+        } else { room }
+        let p = layout_block(block, line.body, measure, metrics)
+        if compact_find && p.source.kind == .Prose {
             p.source.space = std.num.min(p.source.space, 4.0)
         }
         if preview && row.height + paragraph_height(p) > PROMPT_PREVIEW &&

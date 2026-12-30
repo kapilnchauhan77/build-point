@@ -69,9 +69,10 @@ test "search width • long raw excerpts and prose use the same margins" {
     event(mut s, .SearchText("needle"))
     for w in [315.0f32, 600.0] {
         let row = history_row(s, line, w)
-        assert row.excerpt && row.indent == 0.0
+        let indent = if mac_window() && w >= 600.0 { MSG_INDENT } else { 0.0 }
+        assert row.excerpt && row.indent == indent
         let mid = thread_match_middle(row, s.passage.range.start(), s.passage.range.end())
-        let at = hit_message(row, line.body, 0.0, mid - MSG_HEAD, TextWidths {})
+        let at = hit_message(row, line.body, indent, mid - MSG_HEAD, TextWidths {})
         assert at == s.passage.range.start()
     }
 }

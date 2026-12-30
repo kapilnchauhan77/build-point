@@ -37,6 +37,14 @@ priv fn side_width(s: State, width: f32) -> f32 {
     if width < 975.0 { 232.0 } else if width < 1240.0 { 262.0 } else { 279.0 }
 }
 
+// Blood draws through AppKit's transparent title bar. Reserve the leading
+// controls in points, including when Find or the source reader owns the bar.
+priv fn window_controls(mac: bool, leading: bool) -> f32 {
+    if mac && leading { 95.0 } else { 0.0 }
+}
+
+priv fn mac_window() -> bool { std.os.macos() }
+
 priv fn logo(mut v: ui.View<Msg>) {
     let tiles = fill(mut v, PRIMARY, 2.5)
     let dot = fill(mut v, BLUE, 5.0)
@@ -93,7 +101,7 @@ priv fn thread_item(s: State, mut v: ui.View<Msg>, t: wire.Thread, width: f32, p
     let face = message_face(name, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
     let text = fitted(mut v, name, width - 102.0, 13.5, face)
     let hint = if !subject.is_empty() { t.title.clone() } else if draft { draft_caption(s, t) } else { "" }
-    let height = if hint.is_empty() { 33.0 } else { 47.0 }
+    let height = if hint.is_empty() { if mac_window() { 36.0 } else { 33.0 } } else { 51.0 }
     let running = active && total_active(s.snapshot) != 0
     v.row(key, ui.Box { style, h: .Fixed(height), align: .Center, gap: 1.0 }) { mut v =>
         v.row("choose", ui.Box { h: .Fill, gap: 9.0, align: .Center }) { mut v =>
@@ -200,10 +208,16 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, width: f32) {
         w: .Fixed(width), h: .Fill, gap: if small { 5.0 } else { 9.0 },
         pad: ui.Insets.xy(11.0, 9.0), style: side,
     }) { mut v =>
-        v.row("brand", ui.Box { h: .Fixed(39.0), align: .Center, gap: 10.0 }) { mut v =>
-            v.spacer("inset", .Fixed(0.0), .Fixed(1.0))
-            logo(mut v)
-            title(mut v, "name", "Build Point", 16.5)
+        let brand_height = if mac_window() && small { 43.0 } else { 39.0 }
+        v.row("brand", ui.Box { h: .Fixed(brand_height), align: .Center, gap: if mac_window() { 6.0 } else { 10.0 } }) { mut v =>
+            if mac_window() {
+                // Account for the rail padding and the gap before the name.
+                v.spacer("inset", .Fixed(window_controls(true, true) - 17.0), .Fixed(1.0))
+            } else {
+                v.spacer("inset", .Fixed(0.0), .Fixed(1.0))
+                logo(mut v)
+            }
+            title(mut v, "name", "Build Point", if mac_window() { 15.0 } else { 16.5 })
             gap(mut v, "gap")
             let close = toggle_navigation(s, v.width())
             icon_button(mut v, "hide", "panel-left-close", "Hide sidebar", move close, .Subtle, 30.0, 16.0)
@@ -219,7 +233,8 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, width: f32) {
             }
             separator(mut v, "line")
             catalog(s, mut v, width)
-            if v.height() >= 570.0 && agent_tab_scope(s) && !tabs_by_thread(s, v.height()) {
+            if v.height() >= 570.0 && agent_tab_scope(s) && !tabs_by_thread(s, v.height()) &&
+                show_shortcuts(s, mac_window()) {
                 agent_tabs_view(s, mut v, width - 22.0)
             }
             separator(mut v, "line2")

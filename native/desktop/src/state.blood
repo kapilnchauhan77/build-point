@@ -41,6 +41,7 @@ priv enum Msg {
     Draft { text: str },
     Compose { thread: u64, edit: ComposeEdit },
     FocusComposer, RecoverDraft { thread: u64 },
+    ComparePaste { visit: Visit, revision: u64, context: u64 },
     HideComparison { thread: u64 },
     UseCut { thread: u64, ticket: u64, dismiss: bool = false },
     CutWithAgent { offer: CutRecipient },
@@ -292,6 +293,7 @@ priv fn show(mut s: State, page: Page) {
     if page == .Files && (guest(s) || s.ended || s.project == 0) { return }
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
+        s.editor.replacement = SnippetPair {}
         if page == .Thread || s.page == .Thread { s.title_revision += 1 }
         if page != .Thread || s.page != .Chat { s.editor.cut = ThreadCut {} }
         s.handoff = Handoff {}
@@ -608,6 +610,24 @@ priv fn job_control(mut s: State, id: u64, op: str) {
     }
 }
 
+priv fn choose_agent(mut s: State, name: str) {
+    if preparing(s) && can_run(s, name) {
+        if locked(s) { return }
+        if missing_cli(s, name) && !s.handoff.agents.contains(name) {
+            s.notice = "${agent_label(name)} CLI missing. Use Check CLIs in Accounts."
+        } else { toggle(mut s.handoff.agents, name); s.notice = "" }
+    } else if can_run(s, name) {
+        if missing_cli(s, name) && !s.targets.contains(name) {
+            s.notice = "${agent_label(name)} CLI not found. Install it, then refresh Accounts."
+        } else {
+            if s.loading_logins { s.early_input = true }
+            toggle(mut s.targets, name)
+            if s.editor.issue == .Receipt { accept_edit(mut s) }
+            s.client = ""
+        }
+    }
+}
+
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is .DraftExit { ticket, choice } {
         choose_draft_exit(mut s, ticket, choice, mut cmds)
@@ -618,6 +638,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if (msg is .ReadEarlier | .ReplyStart) && s.context.kind != .Closed { return }
     if msg is .FindDraft | .FindThread | .FocusComposer | .ExpandDraft | .Drawer | .Palette {
         s.editor.typing = DraftTyping {}
+        s.editor.replacement = SnippetPair {}
     }
     if s.context.kind != .Closed && !(msg is .Context | .Compose | .CloseNotice | .ScrollHistory) {
         close_context(mut s)
@@ -873,6 +894,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CopyText { id } => for line in s.snapshot.lines {
             if line.id == id { s.copy_now = line.body.clone(); break }
         },
+        .ComparePaste { visit, revision, context } => compare_paste(mut s, visit, revision, context, mut cmds),
         .HideComparison { thread } => if thread == s.thread {
             s.editor.pin = SnippetPin {}
             s.editor.replacement = SnippetPair {}
@@ -891,21 +913,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .InspectLink { id, index } => inspect_link(mut s, id, index),
         .InspectSources { id } => inspect_link(mut s, id, 0, true),
         .CopyDraft => if (s.page == .Preview || s.page == .Chat) && can_post(s) { s.copy_now = s.draft.clone() },
-        .Agent { name } => if preparing(s) && can_run(s, name) {
-            if locked(s) { return }
-            if missing_cli(s, name) && !s.handoff.agents.contains(name) {
-                s.notice = "${agent_label(name)} CLI missing. Use Check CLIs in Accounts."
-            } else { toggle(mut s.handoff.agents, name); s.notice = "" }
-        } else if can_run(s, name) {
-            if missing_cli(s, name) && !s.targets.contains(name) {
-                s.notice = "${agent_label(name)} CLI not found. Install it, then refresh Accounts."
-            } else {
-                if s.loading_logins { s.early_input = true }
-                toggle(mut s.targets, name)
-                if s.editor.issue == .Receipt { accept_edit(mut s) }
-                s.client = ""
-            }
-        },
+        .Agent { name } => choose_agent(mut s, name),
         .Show { page } => if !locked(s) { show(mut s, page); focus_entry(s, mut cmds) },
         .ToggleWrite => s.writable = !s.writable,
         .ToggleRole => if !locked(s) { forget_code(mut s); s.contributor = !s.contributor; s.offline = false },

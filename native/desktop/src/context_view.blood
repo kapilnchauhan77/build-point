@@ -7,7 +7,7 @@ priv fn completion_count(s: State, height: f32) -> u64 {
 
 priv fn menu_height(s: State, height: f32) -> f32 {
     if !context_open(s) { return 0.0 }
-    if s.context.kind == .Tools { return 54.0 }
+    if s.context.kind == .Tools { return if more_agents(s) { 91.0 } else { 54.0 } }
     48.0 + completion_count(s, height).to_f32() * 34.0
 }
 
@@ -26,7 +26,21 @@ priv fn context_view(s: State, mut v: ui.View<Msg>, width: f32) {
     if h == 0.0 { return }
     let style = card(mut v)
     if s.context.kind == .Tools {
-        v.row("add", ui.Box { h: .Fixed(h - 3.0), style, gap: 2.0, align: .Center,
+        if more_agents(s) {
+            v.row("local-agents", ui.Box { h: .Fixed(34.0), style, gap: 5.0, align: .Center,
+                pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                label(mut v, "title", "Local agents", 12.5, MUTED)
+                for i in 6..8 {
+                    let name = if i == 6 { "review" } else { "navigator" }
+                    let selected = s.targets.contains(name)
+                    let tone = if s.context.cursor == i { Tone.Plain } else if selected { Tone.Active } else { Tone.Quiet }
+                    command_button(mut v, name, if selected { "check" } else { agent_icon(name) }, agent_label(name),
+                        .Context(.Pick { version: s.context_version, row: i }), tone, .Hug, 30.0)
+                    v.describe_switch(selected)
+                }
+            }
+        }
+        v.row("add", ui.Box { h: .Fixed(51.0), style, gap: 2.0, align: .Center,
             pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
             context_tab(s, mut v, 0, "at-sign", "File path")
             context_tab(s, mut v, 1, "files", "Files")

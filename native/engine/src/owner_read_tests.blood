@@ -1,0 +1,100 @@
+namespace point
+
+test "Point owner reads match the full job selection across the 80-row window and lease boundary" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-owner-window")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let p = project(db, wire.Request { path: tmp.path() })?
+        let t = thread(db, wire.Request { project: p.project, title: "Work" }, 1)?
+        let who = Principal { thread: t.thread }
+        for count in 0..83 {
+            if count > 0 {
+                let _ = post(db, wire.Request {
+                    client: "item$count", body: "Review", agent: "claude", account: "alias$count",
+                }, who, count)?
+            }
+            if count == 1 {
+                let first = claim(db, 2)?.job
+                assert first.id == 1
+                apply(db, "UPDATE jobs SET deadline=100 WHERE id=1", [])?
+            }
+            if count > 1 && count < 79 { continue }
+            for now in [99u64, 100u64, 101u64] {
+                let page = snapshot(db, who, count, now)?
+                assert page.ok && page.lines.is_empty() && page.revision == count
+                assert page.jobs.len() == std.num.min(count, 80u64)
+                assert std.json.encode(page.jobs) == std.json.encode(statuses(db, t.thread, now)?)
+                assert page.active_tasks == active_total(db, t.thread, now)?
+                if count == 0 { continue }
+                let expected = if now < 100 { count } else { count - 1 }
+                assert page.active_tasks == expected
+                for job in page.jobs {
+                    assert job.project == p.project && job.thread == t.thread
+                    assert job.body.is_empty() && job.session.is_empty() && job.lease.is_empty() && job.path.is_empty()
+                }
+                if count <= 80 || now < 100 {
+                    let first = page.jobs[page.jobs.len() - 1]
+                    let state = if now < 100 { "running" } else { "expired" }
+                    assert first.id == 1 && first.state == state
+                }
+            }
+        }
+        // An old active job still takes a slot when newer jobs have all finished.
+        apply(db, "UPDATE jobs SET state='complete' WHERE id>1", [])?
+        let tail = snapshot(db, who, 0, 99)?
+        assert tail.active_tasks == 1 && tail.jobs.len() == 80 && tail.jobs[79].id == 1
+        assert tail.jobs[0].id == 82 && tail.jobs[78].id == 4
+        assert scalar(db, "SELECT state FROM jobs WHERE id=1", [])? == "running"
+    }
+}
+
+test "Point owner reads preserve project scope and guest access when restored jobs are inconsistent" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-owner-scope")?
+        defer tmp.close_quiet()
+        let db = connect(":memory:")?
+        defer disconnect(db)
+        migrate(db, false)?
+        let other = tmp.join("other")?
+        std.sys.Fs.create_dir(other)?
+        let p = project(db, wire.Request { path: tmp.path() })?
+        let q = project(db, wire.Request { path: other })?
+        let t = thread(db, wire.Request { project: p.project, title: "Work" }, 1)?
+        let who = Principal { thread: t.thread }
+        for i in 0..4 {
+            let _ = post(db, wire.Request {
+                client: "item$i", body: "Message", agent: "claude", account: "alias$i",
+            }, who, i + 1)?
+        }
+        apply(db, "UPDATE jobs SET project=? WHERE id=1", ["${q.project}"])?
+        apply(db, "UPDATE jobs SET state='running',lease='short',deadline=9999 WHERE id=2", [])?
+        apply(db, "UPDATE jobs SET state='running',lease=?,deadline='invalid' WHERE id=3", [secret()?])?
+        let link = grant(db, wire.Request { thread: t.thread, name: "Guest", role: "viewer", ttl: 1 }, 100)?
+        let read = wire.Request { op: "read", thread: t.thread }
+        let guest = wire.Request { op: "read", token: link.token.clone() }
+        let page = route(db, read, false, 1099, "", .Current)?
+        assert page.project == p.project && page.jobs.len() == 4 && page.active_tasks == 1
+        assert page.jobs[1].state == "expired" && page.jobs[2].state == "expired"
+        assert std.json.encode(page.jobs) == std.json.encode(statuses(db, t.thread, 1099)?)
+        assert page.grants.len() == 1 && page.active_tasks == active_total(db, t.thread, 1099)?
+        let shared = route(db, guest, true, 1099, "", .Current)?
+        assert shared.active_tasks == 1 && shared.jobs.is_empty() && shared.grants.is_empty() && shared.project == 0
+        assert (try route(db, guest, true, 1100, "", .Current)).is_err()
+        assert route(db, read, false, 1100, "", .Current)?.grants.is_empty()
+        apply(db, "UPDATE jobs SET project=? WHERE id=1", ["${p.project}"])?
+        let repaired = snapshot(db, who, 0, 1101)?
+        assert repaired.active_tasks == 2 && repaired.jobs.len() == 4
+        assert std.json.encode(repaired.jobs) == std.json.encode(statuses(db, t.thread, 1101)?)
+        // The project index is required even for a page that fits in full.
+        apply(db, "DROP INDEX by_project_jobs", [])?
+        assert (try snapshot(db, who, 0, 1102)).is_err()
+        apply(db, "CREATE INDEX by_project_jobs ON jobs(project,state)", [])?
+        apply(db, "INSERT INTO archived_threads(thread,archived_at) VALUES(?,1102)", ["${t.thread}"])?
+        assert (try route(db, read, false, 1103, "", .Current)).is_err()
+        assert (try route(db, guest, true, 1099, "", .Current)).is_err()
+        assert statuses(db, 0, 1103)?.is_empty() && active_total(db, 0, 1103)? == 0
+    }
+}

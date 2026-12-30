@@ -184,9 +184,10 @@ priv fn lookup_field() -> ui.Id {
     ui.key("desktop").child("window").child("main").child("find-header").child("lookup").child("text")
 }
 
-priv fn lookup_header(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHost } {
-    v.row("find-header", ui.Box { h: .Fixed(54.0), gap: 12.0, align: .Center,
-        pad: ui.Insets.xy(if width < 500.0 { 8.0 } else { 16.0 }, 0.0) }) { mut v =>
+priv fn lookup_header(s: State, mut v: ui.View<Msg>, width: f32, inset: f32 = 0.0) needs { ui.WindowHost } {
+    let margin = if width < 500.0 { 8.0 } else { 16.0 }
+    v.row("find-header", ui.Box { h: .Fixed(if mac_window() { workspace_top(s) } else { 54.0 }), gap: 12.0, align: .Center,
+        pad: ui.Insets { left: inset + margin, right: margin } }) { mut v =>
         let space = width - if width < 500.0 { 16.0 } else { 32.0 }
         if width >= 680.0 {
             let cap = std.num.min(245.0, width - 546.0)

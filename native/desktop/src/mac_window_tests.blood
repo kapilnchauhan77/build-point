@@ -1,0 +1,138 @@
+namespace studio
+
+test "Mac window • room for all three controls, a single set of actions, and shared visibility" {
+    assert window_controls(false, true) == 0.0 && window_controls(true, false) == 0.0
+    assert window_controls(true, true) >= 95.0
+    let s = tab_session()
+    assert !show_shortcuts(s, true) && show_shortcuts(s, false)
+    remember_agent_tab(mut s, "codex", Visit { project: 3, thread: 11 })
+    assert show_shortcuts(s, true)
+    s.snapshot.grants = [wire.Grant { id: 91 }]
+    assert !show_shortcuts(s, true) && show_shortcuts(s, false)
+    assert private_available(s) && audience_label(s) == "Everyone in this thread"
+    assert message_hint(s) == "Write a message…  @ for files"
+    s.targets = ["claude", "codex"]
+    assert message_hint(s) == "Ask Claude + Codex…"
+    assert audience_label(s) == "Everyone in this thread"
+}
+
+test "Mac window • sidebar, standalone header and Find keep clear of native controls" {
+    provide { ui.WindowHost } {
+        for width in [900.0f32, 941.0, 1123.0, 1440.0] {
+            let s = tab_session()
+            s.snapshot.grants = [wire.Grant { id: 91 }]
+            s.snapshot.lines = [wire.Line { id: 19, author: "codex", kind: "assistant", body: "Test reply" }]
+            let height: f32 = if width == 900.0 { 605.0 } else { 743.0 }
+            let scene = ui.Scene.open<Msg>(4096, width, height)
+            let shell = ui.Window.headless(.Dark)
+            scene.prefer(.Instant)
+            let window = ui.key("desktop").child("window")
+            let main = window.child("main")
+            let header = main.child("header")
+            let brand = window.child("sidebar").child("brand")
+            let inset = window_controls(mac_window(), true)
+            for hidden in [false, true] {
+                s.nav.hidden = hidden
+                scene.invalidate()
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+                if hidden {
+                    let .Some(open) = scene.rect_of(header.child("expand")) else { assert false; return }
+                    assert open.x >= inset
+                } else {
+                    let .Some(name) = scene.rect_of(brand.child("name")) else { assert false; return }
+                    let .Some(hide) = scene.rect_of(brand.child("hide")) else { assert false; return }
+                    assert name.x >= inset && name.right() <= hide.x
+                    assert hide.right() <= side_width(s, width)
+                    if mac_window() {
+                        let quick = window.child("sidebar").child("quick")
+                        let .Some(actions) = scene.rect_of(quick) else { assert false; return }
+                        assert actions.y >= 57.0
+                    }
+                }
+                let .Some(share) = scene.rect_of(header.child("share")) else { assert false; return }
+                let .Some(tasks) = scene.rect_of(header.child("tasks")) else { assert false; return }
+                assert share.right() <= width && share.x >= tasks.right()
+                if mac_window() {
+                    assert scene.rect_of(main.child("switcher")).is_none()
+                    assert scene.rect_of(window.child("sidebar").child("agent-tabs")).is_none()
+                }
+                let route = chat_id().child("composer-8").child("route")
+                let .Some(who) = scene.rect_of(route.child("delivery")) else { assert false; return }
+                let .Some(create) = scene.rect_of(route.child("private")) else { assert false; return }
+                let .Some(enter) = scene.rect_of(route.child("enter")) else { assert false; return }
+                assert who.right() <= create.x && create.right() <= enter.x && enter.right() <= width
+            }
+            event(mut s, .FindThread)
+            scene.invalidate()
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            let .Some(field) = scene.rect_of(lookup_field()) else { assert false; return }
+            assert field.x >= inset && field.right() <= width
+            if mac_window() {
+                let .Some(bar) = scene.rect_of(main.child("find-header")) else { assert false; return }
+                assert bar.h == workspace_top(s)
+            }
+            scene.close()
+        }
+    }
+}
+
+test "Mac window • Find preserves text positions and code selection in a full conversation" {
+    if !mac_window() { return }
+    let prose = "Review the result while editing this prompt. ".repeat(6)
+    let line = wire.Line { id: 23, kind: "assistant",
+        body: "$prose\n\n```py\n\tprint(\"café\")\n\treturn 4\n```\nReview the task." }
+    let metrics = TextWidths { mono: 8.0 }
+    for width in [600.0f32, 635.0, 806.0, 940.0] {
+        let s = tab_session()
+        s.snapshot.lines = [line.clone()]
+        let chat = history_row(s, line, width, metrics)
+        event(mut s, .FindThread)
+        event(mut s, .SearchText("café"))
+        assert s.passage.search && s.passage.id == line.id
+        let found = history_row(s, line, width, metrics)
+        assert found.indent == MSG_INDENT && found.height == chat.height
+        assert found.parts.len() == chat.parts.len()
+        for i in 0..chat.parts.len() {
+            let a = chat.parts[i]
+            let b = found.parts[i]
+            assert a.height == b.height && a.runs.len() == b.runs.len()
+            for j in 0..a.runs.len() {
+                assert a.runs[j].start == b.runs[j].start && a.runs[j].end == b.runs[j].end
+                assert a.runs[j].x == b.runs[j].x && a.runs[j].y == b.runs[j].y
+            }
+        }
+        let span = s.passage.range
+        let y = thread_match_middle(found, span.start(), span.end())
+        assert y > MSG_HEAD && y == thread_match_middle(chat, span.start(), span.end())
+        let at = hit_message(found, line.body, MSG_INDENT + 13.0 + 32.0, y - MSG_HEAD, metrics)
+        assert line.body[at..span.end()] == "print(\"café"
+    }
+}
+
+test "Mac window • extra agents stay discoverable, selected and scoped to one thread" {
+    let s = tab_session()
+    compose_edit(mut s, 8, .Insert("Check the task"))
+    assert more_agents(s) == mac_window()
+    event(mut s, .Context(.Toggle))
+    let version = s.context_version
+    event(mut s, .Context(.Move(false)))
+    if !mac_window() { assert s.context.cursor == 5; return }
+    assert s.context.cursor == 7 && context_open(s)
+    event(mut s, .Context(.Accept))
+    assert !context_open(s) && s.targets == ["navigator"]
+    event(mut s, .Context(.Toggle))
+    event(mut s, .Context(.Pick { version, row: 6 }))
+    assert s.targets == ["navigator"] && context_open(s)
+    let current = s.context_version
+    event(mut s, .Context(.Pick { version: current, row: 6 }))
+    assert s.targets == ["navigator", "review"] && !context_open(s)
+    event(mut s, .Agent("review"))
+    assert s.draft == "Check the task" && s.targets == ["navigator"] && s.pending.op.is_empty()
+    s.providers = []
+    assert !more_agents(s)
+    s.providers = ["codex"]
+    s.token = "guest"
+    s.snapshot.role = "contributor"
+    s.snapshot.agents = ["review"]
+    assert !more_agents(s) && can_run(s, "review") && !can_run(s, "navigator")
+}

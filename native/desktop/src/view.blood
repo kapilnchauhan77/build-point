@@ -43,7 +43,9 @@ priv fn heading_area(s: State, mut v: ui.View<Msg>, available: f32) {
         }
         return
     }
-    if show_context(s) && available >= 290.0 {
+    let single = mac_window() && !guest(s) && s.page == .Chat && side_width(s, v.width()) > 0.0 &&
+        s.catalog.projects.len() == 1 && context.detail.is_empty()
+    if show_context(s) && available >= 290.0 && !single {
         let project = fitted_project(mut v, context, std.num.min(156.0, available * 0.31), 13.5)
         label(mut v, "project", project, 13.5, MUTED, ui.FACE_MEDIUM)
         icon(mut v, "sep", "chevron-right", 14.0, SUBTLE)
@@ -97,13 +99,16 @@ priv fn header_actions(s: State, mut v: ui.View<Msg>) {
                            if count == 0 { .Quiet } else { .Active }, .Hug, 33.0)
         }
         let n = s.snapshot.grants.len()
-        let share = if n == 0 { "Share" } else { "Shared · $n" }
+        let share = if n == 0 { "Share" } else { "Shared" }
         if v.width() < 435.0 {
             icon_button(mut v, "share", if n == 0 { "share-2" } else { "users" }, share, .Show(.Share),
                 if n == 0 { .Plain } else { .Active })
         } else {
             command_button(mut v, "share", if n == 0 { "share-2" } else { "users" }, share, .Show(.Share),
                 if n == 0 { .Plain } else { .Active }, .Hug, 33.0, n == 0)
+        }
+        if n > 0 {
+            v.describe(0u8, if n == 1 { "Manage sharing · 1 active invitation" } else { "Manage sharing · $n active invitations" })
         }
     } else if s.project != 0 {
         command_button(mut v, "files", "files", "Files", .Show(.Files), .Quiet, .Hug, 33.0)
@@ -112,11 +117,12 @@ priv fn header_actions(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) needs { ui.WindowHost } {
+    let inset = window_controls(mac_window(), hidden && v.width() >= 800.0)
     if s.page == .Chat && s.thread != 0 && s.lookup.open && !s.expanded_draft {
-        lookup_header(s, mut v, available)
+        lookup_header(s, mut v, available - inset, inset)
         return
     }
-    let body = available - 40.0
+    let body = available - 40.0 - inset
     let reading = s.page == .Chat && !s.expanded_draft && s.thread != 0 && (s.history.id != 0 || s.previous)
     if reading { body -= if available > 658.0 { 102.0 } else { 41.0 } }
     body -= checks_width(s)
@@ -166,7 +172,7 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) needs {
     let switch_width = if other.is_none() { 0.0 } else if body >= 280.0 { 150.0 } else if small { 35.0 } else { 39.0 }
     body -= switch_width
     v.row("header", ui.Box { h: .Fixed(workspace_top(s)), gap: if small { 4.0 } else { 8.0 }, align: .Center,
-        pad: ui.Insets.xy(if small { 10.0 } else { 19.0 }, 0.0) }) { mut v =>
+        pad: ui.Insets { left: inset + if small { 10.0 } else { 19.0 }, right: if small { 10.0 } else { 19.0 } } }) { mut v =>
         if hidden {
             let open = toggle_navigation(s, v.width())
             icon_button(mut v, "expand", "panel-left-open", "Show sidebar", move open, .Quiet, 32.0, 17.0)

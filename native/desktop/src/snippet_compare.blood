@@ -17,6 +17,17 @@ priv struct SnippetPair {
     after: str = ""
     replaced: bool = false
     visit: Visit = Visit {}
+    revision: u64 = 0
+    context: u64 = 0
+    at: u64 = 0
+}
+
+priv fn paste_strip_allowed(s: State) -> bool {
+    s.page == .Chat && !s.expanded_draft && s.live && local_draft_channel(s) && can_post(s) &&
+        s.snapshot.ok && s.snapshot.role == "owner" && !s.snapshot.denied && !s.snapshot.archived &&
+        s.snapshot.thread == s.thread && s.snapshot.project == s.project && s.aux.peer.is_empty() &&
+        !s.nav.search && !s.nav.drawer && !context_open(s) && !s.lookup.open && !draft_finding(s) &&
+        s.editor.marked.is_empty()
 }
 
 // A short replacement can be hard to spot after the old words disappear.
@@ -26,16 +37,17 @@ priv fn paste_prompt(mut s: State, thread: u64, text: str) {
     let pick = compose_range(s)
     let prior = s.draft.len()
     let n = pick.end() - pick.start()
-    let show = n > 0 && n <= 240 && n < prior && s.live && s.thread == thread &&
-        !guest(s) && s.remote.is_empty() && s.page == .Chat && s.editor.marked.is_empty() &&
-        !s.expanded_draft && short_snippet(text) && wire.valid_literal(text)
+    let show = n > 0 && n <= 240 && n < prior && s.thread == thread && paste_strip_allowed(s) &&
+        short_snippet(text) && wire.valid_literal(text)
     let before = if show { slice_text(s.draft, pick.start(), pick.end()) } else { "" }
     s.editor.replacement = SnippetPair {}
     compose_edit(mut s, thread, .Insert(text.clone()))
     if !show || !wire.valid_literal(before) || before == text || s.editor.issue != .None ||
         s.draft.len() != prior - n + text.len() || s.editor.pin.until > s.editor.pin.from ||
         slice_text(s.draft, pick.start(), pick.start() + text.len()) != text { return }
-    s.editor.replacement = SnippetPair { before: move before, after: text.clone(), replaced: true, visit: current_visit(s) }
+    // Keep the removed bytes exclusively in the editor's normal undo history.
+    s.editor.replacement = SnippetPair { after: text.clone(), replaced: true, visit: current_visit(s),
+        revision: s.editor.doc.rev(), context: s.context_version, at: pick.start() }
 }
 
 priv fn snippet_hash(text: str) -> str {
@@ -99,11 +111,13 @@ priv fn track_snippet(mut s: State, d: ui.doc.EditDelta) {
 
 priv fn snippet_pair(s: State) -> Option<SnippetPair> {
     if s.editor.replacement.replaced {
-        if s.page != .Chat || s.expanded_draft || s.ended || !s.live || !can_post(s) ||
-            guest(s) || !s.remote.is_empty() || context_open(s) || s.lookup.open || draft_finding(s) ||
-            s.snapshot.thread != s.thread || s.editor.replacement.visit != current_visit(s) ||
+        let pair = s.editor.replacement
+        // Changing pages closes the composer context. A focus change while
+        // clicking Compare leaves the document and this context intact.
+        if !paste_strip_allowed(s) || pair.visit != current_visit(s) || pair.context != s.context_version ||
+            pair.revision != s.editor.doc.rev() || s.editor.issue != .None ||
             s.editor.doc.text() != s.draft { return .None }
-        return .Some(s.editor.replacement.clone())
+        return .Some(pair.clone())
     }
     let pin = s.editor.pin
     if pin.message == 0 || pin.until <= pin.from || pin.until > s.draft.len() || s.page != .Chat ||
@@ -118,6 +132,22 @@ priv fn snippet_pair(s: State) -> Option<SnippetPair> {
         return .Some(SnippetPair { before: move before, after: move after })
     }
     .None
+}
+
+priv fn compare_paste(mut s: State, visit: Visit, revision: u64, context: u64, mut cmds: ui.Cmds<Msg>) {
+    let .Some(pair) = snippet_pair(s) else { return }
+    if !pair.replaced || !pair.before.is_empty() || pair.visit != visit ||
+        pair.revision != revision || pair.context != context { return }
+    // Undo on a private copy only after the user asks. The live document,
+    // original selection and undo/redo stacks are never edited by Compare.
+    let copy = s.editor.doc.clone()
+    let .Some(change) = copy.apply(revision, .Undo) else { return }
+    if change.at != pair.at || change.deleted_len != pair.after.len() || change.inserted_len > 240 ||
+        slice_text(s.draft, change.at, change.at + change.deleted_len) != pair.after { return }
+    let before = slice_text(copy.text(), change.at, change.at + change.inserted_len)
+    if !wire.valid_literal(before) { return }
+    s.editor.replacement.before = move before
+    cmds.focus(compose_id(visit.thread))
 }
 
 // Give both sides the same context around the first edit. Cropping the
@@ -136,6 +166,22 @@ priv fn snippet_excerpt(text: str, at: u64, radius: u64) -> str {
 
 priv fn snippet_strip(mut v: ui.View<Msg>, pair: SnippetPair, width: f32, thread: u64) {
     let style = fill(mut v, CODE, 8.0)
+    if pair.replaced && pair.before.is_empty() {
+        let face = source_face(pair.after)
+        let room = width - 160.0 - v.measure_text("Pasted", ui.Font.sized(12.0, ui.FACE_MEDIUM))
+        let inserted = fitted(mut v, pair.after, room, 13.0, face)
+        v.row("comparison", ui.Box { h: .Fixed(33.0), style, pad: ui.Insets.xy(9.0, 0.0),
+            gap: 8.0, align: .Center }) { mut v =>
+            label(mut v, "from", "Pasted", 12.0, MUTED, ui.FACE_MEDIUM)
+            label(mut v, "edited", inserted, 13.0, PRIMARY, face)
+            gap(mut v, "rest")
+            command_button(mut v, "compare", "", "Compare", .ComparePaste { visit: pair.visit,
+                revision: pair.revision, context: pair.context }, .Plain, .Fixed(84.0), 26.0)
+            icon_button(mut v, "dismiss", "x", "Hide paste comparison", .HideComparison(thread), .Quiet, 26.0, 14.0)
+        }
+        v.describe(0u8, "Pasted ${pair.after}")
+        return
+    }
     let left = source_face(pair.before)
     let right = source_face(pair.after)
     let a = ui.Font.sized(13.0, left)

@@ -18,17 +18,19 @@ bash native/tools/install.sh
 ~/.local/bin/build-point-native
 ```
 
-1. Open a local folder, create a thread and select **Review** and **Navigator**. Send a question to run two offline project scans. Deselect the agents to send a note.
+1. Open a local folder, create a thread and select **Review** and **Navigator**. On Mac with Claude or Codex installed, choose each under **+**. Both stay visible next to the draft once selected. Send a question to run two offline project scans. Deselect the agents to send a note.
 2. Use **Share** beside any thread or in its header. Choose a viewer or contributor. Grant access to offline agents only when needed. Create the invite and copy the link privately.
 3. In another window choose **Join shared thread** and paste the link. Try a note and check the same thread on the host. In **Share**, revoke the invitation to end access.
 4. In **Accounts**, check whether the provider CLIs are installed. Register individual signed-in account folders for Claude Code and Codex CLI. The desktop remembers a separate login for each provider in each thread. Check the names before sending. These services may process your project data and charge your accounts.
-5. To carry someone’s result into another agent’s session, choose **Quote**, add an instruction and select the target agents. **Preview** shows the outgoing message. Each provider keeps its own session. Quoting lets you choose which context to pass along.
+5. To carry someone’s result into another agent’s session, choose **Quote**, add an instruction and select the target agents. **Preview** shows the outgoing message. Each provider keeps its own session. Quoting lets you choose which context to pass along. On Mac, open **…** to find **Quote**. **Copy** stays beside the message.
 
 Use a disposable project to try this preview. Keep backups of important work. The preview uses its own profile under `~/.local/share/build-point-native`. It leaves earlier editions and their data in place. The [previous desktop edition](https://github.com/kapilnchauhan77/build-point/tree/main) remains on `main`.
 
 ## Write a prompt and read code
 
-**Switch between Claude and Codex.** The tabs above the conversation show your last thread for each agent. **Open** takes you to a different conversation. In a wide window with one provider selected, the composer shows the destination beside your login and permissions. Use **Ctrl+1** for Claude and **Ctrl+2** for Codex, or Command on macOS. The first use starts a private draft. Choose **+** to start another one. In short windows and while you search or expand the prompt, look below the project list for the same shortcuts.
+**Switch between Claude and Codex.** Agent tabs show your last thread for each provider. **Open** takes you to a different conversation. In a wide window with one provider selected, the composer shows the destination beside your login and permissions. Use **Ctrl+1** for Claude and **Ctrl+2** for Codex, or Command on macOS. The first use starts a private draft. Choose **+** to start another one. In short windows and while you search or expand the prompt, tabs move below the project list.
+
+On Mac, tabs appear once the project has a saved agent shortcut. The new thread form and shared conversations leave them out to keep agent choices in one place. In a shared conversation use the controls under your draft to choose who responds. Use **⌘N** for a new thread or **⌘1** and **⌘2** for agent shortcuts.
 
 **Start a named draft.** In a local project press **Ctrl+N**, optionally name the thread, and choose Claude or Codex. The buttons show the login and file permissions. Use **Ctrl+Shift+1** or **Ctrl+Shift+2** while this form is open. You can also start a named thread without an agent. Opening a thread never submits a prompt. Check the login and recipients before sending.
 
@@ -56,7 +58,7 @@ If a paste fails, the selection stays in place and sending pauses in this window
 
 If the saved draft arrives after you start typing or try to paste, choose **Review saved draft** to open it. Until then, the old recipients stay off the new prompt. An interrupted send also waits for review if you have started another message. Finish composing any text and let the saved logins load before you restore a draft. If a recipient’s login changed, check whether the message arrived and choose agents again. Retrying the same message with unchanged recipients keeps its delivery ID even if another provider's login changed.
 
-Everyone in a shared thread can see what you send, even when no agent is selected. As the owner, choose **Private thread** or press Ctrl+Shift+N to start a separate thread in the same project. Enter a name and choose any agents again. If you have an unsent draft, the new thread gets a copy. The original stays unsent in the shared composer. No guests, message history or running jobs carry over.
+Everyone in a shared thread can see what you send, even when no agent is selected. As the owner, choose **Start private thread** or press Ctrl+Shift+N (⌘Shift+N on Mac) to start a separate thread in the same project. Enter a name and choose any agents again. If you have an unsent draft, the new thread gets a copy. The original stays unsent in the shared composer. No guests, message history or running jobs carry over.
 
 **Working on two tasks with the same agent?** Select the agent, type the second prompt and choose **Parallel** or press Ctrl+Shift+R. Confirm the title, recipients and accounts, then choose **Create with draft**. Check the copy and press Ctrl+Enter to send it. The new thread has its own provider sessions and no guests. Agents in that thread always have read-only access, even in projects where Codex can edit. The original draft stays unsent. Use **Fleet & tasks** to monitor or cancel either job. Concurrent readers can run together. A project write waits for readers and blocks later readers. Messages to the same agent and login in one thread still run in order.
 
@@ -70,7 +72,7 @@ The label comes from the sent message. Invitations, remote Fleet and shared titl
 
 For a custom name, press Ctrl+N after the cut, enter a title, then choose **New thread with cut text**. This uses the original cut even if the clipboard changes. Use × to dismiss the offer. Return with Ctrl+[ and undo once to restore the original selection, including any blank line you removed as part of the cut. The new thread stays intact.
 
-**Replacing a phrase?** When you paste over part of a local prompt, a strip above it compares the old and new words. This works with short, single-line selections in the regular composer. Check the change before sending. Undo restores the old words and selection. The comparison disappears on your next edit or when you switch threads.
+**Replacing a phrase?** When you paste over a short, single-line selection in the regular composer, the old words stay hidden. Choose **Compare** to review the old and new words side by side. Only your current draft goes into the message. Undo restores the old words and selection. The comparison disappears on your next edit or when you switch threads.
 
 **Interrupted while writing?** Click the back arrow in the chat header or press **Ctrl+[** to switch between the current and previous local thread. Build Point remembers the expanded editor, selection and scroll position in this window. You can undo edits in the most recent draft when you return. After restarting, check the agent chips as well as the account. Explicit choices persist even in an empty prompt. A changed login clears the saved recipients and prompts you to review them.
 

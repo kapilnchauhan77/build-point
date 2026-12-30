@@ -1,6 +1,6 @@
 namespace studio
 
-priv const APP_VERSION: str = "Build Point Native 0.6.0-preview.24"
+priv const APP_VERSION: str = "Build Point Native 0.6.0-preview.25"
 
 priv fn private_window(s: State) -> bool {
     s.page == .Share || s.page == .Join || s.page == .Accounts || s.page == .Mobile ||
@@ -12,6 +12,7 @@ priv fn windows(s: State, mut shell: ui.app.Shell<ui.app.Main, Msg>) {
         kind: .Standard {
             initial_size: ui.app.Size { w: 1140.0, h: 760.0 },
             min: .Some(ui.app.Size { w: 900.0, h: 605.0 }),
+            toolbar: if std.os.macos() { .Unified {} } else { .None },
         },
         capacity: 4096,
         screen_share_private: private_window(s),

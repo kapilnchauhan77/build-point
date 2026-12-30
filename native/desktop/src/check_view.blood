@@ -40,7 +40,7 @@ priv fn check_time(ms: u64) -> str {
 
 priv fn check_entry(s: State, mut v: ui.View<Msg>, width: f32) {
     let style = card(mut v)
-    v.col("entry", ui.Box { style, pad: ui.Insets.all(18.0), gap: 13.0 }) { mut v =>
+    v.col("entry", ui.Box { style, pad: ui.Insets.all(18.0), gap: 9.0 }) { mut v =>
         v.row("head", row()) { mut v =>
             title(mut v, "name", "Local command", 18.0)
             gap(mut v, "gap")
@@ -49,8 +49,10 @@ priv fn check_entry(s: State, mut v: ui.View<Msg>, width: f32) {
         }
         let folder = fitted(mut v, s.check.folder, width - 44.0, 13.0, code_face())
         label(mut v, "path", folder, 13.0, MUTED, code_face())
+        // Keep the field's purpose visible as it fills, including on a rerun.
+        label(mut v, "program", "Program and arguments", 13.0, TEXT, ui.FACE_MEDIUM)
         let spec = field(mut v, .Fill, 42.0)
-        v.field("command", "Program and arguments", s.check.command, spec,
+        v.field("command", "e.g. python3 -m unittest", s.check.command, spec,
             |move value| .Check { serial: s.serial, action: .Text(move value) })
         v.on_key(.Enter, ui.Mods {}, check_cmd(s, .Preview))
         if has_checks(s) { history_button(s, mut v, width - 36.0) }

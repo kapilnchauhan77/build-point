@@ -133,6 +133,10 @@ priv fn context_choice(mut s: State, index: u64, mut cmds: ui.Cmds<Msg>) {
     } else if index == 3 { show(mut s, .Browser); focus_entry(s, mut cmds) }
     else if index == 4 { show(mut s, .Extensions) }
     else if index == 5 { show(mut s, .Tools) }
+    else if (index == 6 || index == 7) && more_agents(s) {
+        choose_agent(mut s, if index == 6 { "review" } else { "navigator" })
+        cmds.focus(compose_id(s.thread))
+    }
 }
 
 priv fn context_action(mut s: State, move action: ContextAction, mut cmds: ui.Cmds<Msg>) {
@@ -153,7 +157,8 @@ priv fn context_action(mut s: State, move action: ContextAction, mut cmds: ui.Cm
             } else { s.aux.queued = "suggest" }
         },
         .Move { next } => {
-            let count = if s.context.kind == .Tools { 6u64 } else { s.context.paths.len() }
+            let count = if s.context.kind != .Tools { s.context.paths.len() }
+                else if more_agents(s) { 8u64 } else { 6u64 }
             if count == 0 { return }
             let i = s.context.cursor
             s.context.cursor = if next { (i + 1) % count } else if i == 0 { count - 1 } else { i - 1 }

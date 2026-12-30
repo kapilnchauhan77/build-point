@@ -40,6 +40,8 @@ priv fn byline(s: State, mut v: ui.View<Msg>, line: wire.Line, width: f32) {
     let ink = if agent { agent_color(line.author) } else { TEXT }
     let time = local_stamp(s.calendar, line.at)
     let has_links = local && (line.body.contains("https://") || line.body.contains("http://"))
+    let item = v.scope_id()
+    let direct = !mac_window() || v.hover_within(item)
     let who = fitted(mut v, author, std.num.max(110.0, width - 447.0), 14.0, ui.FACE_SEMIBOLD)
     v.row("by", ui.Box { h: .Fixed(MSG_HEAD), gap: 9.0, align: .Center }) { mut v =>
         avatar(mut v, "avatar", author, agent, guest_post)
@@ -68,9 +70,14 @@ priv fn byline(s: State, mut v: ui.View<Msg>, line: wire.Line, width: f32) {
             if has_links {
                 icon_button(mut v, "links", "link", "Review links", .Detail(line.id), .Quiet, 28.0, 14.0)
             }
-            if can_post(s) { icon_button(mut v, "quote", "quote", "Quote message", .Quote(line.id), .Subtle, 28.0, 14.0) }
+            if direct && can_post(s) {
+                icon_button(mut v, "quote", "quote", "Quote message", .Quote(line.id), .Subtle, 28.0, 14.0)
+            }
             icon_button(mut v, "copy", "copy", "Copy message", .CopyText(line.id), .Subtle, 28.0, 14.0)
-            icon_button(mut v, "read", "maximize-2", "Message details", .Detail(line.id), .Subtle, 28.0, 14.0)
+            // Details retains keyboard access to Copy and Quote when the
+            // pointer is away. Keep its hit target fixed on the right.
+            icon_button(mut v, "read", if mac_window() { "ellipsis" } else { "maximize-2" },
+                "Message details", .Detail(line.id), .Subtle, 28.0, 14.0)
         }
     }
 }

@@ -1,5 +1,19 @@
 namespace studio
 
+priv fn paste_comparison_action(s: State) -> Msg {
+    let pair = s.editor.replacement
+    .ComparePaste { visit: pair.visit, revision: pair.revision, context: pair.context }
+}
+
+priv fn replacement_session() -> State {
+    let s = State { thread: 3, project: 7, live: true, reload: false }
+    s.snapshot = wire.Response { ok: true, thread: 3, project: 7, role: "owner" }
+    compose_edit(mut s, 3, .Insert("Read secret here."))
+    s.editor.range = ui.FieldSelection { anchor: 5, caret: 11 }
+    paste_prompt(mut s, 3, "public")
+    s
+}
+
 test "paste comparison • a previously copied example cannot hide an unrelated replacement" {
     let s = snippet_session()
     compose_edit(mut s, 3, .Insert("Read here."))
@@ -7,34 +21,128 @@ test "paste comparison • a previously copied example cannot hide an unrelated 
     assert s.editor.pin.message == 29 && s.editor.pin.until == 0
     paste_prompt(mut s, 3, "there")
     let .Some(pair) = snippet_pair(s) else { assert false; return }
-    assert pair.replaced && pair.before == "here" && pair.after == "there"
+    assert pair.replaced && pair.before.is_empty() && pair.after == "there"
+    let compare = paste_comparison_action(s)
+    event(mut s, move compare)
+    assert (snippet_pair(s) ?? SnippetPair {}).before == "here"
     event(mut s, .Quote(29))
     assert snippet_pair(s).is_none() && s.draft.ends_with("Read there.")
 }
 
 test "paste comparison • replacing a phrase only shows the confirmed local edit and Undo clears it" {
     let s = State { thread: 3, project: 7, live: true }
-    s.snapshot = wire.Response { thread: 3, project: 7, role: "owner" }
+    s.snapshot = wire.Response { ok: true, thread: 3, project: 7, role: "owner" }
     compose_edit(mut s, 3, .Insert("Ship by Friday.\n[rule]\nKeep this."))
     let span = ui.FieldSelection { anchor: 22, caret: 16 }
     s.editor.range = span
     paste_prompt(mut s, 3, "Two crates per trip.")
     let .Some(pair) = snippet_pair(s) else { assert false; return }
-    assert pair.replaced && pair.before == "[rule]" && pair.after == "Two crates per trip."
+    assert pair.replaced && pair.before.is_empty() && pair.after == "Two crates per trip."
+    let rev = s.editor.doc.rev()
+    let undo = s.editor.doc.undo_len()
+    let caret = compose_range(s).caret
+    let compare = paste_comparison_action(s)
+    event(mut s, compare.clone())
+    assert (snippet_pair(s) ?? SnippetPair {}).before == "[rule]"
+    assert s.editor.doc.rev() == rev && s.editor.doc.undo_len() == undo && compose_range(s).caret == caret
     assert s.draft == "Ship by Friday.\nTwo crates per trip.\nKeep this." && s.pending.op.is_empty()
     compose_edit(mut s, 3, .Undo)
     assert s.draft == "Ship by Friday.\n[rule]\nKeep this." && snippet_pair(s).is_none()
     assert s.editor.range.anchor == 22 && s.editor.range.caret == 16
     paste_prompt(mut s, 3, "Deux caisses.")
-    assert snippet_pair(s).is_some()
+    event(mut s, move compare)
+    assert snippet_pair(s).is_some() && s.editor.replacement.before.is_empty()
+    let fresh = paste_comparison_action(s)
     event(mut s, .HideComparison(3))
+    event(mut s, move fresh)
     assert snippet_pair(s).is_none() && s.draft.contains("Deux caisses.")
+}
+
+test "paste comparison • an old action never reveals another edit, page, thread or guest draft" {
+    for mode in ["project", "thread", "next", "page", "guest", "remote", "role", "denied", "archived", "offline"] {
+        let s = replacement_session()
+        let compare = paste_comparison_action(s)
+        if mode == "project" { s.project = 9 }
+        if mode == "thread" { s.thread = 8 }
+        if mode == "next" {
+            s.editor.range = ui.FieldSelection { anchor: 5, caret: 11 }
+            paste_prompt(mut s, 3, "another")
+            assert (snippet_pair(s) ?? SnippetPair {}).after == "another"
+        }
+        if mode == "page" { show(mut s, .Preview) }
+        if mode == "guest" { s.token = "visitor" }
+        if mode == "remote" { s.remote = "peer" }
+        if mode == "role" { s.snapshot.role = "viewer" }
+        if mode == "denied" { s.snapshot.denied = true }
+        if mode == "archived" { s.snapshot.archived = true }
+        if mode == "offline" { s.live = false }
+        event(mut s, move compare)
+        assert s.editor.replacement.before.is_empty() && s.pending.op.is_empty()
+        assert (snippet_pair(s) ?? SnippetPair {}).before.is_empty()
+    }
+}
+
+test "paste comparison • a revealed replacement disappears on navigation, dismissal or the next edit" {
+    for mode in ["page", "thread", "edit", "expand", "dismiss", "drawer", "palette", "find"] {
+        let s = replacement_session()
+        let compare = paste_comparison_action(s)
+        event(mut s, compare.clone())
+        assert (snippet_pair(s) ?? SnippetPair {}).before == "secret"
+        if mode == "page" { show(mut s, .Preview); show(mut s, .Chat) }
+        if mode == "thread" { switch_to(mut s, 7, 4); switch_to(mut s, 7, 3) }
+        if mode == "edit" { compose_edit(mut s, 3, .Insert("!")) }
+        if mode == "expand" { event(mut s, .ExpandDraft); event(mut s, .ExpandDraft) }
+        if mode == "dismiss" { event(mut s, .HideComparison(3)) }
+        if mode == "drawer" { event(mut s, .Drawer); event(mut s, .Drawer) }
+        if mode == "palette" { event(mut s, .Palette); event(mut s, .ClosePalette) }
+        if mode == "find" { event(mut s, .FindThread); event(mut s, .FindThread) }
+        event(mut s, move compare)
+        assert snippet_pair(s).is_none() && s.editor.replacement.before.is_empty() && s.pending.op.is_empty()
+    }
+}
+
+test "paste comparison • only pasted text reaches the strip and screen reader before Compare" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 941.0] {
+            let s = replacement_session()
+            assert s.editor.replacement.before.is_empty()
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            let row = chat_id().child("composer-3").child("comparison")
+            let compare = row.child("compare")
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            w.input_with(mut s, .Focus { id: compose_id(3) }, draft_scene_draw, draft_scene_dispatch)
+            let .Some(text) = w.rect_of(row.child("edited")) else { assert false; return }
+            let .Some(button) = w.rect_of(compare) else { assert false; return }
+            let .Some(hide) = w.rect_of(row.child("dismiss")) else { assert false; return }
+            assert text.w > 0.0 && text.right() <= button.x && button.right() <= hide.x && hide.right() <= width
+            assert w.rect_of(row.child("original")).is_none() && w.a11y.speak(compare).contains("Compare")
+            assert w.a11y.speak(row).contains("public") || w.a11y.speak(row.child("edited")).contains("public")
+            for item in [row, row.child("from"), row.child("edited"), row.child("original"), compare, row.child("dismiss")] {
+                assert !w.a11y.speak(item).contains("secret")
+            }
+            if width == 390.0 {
+                let x = button.x + 2.0
+                let y = button.y + button.h * 0.5
+                w.input_with(mut s, .Down { x, y }, draft_scene_draw, draft_scene_dispatch)
+                w.input_with(mut s, .Up { x, y }, draft_scene_draw, draft_scene_dispatch)
+            } else {
+                w.input_with(mut s, .Focus { id: compare }, draft_scene_draw, draft_scene_dispatch)
+                w.input_with(mut s, .Key { key: .Enter }, draft_scene_draw, draft_scene_dispatch)
+            }
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            assert w.rect_of(row.child("original")).is_some() && w.rect_of(compare).is_none()
+            assert (snippet_pair(s) ?? SnippetPair {}).before == "secret" && w.focused() == compose_id(3)
+            assert s.draft == "Read public here." && s.pending.op.is_empty() && s.copy_now.is_empty()
+        }
+    }
 }
 
 test "paste comparison • long, unchanged, full, invalid and remote replacements have no local hint" {
     for mode in ["long", "multiline", "same", "all", "invalid", "remote", "guest", "move", "next", "not live"] {
         let s = State { thread: 3, project: 7, live: true }
-        s.snapshot = wire.Response { thread: 3, project: 7 }
+        s.snapshot = wire.Response { ok: true, thread: 3, project: 7, role: "owner" }
         compose_edit(mut s, 3, .Insert("Read here."))
         s.editor.range = ui.FieldSelection { anchor: 0, caret: if mode == "all" { 10u64 } else { 4u64 } }
         let replacement = match mode {
@@ -53,7 +161,8 @@ test "paste comparison • long, unchanged, full, invalid and remote replacement
 
 priv fn snippet_session() -> State {
     let s = State { thread: 3, project: 7, live: true }
-    s.snapshot = wire.Response { thread: 3, lines: [wire.Line { id: 29, body: "```py\nbook(14, 88)\n```" }] }
+    s.snapshot = wire.Response { ok: true, thread: 3, project: 7, role: "owner",
+        lines: [wire.Line { id: 29, body: "```py\nbook(14, 88)\n```" }] }
     let code = read_blocks(s.snapshot.lines[0].body).blocks[0]
     event(mut s, .CopyPart { id: 29, start: code.start, end: code.end })
     assert s.copy_now == "book(14, 88)"

@@ -29,11 +29,20 @@ priv fn chip(s: State, mut v: ui.View<Msg>, name: str, _w: f32 = 0.0) {
     v.describe_switch(active)
 }
 
-priv fn agent_choices(s: State, mut v: ui.View<Msg>) {
+// Only fold the local choices in the owner's composer. Guests can have
+// different permissions and no + menu. Keep local agents one click away
+// when neither external provider is installed.
+priv fn more_agents(s: State) -> bool {
+    mac_window() && !guest(s) && s.page == .Chat &&
+        (s.providers.contains("claude") || s.providers.contains("codex"))
+}
+
+priv fn agent_choices(s: State, mut v: ui.View<Msg>, composer: bool = false) {
     chip(s, mut v, "claude")
     chip(s, mut v, "codex")
-    chip(s, mut v, "review")
-    chip(s, mut v, "navigator")
+    let folded = composer && more_agents(s)
+    if !folded || s.targets.contains("review") { chip(s, mut v, "review") }
+    if !folded || s.targets.contains("navigator") { chip(s, mut v, "navigator") }
 }
 
 priv fn recipient_names(s: State) -> str {
@@ -45,6 +54,8 @@ priv fn recipient_names(s: State) -> str {
 priv fn message_hint(s: State) -> str {
     if !s.targets.is_empty() { return "Ask ${recipient_names(s)}…" }
     if guest(s) { return "Write a message to everyone in this thread…" }
+    if !s.snapshot.grants.is_empty() { return "Write a message…  @ for files" }
+    if mac_window() { return "Write a note…  @ for files" }
     "Write a note, type @ for files or select agents below…"
 }
 
@@ -156,7 +167,7 @@ priv fn enter_choice(s: State, mut v: ui.View<Msg>, room: f32) {
         label(mut v, "key", if room >= 232.0 { "$keys to send    Esc to return" } else { "$keys to send" }, 12.0, SUBTLE)
         return
     }
-    if room >= 321.0 {
+    if room >= 321.0 && !mac_window() {
         label(mut v, "newline", if s.enter_newline { "Enter for a new line" } else { "Shift+Enter for a new line" }, 12.0, SUBTLE)
     }
     let name = if s.enter_newline { "Use Enter to send" } else { "Use Enter for a new line" }
@@ -166,7 +177,7 @@ priv fn enter_choice(s: State, mut v: ui.View<Msg>, room: f32) {
     v.row("enter", ui.Box { w: .Hug, style, gap: 5.0, h: .Fixed(25.0), pad: ui.Insets.xy(5.0, 0.0), align: .Center }) { mut v =>
         if room >= 158.0 { icon(mut v, "icon", "keyboard", 14.0, ink) }
         label(mut v, "binding", if room >= 114.0 { "$keys to send" } else { keys }, 12.0, ink, ui.FACE_MEDIUM)
-        if room >= 158.0 { icon(mut v, "change", "sliders-horizontal", 12.0, SUBTLE) }
+        if room >= 158.0 && !mac_window() { icon(mut v, "change", "sliders-horizontal", 12.0, SUBTLE) }
     }
     click(mut v, name, .ToggleEnter)
 }
@@ -177,10 +188,10 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
     let writable = approval_mode(s) == .Some(true)
     let compact = compact_logins(s, width)
     let separate = private_available(s) && (!paid || compact || width >= 788.0)
-    let named = !paid && width >= 552.0
+    let named = !paid && width >= 584.0
     let audience = if shared { 165.0 } else if paid && !compact { 0.0 } else { 130.0 }
     let access = if writable { 118.0 } else if s.snapshot.read_only_agents { 96.0 } else { 0.0 }
-    let extra = if !separate { 0.0 } else if named { 151.0 } else { 30.0 }
+    let extra = if !separate { 0.0 } else if named { 182.0 } else { 30.0 }
     // Keep the audience, permissions and at least the keyboard button visible.
     let accounts = if paid && !compact {
         std.num.min(493.0, width - std.num.max(267.0, audience + access + extra + 52.0))
@@ -223,10 +234,11 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
         }
         if separate {
             if named {
-                command_button(mut v, "private", "lock", "Private thread", .PrivateThread(s.thread), .Quiet, .Hug, 25.0)
+                command_button(mut v, "private", "plus", "Start private thread", .PrivateThread(s.thread), .Quiet, .Hug, 25.0)
             } else {
-                icon_button(mut v, "private", "lock", "Start a private thread", .PrivateThread(s.thread), .Quiet, 25.0, 14.0)
+                icon_button(mut v, "private", "square-pen", "Start a private thread", .PrivateThread(s.thread), .Quiet, 25.0, 14.0)
             }
+            v.describe(0u8, "Start a separate private thread with a copy of your unsent draft")
         }
         if destination > 0.0 {
             let here = chat_caption(s)
@@ -303,18 +315,19 @@ priv fn composer(s: State, mut v: ui.View<Msg>, width: f32) needs { ui.WindowHos
             compose_field(s, mut v, message_hint(s), layout)
             if width < 412.0 {
                 v.row("agents", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
-                    agent_choices(s, mut v)
+                    agent_choices(s, mut v, true)
                 }
             }
             v.row("actions", ui.Box { gap: action_gap, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
                 if !guest(s) {
                     let open = context_open(s) && s.context.kind == .Tools
-                    icon_button(mut v, "add", if open { "x" } else { "plus" }, "Add context", .Context(.Toggle),
+                    icon_button(mut v, "add", if open { "x" } else { "plus" },
+                        if more_agents(s) { "Add context or a local agent" } else { "Add context" }, .Context(.Toggle),
                         if open { .Active } else { .Plain }, 32.0, 19.0)
                     let line = fill(mut v, EDGE)
                     block(mut v, "line", .Fixed(1.0), .Fixed(18.0), line)
                 }
-                if width >= 412.0 { agent_choices(s, mut v) }
+                if width >= 412.0 { agent_choices(s, mut v, true) }
                 else if !guest(s) { label(mut v, "options", "Add context", 12.5, MUTED) }
                 gap(mut v, "gap")
                 if !s.draft.trim().is_empty() {
