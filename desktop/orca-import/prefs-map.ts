@@ -106,6 +106,10 @@ export function mapPreferences(
       Object.assign(settings, { [key]: value })
     }
   }
+  // Host preference. Only the saved local profile can supply it, never settings.json.
+  if (typeof input.nativeChatResumeWorkOnRestart === 'boolean') {
+    settings.nativeChatResumeWorkOnRestart = input.nativeChatResumeWorkOnRestart
+  }
   const { providers, accounts } = mapProviders(input, settings)
   // Count omitted source settings, including account registries. Relogin hints are not imported accounts.
   const skipped = Object.keys(input).filter((key) => !Object.hasOwn(settings, key)).length

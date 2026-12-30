@@ -50,7 +50,15 @@ export function prepareFreshProfile(
   // A newly created profile has no retired Chat UI toggle. Without this seed,
   // the first desktop load treats explicit provider choices as legacy defaults.
   state.chatUiLaunchTipAudience = NEW_PROFILE_CHAT_UI_LAUNCH_TIP_AUDIENCE
-  state.settings = { ...state.settings, ...mapped.settings }
+  // An imported profile already existed. As on an upgrade, a missing choice
+  // keeps automatic recovery off. Never opt in above the local host default.
+  state.settings = {
+    ...state.settings,
+    ...mapped.settings,
+    nativeChatResumeWorkOnRestart:
+      state.settings.nativeChatResumeWorkOnRestart === true &&
+      mapped.settings.nativeChatResumeWorkOnRestart === true
+  }
   const ui = fields.get('ui')
   if (isPlainRecord(ui)) {
     state.ui.sidebarWidth = Math.min(

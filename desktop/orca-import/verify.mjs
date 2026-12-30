@@ -83,6 +83,7 @@ function verifyImportedChoices(api, work, source, target, project, fixture) {
       settings: {
         editorFontSize: 17,
         agentDefaultSurface: 'chat',
+        ...(kind === 'sqlite' ? { nativeChatResumeWorkOnRestart: false } : {}),
         nativeChatProviders: { claude: false, codex: true }
       },
       repos: [{ id: 'fa4e8d10-e82f-4000-866d-bfc6c78acceb', path: project, kind: 'git' }],
@@ -127,6 +128,7 @@ function verifyImportedChoices(api, work, source, target, project, fixture) {
     assert.equal(restored.settings.agentDefaultSurface, 'chat')
     assert.deepEqual(restored.settings.nativeChatProviders, { claude: false, codex: true })
     assert.equal(restored.settings.editorFontSize, 21)
+    assert.equal(restored.settings.nativeChatResumeWorkOnRestart, false)
     assert.deepEqual(bytes(root), snapshot)
   }
 }
@@ -199,6 +201,7 @@ function liveCopy(api, root, target, work, fixture) {
     assert.equal(domains.kind, 'values')
     assert.equal(domains.values.get('settings').editorFontSize, fixture.editorFontSize)
     assert.equal(domains.values.get('settings').theme, fixture.theme)
+    assert.equal(domains.values.get('settings').nativeChatResumeWorkOnRestart, true)
     assert.equal(domains.values.get('projects')[1].members[0].repoId, domains.values.get('repos')[0].id)
     for (const [file] of bytes(destination)) {
       assert.ok(!readFileSync(join(destination, file)).includes('fixture-must-stay-in-orca-9831'))

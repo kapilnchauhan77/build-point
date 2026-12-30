@@ -27,7 +27,7 @@ Choose **Continue in new chat**, edit the suggested excerpt, and click **Open dr
 | Terminal chat previews | For an unambiguous local workspace, Orca’s saved terminal session can supply the last prompt and reply. These appear as partial previews. Full provider transcripts stay with the provider. |
 | Multi-agent groups | Local group discussions, their additional threads and saved replies are archived when membership can be attributed to the profile. Bots remain inactive. |
 | Provider settings | Supported agent choices, disabled agents, models, reasoning effort for individual models, display labels and account reminders. The preview lists imported preferences separately from account reminders. Managed accounts, credentials, API keys, active logins and their filesystem roots stay behind. An independently signed-in system CLI may already be available. |
-| App preferences | Supported appearance, editor, chat and sidebar settings and safe shortcuts. Build Point retains its own security and account defaults. |
+| App preferences | Supported appearance, editor, chat and sidebar settings and safe shortcuts. Build Point retains its own security and account defaults. **Resume running agents on restart** stays off if Orca had it disabled or the profile had no saved choice. It only applies to work started in Build Point. |
 | Cloud-linked profiles | Only data stored locally. Build Point does not download cloud history, transfer an organization membership or reuse a sign-in. |
 | Other data | Sidebar-only titles and snoozes, unsent drafts, active processes, pending work, tool permissions, shell commands, browser sessions, plugins, hook configuration, trust grants and room invitations are outside the import. |
 

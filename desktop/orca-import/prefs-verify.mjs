@@ -134,6 +134,11 @@ function verifyFirstLoad(stage, settings, inactive) {
 }
 
 function verifyIndependentChoices(stage, map) {
+  for (const value of [false, true, 'true', 1, null, undefined]) {
+    const key = 'nativeChatResumeWorkOnRestart'
+    const { settings } = map({ [key]: value }, new Map([[key, !value]]))
+    assert.deepEqual(settings, typeof value === 'boolean' ? { [key]: value } : {})
+  }
   const reminders = map({
     claudeManagedAccounts: [{ id: 'old', displayName: 'Sample' }],
     agentLaunchChoices: { codex: { model: '' } },
