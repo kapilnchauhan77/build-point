@@ -309,6 +309,68 @@ function ImportWizard({ api, onView, onClose }: Props) {
   )
 }
 
+function LockedArchive({ api, archive, onView, onClose }: Props) {
+  const profiles = useAppStoreKey('orcaProfiles')
+  const active = useAppStoreKey('activeOrcaProfileId')
+  const [copy, setCopy] = useState<string | null>()
+  useEffect(() => {
+    let current = true
+    void api
+      .archive(true)
+      .then((result) => {
+        if (current) {
+          const entry = result.ok ? result.value : null
+          setCopy(
+            entry?.needsReimport && entry.id === archive?.id ? (entry.filteredCopyId ?? null) : null
+          )
+        }
+      })
+      .catch(() => {
+        if (current) {
+          setCopy(null)
+        }
+      })
+    return () => {
+      current = false
+    }
+  }, [api, archive?.id])
+  const filtered =
+    active === archive?.id && copy && copy !== active
+      ? profiles.find((item) => item.id === copy && item.kind === 'local')
+      : undefined
+  return (
+    <DialogContent size="form" scrollable>
+      <DialogHeader>
+        <DialogTitle>
+          {copy === undefined
+            ? 'Imported chats'
+            : filtered
+              ? 'Open your filtered chats'
+              : 'Re-import your Orca chats'}
+        </DialogTitle>
+        <DialogDescription>
+          Build Point locked this archive because an earlier import could include another person’s
+          private bot messages.{' '}
+          {copy === undefined
+            ? 'Checking for a filtered copy…'
+            : filtered
+              ? 'A filtered copy is available in the profile below. Save your work before switching.'
+              : 'Import the original Orca profile again to create a filtered copy. Your existing profile and files will stay in place.'}
+        </DialogDescription>
+      </DialogHeader>
+      {filtered && <RestartProfile id={filtered.id} name={filtered.name} />}
+      <DialogFooter>
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+        {copy !== undefined && !filtered && (
+          <Button onClick={() => onView('import')}>Import from Orca…</Button>
+        )}
+      </DialogFooter>
+    </DialogContent>
+  )
+}
+
 export default function ImportDialogs(props: Props) {
   return (
     <Dialog
@@ -322,22 +384,7 @@ export default function ImportDialogs(props: Props) {
       {props.view === 'import' ? (
         <ImportWizard {...props} />
       ) : props.view === 'archive' && props.archive?.needsReimport ? (
-        <DialogContent size="form" scrollable>
-          <DialogHeader>
-            <DialogTitle>Re-import your Orca chats</DialogTitle>
-            <DialogDescription>
-              Build Point locked this archive because an earlier import could include another
-              person’s private bot messages. Import the original Orca profile again to create a
-              filtered copy. Your existing profile and files will stay in place.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="secondary" onClick={props.onClose}>
-              Close
-            </Button>
-            <Button onClick={() => props.onView('import')}>Import from Orca…</Button>
-          </DialogFooter>
-        </DialogContent>
+        <LockedArchive {...props} />
       ) : props.view === 'archive' && props.archive ? (
         <ArchiveDialog
           api={props.api}

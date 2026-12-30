@@ -6,13 +6,13 @@ The installer builds on x86-64 Linux. It can also install the same desktop paylo
 
 ## Bring your work over
 
-In 0.7.4, use **Settings → General → Profile → Import from Orca** to preview local projects, conversations, provider choices and preferences. Each selection gets its own profile. [Review the import steps and exclusions](import.md) before switching.
+Use **Settings → General → Profile → Import from Orca** to preview local projects, conversations, provider choices and preferences. Each selection gets its own profile. [Review the import steps and exclusions](import.md) before switching.
 
 ## Try a shared session
 
 1. Open a disposable project in **Build Point**. Start a local agent chat, send a short prompt and wait for the reply. Open a second thread in that project and give it a different message.
-2. In the first thread, click the **Share** icon beside the title. You can also hover over a thread row or use **Rooms → Share Active Thread or Group**. Choose **Viewer** for read-only access or **Contributor** to let a trusted guest message the agent. Enter a distinct guest name, choose a duration and click **Create link**. Copy the link before closing. Build Point shows the secret once.
-3. On this computer, use **Rooms → Join Shared Thread from Clipboard** or paste the link into a private browser window. On a paired computer, transfer the complete link privately, copy it and use the same menu command. The shortcut is **Ctrl+Alt+Shift+J** on Linux or **⌘⇧⌥J** on the Mac.
+2. In the first thread, click the **Share** icon beside the title. You can also hover over a thread row or use **Rooms → Share Active Thread or Group**. Choose **Viewer** for read-only access or **Contributor** to let a trusted guest message the agent. Enter a distinct guest name, choose a duration and click **Create link**. Send or copy the link before closing. Build Point shows the secret once.
+3. On this computer, use **Rooms → Join Shared Thread from Clipboard** or paste the link into a private browser window. For paired desktops on 0.7.5 or later, open Build Point on each machine. In **Share** on the host, choose **Send to Mac…** or **Send to Linux…** and confirm the destination. Choose **Join** in the other desktop’s prompt. You can also transfer the complete link privately, copy it and use the same menu command. The shortcut is **Ctrl+Alt+Shift+J** on Linux or **⌘⇧⌥J** on the Mac.
 4. Check that the guest sees the first conversation and that the second stays private. With a contributor link, send a message and check for the reply in both windows. Keep the host running while sharing. Quit and reopen it to try reconnecting. To end access, open **Share** on the original thread and revoke the link.
 
 The same control works on local direct bot chats. In **Bots**, a group or its individual discussion can also share several agents. Group guests can send a note or select agents to answer. A project chat goes directly to its original agent. Share a group when several agents should reply to one message.

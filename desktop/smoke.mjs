@@ -507,6 +507,12 @@ if (app.buildPointProduction) {
   await verifyNativeHandoff(isolatedModule, stage);
   const { verifyDockHost } = await import("./dock/verify-host.mjs");
   await verifyDockHost(stage);
+  const { verifyInvitationTransport } = await import("./paired-invite/verify-transport.mjs");
+  const { verifyInvitations } = await import("./paired-invite/verify-service.mjs");
+  const { verifyInvitationButton } = await import("./paired-invite/verify-button.mjs");
+  await verifyInvitationTransport(stage);
+  await verifyInvitations(stage);
+  await verifyInvitationButton(stage);
   const { verifyGroupLive } = await import("./group-live/verify-group-live.mjs");
   await verifyGroupLive(stage);
   const { verifyNativeThread } = await import("./threads/verify-native-thread.mjs");

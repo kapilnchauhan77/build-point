@@ -14,7 +14,7 @@ import {
 import { readProfileIndex, writeProfileIndex } from '../orca-profiles/profile-index-store'
 import { acquireProfileStateRuntimeAdmission } from '../persistence/profile-state/access/profile-state-access'
 import { ImportFailure, failureCode, failures } from './import-errors'
-import { knownImports, publish, readReceipt, requireArchive } from './publish'
+import { filteredCopyId, knownImports, publish, readReceipt, requireArchive } from './publish'
 import type { Prepared } from './import-contract'
 import { runImportWorker } from './worker-client'
 
@@ -337,7 +337,12 @@ async function dispatch(owner: WebContents, command: unknown, arg?: unknown, inp
   if (command === 'archive') {
     const profile = index.profiles.find((p) => p.id === current)
     return entry && profile
-      ? { ...entry.profile, name: profile.name, needsReimport: entry.version === 1 }
+      ? {
+          ...entry.profile,
+          name: profile.name,
+          needsReimport: entry.version === 1,
+          filteredCopyId: arg === true ? filteredCopyId(base, index, entry) : undefined
+        }
       : null
   }
   requireArchive(entry, current, arg)

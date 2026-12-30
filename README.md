@@ -17,7 +17,7 @@ Open **Settings → General → Profile → Import from Orca** for a one-time pr
 
 1. Open a project and start a chat with Claude, Codex or another configured agent. Use **Share** in the thread. Make a separate, expiring invitation for each person.
 2. Give a **Viewer** read access. A **Contributor** can send requests to the host’s agent, including requests that use the host’s files or tools. Invite trusted collaborators only.
-3. On a paired Build Point desktop, copy the invitation and choose **Rooms → Join Shared Thread from Clipboard**. Open **Files** or **Browser** beside the conversation. Those controls follow the guest’s selected local or remote workspace. A thread invitation grants access to the conversation only.
+3. With both paired desktops open, click **Send to Mac…** or **Send to Linux…** and confirm. Choose **Join** on the other computer. For a manual transfer, copy the invitation privately and choose **Rooms → Join Shared Thread from Clipboard**. Open **Files** or **Browser** beside the conversation. Those controls follow the guest’s selected local or remote workspace. A thread invitation grants access to the conversation only.
 4. In **Bots**, share a group discussion when several agents should reply to the same post. Revoke a person’s link from **Share** on the host.
 
 Use **Build Point** for the full desktop. [Build Point Native](https://github.com/kapilnchauhan77/build-point/tree/native-blood) is a separate Blood application with its own profile and invitation format. You can keep both installed.

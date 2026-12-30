@@ -37,7 +37,7 @@ function load(root) {
         export { prepareImport } from './prepare-import'
         export { saveCheckedCopy, pageRequest } from './archive-access'
         export { archivePage, archiveAttachment, attachmentName, createArchive } from './archive-store'
-        export { knownImports, publish, readReceipt, requireArchive } from './publish'
+        export { knownImports, publish, readReceipt, requireArchive, filteredCopyId } from './publish'
         export { verifyInput } from './read-snapshot'
         export { migrateProfileStateToSqlite } from '../persistence/profile-state/startup/profile-state-migration'
         export { readProfileStateDomains } from '../persistence/profile-state/documents/profile-state-domain-reader'
@@ -228,6 +228,30 @@ function liveCopy(api, root, target, work, fixture) {
     assert.notEqual(next.profiles[1].name, next.profiles[2].name)
     assert.deepEqual(bytes(destination), originals)
     assert.deepEqual(api.knownImports(target, next).map(item => item.profile.id), [copy.profile.id])
+    const activeLegacy = { ...next, activeProfileId: id }
+    const match = copy.profile.id
+    assert.equal(api.filteredCopyId(target, activeLegacy, legacyReceipt), match)
+    assert.equal(api.filteredCopyId(target, activeLegacy, fresh), undefined)
+    assert.equal(api.filteredCopyId(target, next, legacyReceipt), undefined)
+    assert.equal(api.filteredCopyId(target, activeLegacy, undefined), undefined)
+    assert.equal(api.filteredCopyId(target, activeLegacy, { ...legacyReceipt, source: 'a'.repeat(64) }), undefined)
+    const withProfiles = (...profiles) => ({ ...activeLegacy, profiles })
+    const [initial, oldProfile, filtered] = next.profiles
+    assert.equal(api.filteredCopyId(target, withProfiles(initial, oldProfile), legacyReceipt), undefined)
+    assert.equal(api.filteredCopyId(target, withProfiles(initial, oldProfile, { ...filtered, name: 'Renamed' }), legacyReceipt), match)
+    assert.equal(api.filteredCopyId(target, withProfiles(initial, oldProfile, filtered, filtered), legacyReceipt), undefined)
+    assert.equal(api.filteredCopyId(target, withProfiles(initial, oldProfile, { ...filtered, kind: 'cloud-linked' }), legacyReceipt), undefined)
+    const copyReceipt = join(target, 'profiles', match, 'build-point-import.json')
+    const originalCopy = readFileSync(copyReceipt)
+    save(copyReceipt, { ...copy, version: 1 })
+    assert.equal(api.filteredCopyId(target, activeLegacy, legacyReceipt), undefined)
+    save(copyReceipt, { ...copy, profile: { ...copy.profile, id } })
+    assert.equal(api.filteredCopyId(target, activeLegacy, legacyReceipt), undefined)
+    writeFileSync(copyReceipt, originalCopy)
+    assert.equal(api.filteredCopyId(target, activeLegacy, legacyReceipt), match)
+    assert.throws(() => api.requireArchive(legacyReceipt, id, match), locked)
+    assert.throws(() => api.requireArchive(copy, id, match), locked)
+    assert.deepEqual(bytes(destination), originals)
     assert.deepEqual(bytes(root), before)
     db.exec('UPDATE agent_session_records SET record_json=record_json || char(32)')
     assert.throws(() => api.verifyInput(fence), (err) => err.code === 'changed')

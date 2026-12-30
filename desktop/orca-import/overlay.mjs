@@ -39,7 +39,7 @@ ipcMain.handle('build-point:thread-links',`]
       preview: (browse: unknown) => profileImport('preview', browse),
       commit: (ticket: unknown, ids: unknown) => profileImport('commit', ticket, ids),
       cancel: (ticket: unknown) => profileImport('cancel', ticket),
-      archive: () => profileImport('archive'),
+      archive: (findCopy?: boolean) => profileImport('archive', findCopy === true),
       page: (profile: unknown, query: unknown) => profileImport('page', profile, query),
       save: (profile: unknown, attachment: unknown) => profileImport('save', profile, attachment)
     })

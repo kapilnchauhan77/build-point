@@ -32,6 +32,7 @@ export type ImportCandidate = {
   name: string
   existing?: boolean
   needsReimport?: boolean
+  filteredCopyId?: string
   report: ImportReport
 }
 
@@ -85,7 +86,7 @@ export type OrcaImportAPI = {
   preview: (browse: boolean) => Promise<ImportResponse<ImportPreview | null>>
   cancel: (ticket: string) => Promise<ImportResponse<null>>
   commit: (ticket: string, selected: string[]) => Promise<ImportResponse<ImportCandidate[]>>
-  archive: () => Promise<ImportResponse<ImportCandidate | null>>
+  archive: (findCopy?: boolean) => Promise<ImportResponse<ImportCandidate | null>>
   page: (profile: string, query: ArchiveQuery) => Promise<ImportResponse<ArchivePage>>
   save: (profile: string, attachment: number) => Promise<ImportResponse<boolean>>
 }

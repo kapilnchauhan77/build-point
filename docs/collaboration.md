@@ -5,15 +5,21 @@ Use [Build Point 0.7](install.md) on both machines. This edition starts with [Or
 ## Try a project chat
 
 1. On the host, open a project you can edit. Start a local agent chat. Send a short message so the thread has a saved reply. Claude and Codex need their respective provider sign-ins.
-2. Click **Share** beside the thread title or on its sidebar row. Choose **Viewer** to read, or **Contributor** to let a trusted person prompt the host’s agent. Enter a guest name, choose an expiry and click **Create link**. Copy it now. Make a distinct link for each person.
-3. On the guest machine, open a project in Build Point. Copy the invitation privately and choose **Rooms → Join Shared Thread from Clipboard**. Use **Ctrl+Alt+Shift+J** on Linux or **⌘⌥⇧J** on Mac. Drag the divider to resize the conversation. **Rooms → Join in Separate Window from Clipboard** also works when you only need the conversation.
+2. Click **Share** beside the thread title or on its sidebar row. Choose **Viewer** to read, or **Contributor** to let a trusted person prompt the host’s agent. Enter a guest name, choose an expiry and click **Create link**. Make a distinct link for each person.
+3. Open a project on the other desktop. Use **Send to Mac…** or **Send to Linux…** in the host’s Share dialog and confirm the paired computer. Accept with **Join** on the other machine. To transfer the link manually, copy it before closing Share, transfer it privately and choose **Rooms → Join Shared Thread from Clipboard** there. Use **Ctrl+Alt+Shift+J** on Linux or **⌘⌥⇧J** on Mac. Drag the divider to resize the conversation. **Rooms → Join in Separate Window from Clipboard** also works when you only need the conversation.
 4. With contributor access, ask the agent to explain one small function. In the guest panel, **Enter** adds a line and **Ctrl+Enter** or **⌘+Enter** sends. Check that both participants see the guest’s name. A viewer has no composer.
 5. Look for the reply to grow while the agent writes. Local Claude and Codex chats support partial replies when the provider sends visible text in chunks. A short answer or a provider that sends a single result may appear all at once. The guest sees recent conversation text. Tool events, private reasoning, file attachments and other threads stay out of this feed.
 6. Open **Share** on the host and revoke this guest’s invitation. Check that their conversation closes and the link no longer opens. A separate invitation should keep working.
 
+The send button requires a paired Linux and Mac installation of 0.7.5 or later, the default local address and a running app at both ends. The two desktops use their configured SSH aliases. The invitation travels over standard input. Sending confirms that the other desktop received the offer. The recipient still chooses whether to join. If delivery is unconfirmed, check the other computer before using the clipboard. There is no automatic retry. Choose **Cancel** for unexpected requests.
+
 Only send invitations privately. Anyone holding a contributor link can direct the host’s agent within its configured permissions. The agent can read or change files and may include sensitive content in a reply. Review the history first. Revocation cannot remove a copy someone already saved.
 
 ## Edit and preview changes
+
+Choose **Find open chat** in the tab strip, or press **Ctrl+Alt+Shift+K** on Linux or **⌘⌥⇧K** on Mac. Search by title or provider, verify the destination and press Enter to switch. Press Escape to keep working in the current tab. In a narrow desktop window the sidebars open as temporary drawers so the editor and prompt can use the full width.
+
+To include code from a file, select it in the editor and choose **Add to Chat → Quote in open draft** from the context menu. Check the filename, line range and chat title before choosing a destination. The quote uses the text you see, including unsaved edits. It goes at the end of the draft, and you can undo it with **Ctrl+Z** or **⌘Z**. The file stays as you left it. Review the draft before sending. This option needs a named, idle local chat in the same workspace. Some files and large selections are ineligible.
 
 On a completed native reply, open the code block menu and choose **Add code to draft**. Long prompts have start and end controls. When the workspace tab strip has enough room, its globe opens the embedded browser. The new-tab menu also offers the browser.
 
@@ -27,7 +33,7 @@ Files and browser tabs follow the workspace you selected. Starting with 0.7.1 th
 
 ## Share several agents
 
-In 0.7.4, choose **Rooms → Set Up Multi-Agent Group…**. Pick a local project and use the Claude and Codex buttons to create the agents you want, or select existing bots. Review permissions and account choices in each form. Open the group editor, choose the members, then share the group from its conversation.
+Choose **Rooms → Set Up Multi-Agent Group…**. Pick a local project and use the Claude and Codex buttons to create the agents you want, or select existing bots. Review permissions and account choices in each form. Open the group editor, choose the members, then share the group from its conversation.
 
 In **Bots**, set up the agents on the host and create a group. Open the group or a discussion within it and use **Share**. From the guest panel, select one or more agents before sending a request. Deselect all agents to post a note. Each agent has its own turn. Guests see explicitly public text as it becomes available and each published answer. Private work between tools stays with the host. A project chat always targets its own agent.
 

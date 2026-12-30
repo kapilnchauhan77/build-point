@@ -6,12 +6,16 @@ import { prepareOneTimeImport } from "./orca-import/overlay.mjs";
 import { prepareGroupSetup } from "./group-setup/overlay.mjs";
 import { prepareCodeDraft } from "./code-draft/overlay.mjs";
 import { prepareDraftNavigation } from "./prompt/overlay.mjs";
+import { prepareChatPicker } from "./chat-picker/overlay.mjs";
+import { prepareQuoteSelection } from "./quote-selection/overlay.mjs";
 import { prepareCompactWeb } from "./compact-web/overlay.mjs";
+import { prepareCompactDesktop } from "./compact-desktop/overlay.mjs";
 import { prepareWorkspacePanels } from "./workspace-panels/overlay.mjs";
 import { prepareLegacyApproval } from "./hooks/legacy-approval.mjs";
 import { prepareAgentDefaults } from "./hooks/agent-defaults.mjs";
 import { prepareTerminalIntegration } from "./hooks/overlay.mjs";
 import { prepareMacHelpers } from "./release/mac-helpers.mjs";
+import { preparePairedInvitations } from "./paired-invite/overlay.mjs";
 import { prepareThreadSharing } from "./threads/overlay.mjs";
 
 const main = "src/main/";
@@ -329,7 +333,7 @@ import { joinSharedRoom } from './share-room'`],
             if (!isBackgroundLaunch()) {
               void dialog.showMessageBox({
                 message: 'Share a thread or group',
-                detail: 'Click Share on a thread in Projects or Bots. Enter a guest name and keep the suggested address. Viewers can read the conversation. Contributors can ask the agent to act on your computer. Only give that access to people you trust. Terminal transcripts are view-only. Copy the link before closing. On a paired computer, use Rooms → Join Shared Room from Clipboard.'
+                detail: 'Click Share on a thread in Projects or Bots. Enter a guest name and keep the suggested address. Viewers can read the conversation. Contributors can ask the agent to act on your computer. Only give that access to people you trust. Terminal transcripts are view-only. Create a link. Check the guest, role and expiry. Choose Send to Mac or Send to Linux and confirm. Choose Join on the other desktop. To share manually, copy the private link before closing. On the other desktop, use Rooms → Join Shared Room from Clipboard.'
               })
             }
           }
@@ -361,6 +365,7 @@ import { joinSharedRoom } from './share-room'`],
       '<Button type="button" data-build-point-share="" variant="chat-ghost" size="icon-xs" aria-label={label}>'],
   ]);
   prepareThreadSharing({ edit, write });
+  preparePairedInvitations({ edit, write });
   prepareMacHelpers({ edit, read, write });
   prepareTerminalIntegration({ edit, write });
   prepareAgentDefaults({ edit, write });
@@ -368,8 +373,11 @@ import { joinSharedRoom } from './share-room'`],
   prepareDesktopSkills({ edit, read, write });
   prepareWorkspacePanels({ edit, read, write });
   prepareCompactWeb({ edit, read, write });
+  prepareCompactDesktop({ edit, read, write });
   prepareCodeDraft({ edit, read, write });
   prepareDraftNavigation({ edit, write });
   prepareGroupSetup({ edit, write });
   prepareOneTimeImport({ edit, write });
+  prepareChatPicker({ edit, read, write });
+  prepareQuoteSelection({ edit, read, write });
 }

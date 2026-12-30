@@ -289,7 +289,7 @@ def install_resources(stock, payload, target, meta):
         module = stock / "node_modules" / name / "package.json"
         require(json.loads(module.read_text())["version"] == version,
                 "Pinned native dependency mismatch for " + name)
-    for name in ["app.asar", "app.asar.unpacked", "build-point.json", "room_guest.py"]:
+    for name in ["app.asar", "app.asar.unpacked", "build-point.json", "room_guest.py", "invitation_peer.py"]:
         (payload / name).rename(assets / name)
     install_skill_catalog(stock, payload, assets)
     for name in ["bin", "node_modules", "ripgrep", "skill-data", "plugins",

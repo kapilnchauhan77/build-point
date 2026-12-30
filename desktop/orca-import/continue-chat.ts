@@ -1,6 +1,9 @@
 import { tuiAgentDisplayName } from '#shared/agent-launch/catalog/tui-agent-display-names'
 import { isTuiAgentEnabled } from '#shared/agent-launch/catalog/tui-agent-selection'
+import { defaultAgentChatLabel } from '#shared/agent-session/conversation-naming/agent-session-chat-label'
+import { normalizeAgentSessionConversationName } from '#shared/agent-session/conversation-naming/agent-session-conversation-name'
 import { promptDocument } from '#shared/native-chat/input/composer/dom/bot-mention'
+import { sliceAtGraphemeCodeUnitLimit } from '#shared/text/surrogate-safe-text-slice'
 import { hostWorktreeTarget } from '#shared/worktree/host-qualified-identity'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { publishStructuredAgentSessionCreateHydration } from '@/lib/agent-session/launch/structured-agent-session-create-hydration'
@@ -11,6 +14,7 @@ import { activateStructuredAgentSessionTab } from '@/lib/agent-session/structure
 import { workspaceIsProvenLocal } from '@/lib/workspace/ownership/recorded-workspace-owner'
 import { chatProviderAgents } from '@/runtime/native-chat/agent-catalogs/chat-provider-agents'
 import { supportsStructuredAgentSessionCreateMessage } from '@/runtime/native-chat/host-capabilities/structured-agent-session-host-support'
+import { readStructuredChatTabSavedName } from '@/runtime/native-chat/naming/structured-chat-tab-name'
 import { callStructuredAgentSession } from '@/runtime/native-chat/requests/structured-agent-session-call'
 import {
   findChatTabOnHost,
@@ -118,11 +122,23 @@ export function continuationDestination(provider: string, profileId: string | nu
 
 export type ContinuationDestination = ReturnType<typeof continuationDestination>
 
+// Only the title shown in the archive is eligible for the tab strip. Never
+// derive a label from the reviewed draft, a search excerpt or a message.
+function importedChatLabel(title: string | undefined): string {
+  const name = normalizeAgentSessionConversationName(title)
+  if (!name) {
+    return 'Imported chat'
+  }
+  const short = sliceAtGraphemeCodeUnitLimit(name, 36).trimEnd()
+  return `Imported · ${short}${short.length < name.length ? '…' : ''}`
+}
+
 export async function continueChat(
   context: string,
   provider: string,
   reviewed?: ContinuationDestination,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  archivedTitle?: string
 ): Promise<void> {
   const { worktreeId, path, instanceId, agent, profileId } = continuationDestination(
     provider,
@@ -144,6 +160,7 @@ export async function continueChat(
     throw new Error('Select some conversation text to continue.')
   }
 
+  const previousTabId = useAppStore.getState().getActiveTab(worktreeId)?.id
   const target = { kind: 'local' } as const
   // No resume source or focus change. The archive never supplies a destination or launch options.
   const intent = createStructuredAgentSessionLaunchIntent(
@@ -158,11 +175,13 @@ export async function continueChat(
   const scope = structuredAgentSessionDraftScopeKey(sessionId)
   const checkSelection = (): void => {
     const current = selectedWorkspace(profileId)
+    const selected = useAppStore.getState().getActiveTab(worktreeId)
     if (
       signal?.aborted ||
       current.id !== worktreeId ||
       current.path !== path ||
       current.instanceId !== instanceId ||
+      (selected?.id !== previousTabId && selected?.entityId !== sessionId) ||
       !enabledProviders().includes(agent)
     ) {
       throw new Error(CHANGED)
@@ -217,6 +236,7 @@ export async function continueChat(
   if (!tabId || !activateStructuredAgentSessionTab({ worktreeId, tabId, sessionId, target })) {
     throw new Error(CHANGED)
   }
+  checkSelection()
   requireEmptyDraft(scope)
   // Keep even mention, image and skill syntax as literal text in the native editor.
   updateNativeChatComposerDraft(
@@ -230,5 +250,30 @@ export async function continueChat(
     undefined,
     { at: 'end', target: tabId, pending: true }
   )
+  // A host frame can refresh the default label. Use the tab's custom label
+  // only for the exact settled, still-unnamed local chat with the new draft.
+  const state = useAppStore.getState()
+  const opened = findChatTabOnHost(state, worktreeId, sessionId, 'local')
+  if (
+    signal?.aborted ||
+    state.orcaProfileSwitching ||
+    state.activeOrcaProfileId !== profileId ||
+    state.activeWorktreeId !== worktreeId ||
+    (state.activeWorkspaceExecutionHostId && state.activeWorkspaceExecutionHostId !== 'local') ||
+    opened?.id !== tabId ||
+    opened.worktreeId !== worktreeId ||
+    state.getActiveTab(worktreeId) !== opened ||
+    state.getTab(tabId) !== opened
+  ) {
+    // The draft is already committed. Do not refocus a different selection.
+    return
+  }
+  if (
+    opened.label === defaultAgentChatLabel(agent) &&
+    !opened.customLabel &&
+    !readStructuredChatTabSavedName(opened, state)
+  ) {
+    state.setTabCustomLabel(tabId, importedChatLabel(archivedTitle), { recordInteraction: false })
+  }
   appStoreActions.setActiveView('terminal')
 }

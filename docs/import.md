@@ -1,6 +1,6 @@
 # Bring your Orca work into Build Point
 
-Build Point 0.7.4 can take a one-time copy of Orca data saved on this computer. You can keep using both apps. There is no sync service and the importer makes no changes to Orca.
+Build Point can take a one-time copy of Orca data saved on this computer. You can keep using both apps. There is no sync service and the importer makes no changes to Orca.
 
 ## Import once
 
@@ -16,7 +16,7 @@ Build Point 0.7.4 can take a one-time copy of Orca data saved on this computer. 
 
 Select a workspace in a local project. Open **Imported chats** in the sidebar, then search for a title, a provider, a project or text from a message. Search includes locally saved chats that were closed or hidden in Orca. Group discussions appear alongside individual threads. Press Enter to open the first result. A message match opens at the matching passage, with earlier and later messages available in either direction. Use Ctrl+F or ⌘F to return to search. You can copy text and code, or save attachments under a new filename.
 
-Choose **Continue in new chat**, edit the suggested excerpt, and click **Open draft**. Review the target agent, account, project and content before sending. Build Point uses a fresh local chat. It can use another enabled native provider if the original one is unavailable. The draft uses up to 16 recent prompts and public replies, with at most 14,000 characters of quoted text. Searching an older answer does not change this excerpt. Unsaved excerpt edits stay available in this window while you browse other imported chats. Add any earlier messages or attachments you need. Share the new thread separately if you want collaborators to join it.
+Choose **Continue in new chat**, edit the suggested excerpt, and click **Open draft**. Review the target agent, account, project and content before sending. Build Point uses a fresh local chat. It can use another enabled native provider if the original one is unavailable. The draft uses up to 16 recent prompts and public replies, with at most 14,000 characters of quoted text. Searching an older answer does not change this excerpt. Unsaved excerpt edits stay available in this window while you browse other imported chats. Add any earlier messages or attachments you need. The draft tab has an **Imported** label with a shortened title when available. Use **Find open chat** to locate it by title or provider. Share the new thread separately if you want collaborators to join it.
 
 ## What transfers
 
@@ -36,6 +36,8 @@ Only claimed, available uploads are copied. A missing history or attachment is r
 ## Upgrading from 0.7.3
 
 Earlier imports could include another person’s private bot conversation when Orca saved sharing permissions separately. Build Point 0.7.4 locks older archives, including their attachments. It keeps the original files on disk and leaves the rest of that Build Point profile usable. Do not share the old archive folder. Choose **Imported chats → Import from Orca** and preview the original Orca profile again. The new copy has its own name and uses the updated privacy checks. Later previews recognize that copy and skip duplicates.
+
+From 0.7.5, opening a locked archive also checks for an existing filtered copy on this computer. If a single matching profile exists, save your work and use **Switch & restart** to reach its chats. If you see several copies or none, use the profile menu or preview the original source. The old archive stays locked.
 
 ## If the preview changes
 

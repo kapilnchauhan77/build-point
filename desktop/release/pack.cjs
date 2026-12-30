@@ -136,6 +136,7 @@ async function pack() {
   copy("native/notification-status-macos/main.swift", path.join(payload, "notification.swift"));
   const archive = path.join(payload, "app.asar");
   copy(path.join(project, "desktop/room_guest.py"), path.join(payload, "room_guest.py"));
+  copy(path.join(project, "desktop/paired-invite/invitation_peer.py"), path.join(payload, "invitation_peer.py"));
   for (const [from, name] of Object.entries({
     "resources/linux/bin/orca-ide": "linux-cli",
     "resources/darwin/bin/orca": "mac-cli",
@@ -188,6 +189,15 @@ async function pack() {
   }
   assert.ok(cmd("guest-v1.sock", main) > 0);
   assert.ok(cmd("room_guest.py", main) > 0);
+  assert.ok(cmd("invitation_peer.py", main) > 0);
+  assert.ok(cmd("build-point:invite-send", main) > 0);
+  assert.ok(cmd("build-point:invite-send", path.join(main, "../preload")) > 0);
+  for (const text of [
+    "data-build-point-access", "data-build-point-chat-picker", "data-build-point-compact-desktop",
+    "Quote in open draft", "Delivery unconfirmed."
+  ]) {
+    assert.ok(cmd(text, renderer) > 0, "Missing workspace control " + text);
+  }
   assert.ok(cmd("Build Point", main) > 0);
   assert.ok(cmd("BUILD_POINT_BLOOD", main) > 0);
   const chunks = fs.readdirSync(main, { recursive: true }).filter(f => f.endsWith(".js"));

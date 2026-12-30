@@ -252,7 +252,7 @@ export function ArchiveReader({
       }
       if (destination && text !== undefined) {
         await waitForPromiseWithSignal(
-          chat.continueChat(text, thread.provider, destination, signal),
+          chat.continueChat(text, thread.provider, destination, signal, thread.title),
           signal
         )
         if (!signal.aborted) {

@@ -1,0 +1,38 @@
+[data-build-point-compact-desktop] {
+  background: var(--shell-frame);
+}
+
+[data-build-point-compact-desktop] .sidebar-toggle[aria-expanded='true'] {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+/* Window controls already own the row above these strips. The desktop browser
+   guest lives on body, so its backdrop must share the root stacking context. */
+[data-build-point-compact-desktop] + .app-shell-frame[data-build-point-web-panel] {
+  --window-controls-width: 0px;
+  --window-controls-leading-width: 0px;
+  --window-controls-height: 0px;
+  isolation: auto;
+}
+
+[data-build-point-compact-desktop] + .app-shell-frame [data-build-point-tools] {
+  margin-right: 0;
+}
+
+[data-build-point-compact-desktop] + .app-shell-frame [data-shell-card-slot][inert] {
+  isolation: isolate;
+}
+
+/* Electron tests drag regions independently of DOM stacking. */
+[data-build-point-compact-desktop] + .app-shell-frame [data-build-point-backdrop],
+[data-build-point-compact-desktop] + .app-shell-frame [data-shell-card-slot][inert] * {
+  -webkit-app-region: no-drag !important;
+}
+
+@media (max-width: 400px) {
+  [data-build-point-compact-desktop] .titlebar-logo,
+  [data-build-point-compact-desktop] .sidebar-toggle-compact {
+    display: none;
+  }
+}

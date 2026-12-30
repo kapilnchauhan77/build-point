@@ -235,8 +235,8 @@ app.once('will-quit', () => {
   for (const grant of grants.values()) grant.close()
 })
 
-export async function joinDockedRoom() {
-  const sender = focusedFullWindow()?.window.webContents
+export async function joinDockedRoom(offered?: { sender: WebContents; invitation: Invitation }) {
+  const sender = offered?.sender ?? focusedFullWindow()?.window.webContents
   const active = profile()
   if (!sender || !active) {
     reportRoomError('Open Build Point first', 'Open the desktop window and try Join again.')
@@ -244,7 +244,7 @@ export async function joinDockedRoom() {
   }
   const frame = sender.mainFrame
   try {
-    const invitation = await readRoomInvitation()
+    const invitation = offered?.invitation ?? (await readRoomInvitation())
     if (
       !invitation ||
       profile() !== active ||

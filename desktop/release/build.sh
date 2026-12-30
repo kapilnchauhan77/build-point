@@ -16,6 +16,7 @@ timeout 300 npm ci --ignore-scripts --no-audit --no-fund
 timeout 540 npm test
 timeout 60 npm run demo
 timeout 180 npm run test:release
+timeout 15 python3 -I -B desktop/paired-invite/verify-peer.py
 
 echo 'Checking the shared desktop against the pinned decoder'
 args=(--production "$stage/source")
@@ -28,6 +29,7 @@ timeout 60 node tools/reference.mjs "$stage/original"
 BP_PARITY_STRESS=1 timeout 220 npm run test:parity
 timeout 220 node desktop/smoke.mjs "$stage/source"
 timeout 40 node desktop/remote/verify-remote.mjs "$stage/source" --staged
+timeout 40 node desktop/compact-desktop/verify.mjs "$stage/source" --staged
 echo 'Preparing the locked desktop dependencies'
 timeout 3600 bash "$here/dependencies.sh"
 cd "$stage/source"
@@ -39,6 +41,8 @@ export TMPDIR="${BUILD_POINT_TOOL_TMP:-$TMPDIR}"
 echo 'Building workspace packages before checking CLI and worker handoff'
 timeout 440 pnpm build:packages
 timeout 75 node "$stage/project/desktop/dock/verify-renderer.mjs" "$stage/source"
+timeout 75 node "$stage/project/desktop/chat-picker/verify.mjs" "$stage/source"
+timeout 75 node "$stage/project/desktop/quote-selection/verify.mjs" "$stage/source" --staged
 timeout 300 node "$stage/project/desktop/orca-import/verify.mjs" "$stage/source"
 timeout 390 node "$here/branding/apply.cjs"
 timeout 100 node "$stage/project/desktop/skills/verify.mjs" "$stage/source" --staged

@@ -199,10 +199,22 @@ export async function verifyThreadUI(stage) {
     await Promise.resolve(); // Settle the host response queued by the synchronous submit handler.
     assert.deepEqual(calls, [{ kind: "list" }, { kind: "create", revision: 7, name: "Guest", role, hours: 1, origin }]);
     assert.equal(find(render(), "ShareLinkCopyButton").url, result.invitation);
+    assert.equal(find(render(), "SendInvitation").url, result.invitation);
+    assert.equal(find(render(), "Select", "viewer").value, "viewer");
+    assert.equal(find(render(), "bdi").children, "Guest");
+    assert.equal(JSON.stringify(render()).includes('"data-build-point-access":"' + role + '"'), true);
+    const active = result.links;
+    result.links = [{ ...active[0], id: "other" }];
+    await api.refresh();
+    assert.equal(find(render(), "SendInvitation"), undefined);
+    assert.equal(find(render(), "ShareLinkCopyButton"), undefined);
+    result.links = active;
+    await api.refresh();
     delete result.invitation;
     result.revision = 8;
     await api.refresh();
     assert.equal(find(render(), "form"), undefined);
+    assert.equal(find(render(), "SendInvitation"), undefined);
     result.unavailable = "Offline";
     result.revision = 0;
     await api.refresh();

@@ -53,6 +53,39 @@ export function requireArchive(entry: Receipt | undefined, current: string, requ
   }
 }
 
+// Match registered local receipts alone. Names and paths can change. The
+// renderer receives an ID for its existing profile switch, never another
+// profile's archive, import report or source fingerprint.
+export function filteredCopyId(
+  base: string,
+  index: OrcaProfileIndex,
+  entry: Receipt | undefined
+): string | undefined {
+  if (entry?.version !== 1 || index.activeProfileId !== entry.profile.id) {
+    return
+  }
+  let match: string | undefined
+  for (const profile of index.profiles) {
+    if (profile.kind !== 'local' || profile.cloud || profile.id === index.activeProfileId) {
+      continue
+    }
+    let copy: Receipt | undefined
+    try {
+      copy = readReceipt(base, profile.id)
+    } catch {
+      // A broken receipt could be a second match. Do not guess a destination.
+      return
+    }
+    if (copy?.version === 2 && copy.source === entry.source) {
+      if (match) {
+        return
+      }
+      match = profile.id
+    }
+  }
+  return match
+}
+
 export function knownImports(base: string, index: OrcaProfileIndex): Receipt[] {
   return index.profiles.flatMap(({ id, name }) => {
     const item = readReceipt(base, id)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,6 +15,10 @@ async function load(stage) {
     ? staged
     : fileURLToPath(new URL('./continue-chat.ts', import.meta.url))
   const root = dirname(source)
+  assert.match(
+    readFileSync(join(root, 'ArchiveReader.tsx'), 'utf8'),
+    /chat\.continueChat\(text, thread\.provider, destination, signal, thread\.title\)/
+  )
   const local = new Set([
     'lib/agent-session/launch/structured-agent-session-launch-intent',
     'lib/agent-session/launch/structured-agent-session-launch-errors',
@@ -25,6 +29,8 @@ async function load(stage) {
   const build = await require('esbuild').build({
     stdin: {
       contents: `export { continueChat, continuationDestination } from ${JSON.stringify(source)}
+export { defaultAgentChatLabel } from '#shared/agent-session/conversation-naming/agent-session-chat-label'
+export { isAgentSessionConversationName } from '#shared/agent-session/conversation-naming/agent-session-conversation-name'
 export { logicalMessages, mergeHistory, readArchivePage } from ${JSON.stringify(join(root, 'ArchiveReader.tsx'))}
 export { draftContext } from ${JSON.stringify(join(root, 'ArchiveMessages.tsx'))}
 export { beginPendingTab } from '@/runtime/workspace-layout/intents/layout-owner-pending-tabs'
@@ -61,8 +67,35 @@ function fixture(run) {
   const workspace = { id: worktree, path: '/example', instanceId: 'a' }
   const drafts = new Map()
   const requests = []
+  const first = Object.freeze({
+    id: 'initial',
+    entityId: original,
+    worktreeId: worktree,
+    executionHostId: 'local',
+    contentType: 'agent-session',
+    label: 'Claude Chat'
+  })
+  const tabs = [first]
+  const labels = []
   const state = {
     activeWorktreeId: worktree,
+    active: first,
+    getActiveTab: (id) => (id === worktree ? state.active : null),
+    getTab: (id) => tabs.find((tab) => tab.id === id) ?? null,
+    setTabCustomLabel: (id, label, options) => {
+      assert.equal(id, state.focus.tabId)
+      assert.notEqual(id, first.id)
+      assert.equal(options.recordInteraction, false)
+      const tab = state.getTab(id)
+      assert.equal(tab, state.active)
+      assert.equal(tab.entityId, state.focus.sessionId)
+      assert.equal(tab.executionHostId, 'local')
+      assert.ok(drafts.has(module.exports.draftKey(tab.entityId)))
+      assert.ok(module.exports.isAgentSessionConversationName(label))
+      assert.equal(tab.customLabel, undefined)
+      tab.customLabel = label
+      labels.push({ id, label })
+    },
     activeOrcaProfileId: 'local-test',
     activeWorkspaceExecutionHostId: 'local',
     workspace,
@@ -109,7 +142,16 @@ function fixture(run) {
       state.onCreate?.(value)
       return { ok: true, value, replayed: state.replayed ?? false }
     },
-    findChatTabOnHost: () => state.collision,
+    findChatTabOnHost: (_, id, entity, owner) =>
+      state.collision ??
+      tabs.find(
+        (tab) =>
+          tab.contentType === 'agent-session' &&
+          tab.worktreeId === id &&
+          tab.entityId === entity &&
+          tab.executionHostId === owner
+      ),
+    readStructuredChatTabSavedName: (tab) => tab.savedName ?? null,
     publishStructuredAgentSessionCreateHydration: (intent) => {
       assert.equal(intent.target.kind, 'local')
     },
@@ -120,22 +162,40 @@ function fixture(run) {
         kind: 'open'
       })
       queueMicrotask(() => {
-        state.beforeTab?.(args.sessionId)
-        settle(state.lost ? null : 'shown')
+        const shown = {
+          id: `shown-${tabs.length}`,
+          contentType: 'agent-session',
+          worktreeId: args.worktreeId,
+          entityId: args.sessionId,
+          executionHostId: args.executionHostId,
+          label: module.exports.defaultAgentChatLabel(args.agent)
+        }
+        if (!state.lost) {
+          tabs.push(shown)
+        }
+        state.beforeTab?.(args.sessionId, shown)
+        settle(state.lost ? null : shown.id)
       })
       return { id: 'slot', entityId: args.sessionId }
     },
     activateStructuredAgentSessionTab: (args) => {
+      const shown = state.getTab(args.tabId)
+      if (!shown || shown.entityId !== args.sessionId || args.target.kind !== 'local') {
+        return false
+      }
       state.focus = args
-      return args.target.kind === 'local' && args.tabId === 'shown'
+      state.active = shown
+      state.onActivate?.(shown)
+      return true
     },
     readNativeChatComposerDraft: (scope) => drafts.get(scope) ?? { text: '', images: [] },
     updateNativeChatComposerDraft: (scope, draft, policy, _, position) => {
       assert.equal(policy, 'immediate')
-      assert.equal(position.target, 'shown')
+      assert.equal(position.target, state.focus.tabId)
       assert.equal(scope, module.exports.draftKey(state.focus.sessionId))
       assert.equal(drafts.has(scope), false)
       drafts.set(scope, draft)
+      state.afterDraft?.()
     }
   }
   run(module, module.exports, (name) =>
@@ -143,7 +203,7 @@ function fixture(run) {
   )
   const oldKey = module.exports.draftKey(original)
   drafts.set(oldKey, { text: 'unsent', images: ['old-image'] })
-  return { ...module.exports, state, requests, drafts, oldKey }
+  return { ...module.exports, state, requests, drafts, oldKey, labels, tabs }
 }
 
 async function verifyArchiveReads({
@@ -205,10 +265,87 @@ async function verifyArchiveReads({
   assert.equal(await readArchivePage(offline, 'local-test', {}, skipped.signal), undefined)
 }
 
+async function verifyImportedLabels(run) {
+  const chat = fixture(run)
+  const destination = chat.continuationDestination('claude', 'local-test')
+  const text = 'Private edited prompt that must never become a title'
+  const sendToDraft = (title) => chat.continueChat(text, 'claude', destination, undefined, title)
+  await sendToDraft('  Orchard\n\u202e\t\0plan \ud800🌱 ')
+  assert.deepEqual(chat.labels, [{ id: 'shown-1', label: 'Imported · Orchard plan 🌱' }])
+  await sendToDraft(`${'z'.repeat(34)}👩‍💻 notes`)
+  assert.equal(chat.labels[1].label, `Imported · ${'z'.repeat(34)}…`)
+  await sendToDraft(' \u202e \u200c\n')
+  assert.equal(chat.labels[2].label, 'Imported chat')
+  assert.equal(chat.tabs[0].customLabel, undefined)
+  assert.equal(chat.tabs[1].customLabel, 'Imported · Orchard plan 🌱')
+  assert.ok(chat.labels.every(({ label }) => label.length <= 48 && !label.includes('Private')))
+  assert.equal(JSON.stringify(chat.requests).includes('Orchard'), false)
+  assert.equal(JSON.stringify(chat.requests).includes('Private'), false)
+  assert.deepEqual(
+    chat.requests.map(({ method }) => method),
+    Array.from({ length: 3 }, () => ['capability', 'support', 'agentSession.create']).flat()
+  )
+
+  for (const patch of [
+    { customLabel: 'My new name' },
+    { savedName: 'Named in another window' },
+    { label: 'Existing display name' }
+  ]) {
+    const test = fixture(run)
+    test.state.beforeTab = (_, shown) => Object.assign(shown, patch)
+    await test.continueChat(text, 'codex', undefined, undefined, 'Archived')
+    assert.equal(test.drafts.size, 2)
+    assert.deepEqual(test.labels, [])
+  }
+  const moved = fixture(run)
+  moved.state.beforeTab = () => {
+    moved.state.active = { id: 'other', entityId: 'elsewhere' }
+  }
+  await assert.rejects(moved.continueChat(text, 'claude'), /No context/)
+  assert.equal(moved.state.focus, undefined)
+  assert.deepEqual(moved.labels, [])
+  assert.equal(moved.drafts.size, 1)
+
+  const switched = fixture(run)
+  switched.state.onActivate = () => {
+    switched.state.orcaProfileSwitching = true
+  }
+  await assert.rejects(switched.continueChat(text, 'claude'), /local project/)
+  assert.equal(switched.drafts.size, 1)
+  assert.deepEqual(switched.labels, [])
+  for (const change of [
+    (t) => {
+      t.state.active = t.tabs[0]
+    },
+    (t) => {
+      t.state.activeOrcaProfileId = 'other-profile'
+    },
+    (t) => {
+      t.state.activeWorkspaceExecutionHostId = 'remote'
+    },
+    (t) => {
+      t.state.active.executionHostId = 'remote'
+    },
+    (t) => {
+      t.state.active.entityId = original
+    },
+    (t) => {
+      t.state.getTab = () => t.tabs[0]
+    }
+  ]) {
+    const stale = fixture(run)
+    stale.state.afterDraft = () => change(stale)
+    await stale.continueChat(text, 'claude', undefined, undefined, 'Archived')
+    assert.deepEqual(stale.labels, [])
+    assert.equal(stale.state.view, undefined)
+  }
+}
+
 export async function verifyContinueChat(stage) {
   const run = await load(resolve(stage))
   const good = fixture(run)
   await verifyArchiveReads(good)
+  await verifyImportedLabels(run)
   for (const [requested, disabled, overrides, installed, expected] of [
     ['Claude', [], {}, undefined, 'claude'],
     ['claude', ['claude'], {}, undefined, 'codex'],
@@ -355,6 +492,6 @@ export async function verifyContinueChat(stage) {
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   await verifyContinueChat(process.argv[2])
   console.log(
-    'Verified fresh local chat, provider fallback, inert text, host, selection and draft guards'
+    'Verified fresh local chat, imported title, provider fallback, inert text, host, selection and draft guards'
   )
 }

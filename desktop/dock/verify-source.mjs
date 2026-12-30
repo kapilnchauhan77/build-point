@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { compileFunction } from 'node:vm'
 
-export function stagedLoader(stage, dependencies) {
+export function stagedLoader(stage, dependencies, runtime = process) {
   const project = join(import.meta.dirname, '../..')
   const deps = existsSync(join(project, 'node_modules/esbuild/package.json')) ? project : stage
   const require = createRequire(join(deps, 'package.json'))
@@ -21,9 +21,10 @@ export function stagedLoader(stage, dependencies) {
       target: 'node22'
     })
     const mod = { exports: {} }
-    compileFunction(code, ['module', 'exports', 'require'], { filename: file })(
+    compileFunction(code, ['module', 'exports', 'process', 'require'], { filename: file })(
       mod,
       mod.exports,
+      runtime,
       (dependency) => {
         if (dependency === 'zod') return require('zod')
         assert(Object.hasOwn(dependencies, dependency), 'Unexpected dependency ' + dependency)
