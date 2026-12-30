@@ -1,0 +1,120 @@
+namespace studio
+
+// Bind each button to the visible destination and account, never to the
+// source prompt. A title edit invalidates the gesture, even after undo.
+@derive(Eq)
+priv struct QuickStart {
+    from: Visit
+    owner: str
+    folder: str
+    provider: str
+    target: u64
+    login: str
+    write: bool
+    revision: u64
+    named: bool
+}
+
+priv fn quick_form(s: State) -> bool {
+    s.page == .Thread && s.handoff.project == 0 && s.handoff.body.is_empty() &&
+        !s.handoff.parallel && s.editor.cut.ticket == 0 && agent_tab_scope(s, true)
+}
+
+priv fn quick_alias_ok(name: str) -> bool {
+    name.is_empty() || (name.len() <= 48 && alias_ok(name) && !name.contains("."))
+}
+
+priv fn quick_checking(s: State, receipt: bool = false) -> bool {
+    // receive() schedules a catalog refresh before applying a successful creation.
+    s.loading_logins || s.refresh_logins || (!receipt && s.reload) || s.probe || s.aux.running || !s.aux.queued.is_empty()
+}
+
+priv fn quick_offer(s: State, name: str, receipt: bool = false) -> Option<QuickStart> {
+    if !quick_form(s) || !tab_provider(name) || !tab_can_leave(s, true) || locked(s) ||
+        quick_checking(s, receipt) || !s.provider_check || missing_cli(s, name) || !available_login(s, name) ||
+        !check_owner(s) || s.me.is_empty() || (s.thread != 0 && (!active_visit(s.catalog, current_visit(s)) ||
+        (s.snapshot.ok && (s.snapshot.thread != s.thread || s.snapshot.project != s.project)))) {
+        return .None
+    }
+    let login = tab_login(s, name)
+    if !quick_alias_ok(login) { return .None }
+    .Some(QuickStart { from: current_visit(s), owner: s.me.clone(), folder: current_folder(s),
+        provider: name.clone(), target: agent_tab_id(s, name), login: move login,
+        write: name == "codex" && check_writable(s), revision: s.title_revision, named: !s.title.trim().is_empty() })
+}
+
+priv fn start_agent(mut s: State, offer: QuickStart) {
+    let .Some(current) = quick_offer(s, offer.provider) else { return }
+    if current != offer { return }
+    let title = s.title.trim()
+    if !title.is_empty() && (title.len() > 160 || !wire.valid_literal(title)) {
+        s.notice = "Use a single line of up to 160 bytes for the thread name."
+        return
+    }
+    activate_agent_tab(mut s, offer.from, offer.provider, offer.target, true, offer.login, .Some(move current))
+}
+
+priv fn quick_login(s: State, name: str) -> str {
+    if !quick_alias_ok(tab_login(s, name)) { return "Invalid login" }
+    active_alias(s, name)
+}
+
+priv fn quick_status(s: State, name: str) -> str {
+    if quick_checking(s) { return "Checking…" }
+    if missing_cli(s, name) { return "CLI not found" }
+    if !available_login(s, name) { return "Login missing" }
+    if locked(s) { return "Please wait…" }
+    "Check Accounts"
+}
+
+priv fn quick_card(s: State, mut v: ui.View<Msg>, name: str, width: f32, lines: Vec<str>, rows: u64) {
+    let offer: Option<QuickStart> = if s.nav.drawer && drawer_layout(s, v.width()) { .None } else { quick_offer(s, name) }
+    let ready = offer.is_some()
+    let caption = agent_label(name)
+    let hotkey = shortcut(if name == "claude" { "Shift+1" } else { "Shift+2" })
+    let write = name == "codex" && check_writable(s)
+    let status = if !ready { quick_status(s, name) } else if write { "Can edit files" } else { "Read only" }
+    let style = v.style(ui.Style { border: .Some(rgb(EDGE)), border_w: 1.0, radius: 9.0,
+        bg: if ready { .Some(rgb(CANVAS)) } else { .None },
+        hover_bg: if ready { .Some(rgb(HOVER)) } else { .None },
+        pressed_bg: if ready { .Some(rgb(SELECT)) } else { .None } })
+    v.col(name, ui.Box { style, w: .Fixed(width), gap: 5.0, pad: ui.Insets.xy(12.0, 11.0) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(22.0), align: .Center, gap: 6.0 }) { mut v =>
+            icon(mut v, "mark", agent_icon(name), 17.0, if ready { agent_color(name) } else { SUBTLE })
+            label(mut v, "name", caption, 15.0, if ready { TEXT } else { MUTED }, ui.FACE_SEMIBOLD)
+            gap(mut v, "space")
+            if ready && width >= 230.0 { label(mut v, "key", hotkey, 11.5, MUTED) }
+            if ready && width >= 134.0 { icon(mut v, "start", "arrow-right", 15.0, PRIMARY) }
+        }
+        v.col("login", ui.Box { h: .Fixed(rows.to_f32() * 18.0) }) { mut v =>
+            for i in 0..lines.len() {
+                label(mut v, "line-$i", lines[i], 12.5, if ready { TEXT } else { MUTED }, code_face())
+            }
+        }
+        v.row("access", ui.Box { h: .Fixed(18.0), align: .Center, gap: 5.0 }) { mut v =>
+            if ready && width >= 134.0 { icon(mut v, "policy", if write { "pencil" } else { "lock" }, 13.0) }
+            label(mut v, "status", status, 12.5, if ready { MUTED } else { WARNING })
+        }
+    }
+    let detail = "$caption · ${quick_login(s, name)} · $status"
+    let .Some(current) = offer else { v.describe(ui.DISABLED, detail); return }
+    click(mut v, "New $detail · $hotkey", .StartAgent(current.clone()))
+    v.on_key(.Enter, ui.Mods {}, .StartAgent(current.clone()))
+    let key: ui.KeyIn = if name == "claude" { .Char('1') } else { .Char('2') }
+    v.key(key, ui.Mods { cmd: true, shift: true }, .StartAgent(move current))
+}
+
+priv fn quick_start_view(s: State, mut v: ui.View<Msg>, width: f32) {
+    // Wrap complete aliases at a shared row height. Two accounts with the
+    // same long prefix must stay distinguishable on a compact window.
+    let half = (width - 10.0) / 2.0
+    let cell = v.measure_text("0000000000", ui.Font.sized(12.5, code_face())) / 10.0
+    let cols = std.num.max(1.0, (half - 30.0) / std.num.max(5.0, cell)).to_u64()
+    let claude = wrap(quick_login(s, "claude"), cols, 49)
+    let codex = wrap(quick_login(s, "codex"), cols, 49)
+    let rows = std.num.max(claude.len(), codex.len())
+    v.row("quick-start", ui.Box { gap: 10.0 }) { mut v =>
+        quick_card(s, mut v, "claude", half, claude, rows)
+        quick_card(s, mut v, "codex", half, codex, rows)
+    }
+}

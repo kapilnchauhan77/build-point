@@ -237,6 +237,11 @@ priv fn workspace(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) n
     v.col("main", ui.Box { h: .Fill }) { mut v =>
         top(s, mut v, available, hidden)
         separator(mut v, "divider")
+        if tabs_by_thread(s, v.height()) {
+            v.row("switcher", ui.Box { h: .Fixed(39.0), justify: .Center, align: .End }) { mut v =>
+                agent_tabs_view(s, mut v, width, false)
+            }
+        }
         v.row("content", ui.Box { h: .Fill, justify: .Center }) { mut v =>
             v.col("center", ui.Box { w: .Fixed(width), h: .Fill, gap: space,
                 pad: ui.Insets.xy(0.0, pad) }) { mut v =>

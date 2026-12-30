@@ -1,0 +1,123 @@
+namespace studio
+
+priv fn quick_image_fixture(w: u32, h: u32, alpha: u8 = 255) -> Vec<u8> fails { image.Error } {
+    let count = w.to_u64() * h.to_u64()
+    let pixels = Vec.filled<u8>(count * 4, 255)
+    for i in 0..count {
+        pixels[i * 4 + 1] = 0
+        pixels[i * 4 + 2] = 0
+    }
+    pixels[0] = 19
+    pixels[3] = alpha
+    pixels[pixels.len() - 2] = 47
+    image.png_encode(image.Image { w, h, pixels: move pixels })?
+}
+
+test "browser preview • RGB and RGBA decode only at the requested viewport" {
+    for (w, h, alpha, viewport) in [
+        (960u32, 600u32, 255u8, "960x600"),
+        (390u32, 700u32, 127u8, "390x700"),
+        (768u32, 640u32, 255u8, "768x640"),
+    ] {
+        let png = quick_image_fixture(w, h, alpha)?
+        let encoded = std.enc.base64_str(png.view_of(), .Standard)
+        let .Some(decoded) = decode_quick_image(encoded, viewport) else { assert false; return }
+        let n = w.to_u64() * h.to_u64() * 4
+        assert decoded.w == w && decoded.h == h && decoded.pixels.len() == n
+        assert decoded.pixels[0] == 19 && decoded.pixels[3] == alpha && decoded.pixels[n - 2] == 47
+        assert decode_quick_image(encoded, if w == 960 { "390x700" } else { "960x600" }) is .None
+        assert decode_quick_image(encoded, "390x600") is .None
+    }
+}
+
+test "browser preview • untrusted base64, damaged chunks and unbounded dimensions fail closed" {
+    let png = quick_image_fixture(390, 700)?
+    let encoded = std.enc.base64_str(png.view_of(), .Standard)
+    let viewport = "390x700"
+    assert decode_quick_image("", viewport) is .None
+    assert decode_quick_image("data:image/png;base64,$encoded", viewport) is .None
+    assert decode_quick_image(encoded[0..44], viewport) is .None
+    assert decode_quick_image(encoded[0..encoded.len() - 4], viewport) is .None
+    assert decode_quick_image("$encoded!!!!", viewport) is .None
+    let excess = "A".repeat(QUICK_IMAGE_LIMIT)
+    assert decode_quick_image("$encoded$excess", viewport) is .None
+    let last = png.len() - 1
+    png[last] = png[last] ^ 1
+    assert decode_quick_image(std.enc.base64_str(png.view_of(), .Standard), viewport) is .None
+    png[last] = png[last] ^ 1
+    png[16] = 127
+    assert decode_quick_image(std.enc.base64_str(png.view_of(), .Standard), viewport) is .None
+    let other = quick_image_fixture(390, 600)?
+    assert decode_quick_image(std.enc.base64_str(other.view_of(), .Standard), viewport) is .None
+}
+
+priv fn quick_image_test_draw(preview: QuickImage, mut v: ui.View<Msg>) {
+    let width = v.width()
+    show_quick_image(preview, mut v, width)
+}
+
+test "browser preview • preserve proportions, center portraits and avoid enlarging captures" {
+    provide { ui.WindowHost } {
+        let key = ui.key("quick-image").child("preview")
+        for (width, height, w, h, want_w, want_h) in [
+            (480.0f32, 600.0f32, 960u32, 600u32, 480.0f32, 300.0f32),
+            (900.0f32, 800.0f32, 768u32, 640u32, 768.0f32, 640.0f32),
+            (640.0f32, 700.0f32, 390u32, 700u32, 234.0f32, 420.0f32),
+        ] {
+            let scene = ui.Scene.open<Msg>(32, width, height)
+            let shell = ui.Window.headless(.Dark)
+            scene.prefer(.Instant)
+            let preview = QuickImage { id: ui.ImageId { raw: 1 }, w, h }
+            let _ = scene.step_with(preview, mut shell, ui.OutlineText {}, quick_image_test_draw)
+            let .Some(rect) = scene.rect_of(key) else { assert false; return }
+            assert std.f32.abs(rect.w - want_w) < 0.1 && std.f32.abs(rect.h - want_h) < 0.1
+            assert std.f32.abs(rect.x - (width - want_w) * 0.5) < 0.1
+            scene.invalidate()
+            let _ = scene.step_with(QuickImage {}, mut shell, ui.OutlineText {}, quick_image_test_draw)
+            assert scene.rect_of(key) is .None
+        }
+    }
+}
+
+test "browser preview • clear stale images on upload failure, refresh and close" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<ui.app.Main, Msg>(.Scale1x)
+        defer r.close()
+        let preview = QuickImage { id: ui.ImageId { raw: 1 }, w: 390, h: 700 }
+        assert !load_quick_image(mut r, mut preview, "bad", "390x700")
+        assert preview == QuickImage {}
+        if ui.host_capabilities().is_empty() { return }
+        r.set_quit_policy(.Explicit)
+        r.set_idle_wait_ms(0)
+        r.wake_now()
+        let _ = r.next(mut preview,
+            { _s, mut sh => { sh.window(ui.app.MAIN, "Preview", 320.0, 400.0) } },
+            { _win, s, mut v => { quick_image_test_draw(s, mut v) } },
+            { mut _s, move _msg, mut _cmds => {} })
+        if r.window_handle(ui.app.MAIN) == 0 { assert r.has_open_error(ui.app.MAIN); return }
+        let png = quick_image_fixture(390, 700)?
+        let encoded = std.enc.base64_str(png.view_of(), .Standard)
+        assert load_quick_image(mut r, mut preview, encoded, "390x700")
+        assert !preview.id.is_none() && preview.w == 390 && preview.h == 700
+        // Read the red interior back as BGRA to catch missing or swapped channels.
+        assert r.with_window(ui.app.MAIN, |mut window| {
+            let scene = ui.Scene.open<Msg>(32, 320.0, 400.0)
+            scene.prefer(.Instant)
+            let kind = scene.step_with(preview, mut window, ui.OutlineText {}, quick_image_test_draw)
+            let _ = window.flush_offscreen(b"", kind, false)
+            let size = window.pixel_size()
+            assert !size.is_empty() && size.byte_len() < 4 * 1024 * 1024
+            let pixels = Vec.zeroed_u8(size.byte_len())
+            assert window.read_pixels(mut pixels) == pixels.len()
+            let w = size.w.to_u64()
+            let at = (size.h.to_u64() / 2 * w + w / 2) * 4
+            assert pixels[at] < 10 && pixels[at + 1] < 10 && pixels[at + 2] > 245 && pixels[at + 3] > 245
+        })
+        assert !load_quick_image(mut r, mut preview, encoded, "960x600")
+        assert preview == QuickImage {}
+        assert load_quick_image(mut r, mut preview, encoded, "390x700")
+        drop_quick_image(mut r, mut preview)
+        drop_quick_image(mut r, mut preview)
+        assert preview == QuickImage {}
+    }
+}

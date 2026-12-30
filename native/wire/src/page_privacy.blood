@@ -1,8 +1,22 @@
-namespace browser
+namespace wire
+
+pub const PAGE_TITLE_LIMIT: u64 = 512
+pub const PAGE_TEXT_LIMIT: u64 = 4096
+pub const SOURCE_INPUT_LIMIT: u64 = 65_536
+
+// One bounded JSON line. Validate every item before either native host sees
+// any of them. Keep source order and do not resolve hosts or load a page.
+pub fn page_input_line(raw: str) -> Option<str> {
+    if raw.len() > SOURCE_INPUT_LIMIT { return .None }
+    let end = if raw.ends_with("\r\n") { "\r\n" } else { "\n" }
+    let line = std.text.strip_suffix(raw, end) ?? raw.clone()
+    if line.contains("\n") || line.contains("\r") || line.contains("\0") { return .None }
+    .Some(move line)
+}
 
 // Local development pages are valid destinations, but their origin and port
 // are never part of a reference. No DNS lookup is needed to apply this rule.
-priv fn private_origin(url: std.url.Url) -> bool {
+pub fn private_origin(url: std.url.Url) -> bool {
     let host = url.host
     if !host.contains(".") || host.starts_with("[") || std.text.is_ascii_digit(host.byte(host.len() - 1)) {
         return true
@@ -22,7 +36,7 @@ priv fn reflects_origin(url: std.url.Url, lower: str) -> bool {
 
 // Apply exactly the same restrictions to public and explicitly included
 // local paths. A checkbox never overrides a sensitive-path decision.
-priv fn screened_path(url: std.url.Url) -> str {
+pub fn screened_path(url: std.url.Url) -> str {
     if url.path.len() > 512 || url.path.contains("//") { return "/" }
     let path = std.text.lower(url.path)
     if private_origin(url) && reflects_origin(url, path) { return "/" }
@@ -80,8 +94,8 @@ priv fn reflected(lower: str, component: str) -> bool {
     false
 }
 
-priv fn clean_title(url: std.url.Url, title: str) -> str {
-    if title.is_empty() || title.len() > TITLE_LIMIT { return "" }
+pub fn clean_title(url: std.url.Url, title: str) -> str {
+    if title.is_empty() || title.len() > PAGE_TITLE_LIMIT { return "" }
     let lower = std.text.lower(title)
     if private_origin(url) && reflects_origin(url, lower) { return "" }
     if sensitive(lower) || reflected(lower, url.query ?? "") || reflected(lower, url.fragment ?? "") { return "" }

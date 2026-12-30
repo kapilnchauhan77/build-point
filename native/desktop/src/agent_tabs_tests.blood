@@ -102,6 +102,8 @@ test "agent tabs • a delayed response never clears a changed file, save or com
     for mode in 0..5 {
         let s = visit_sample()
         s.reload = false
+        s.provider_check = true
+        s.providers = ["claude"]
         event(mut s, .BeginEdit(s.serial))
         assert !s.reader.buffer.read_only && !file_dirty(s)
         let action = agent_tab_action(s, "claude")
@@ -229,27 +231,69 @@ test "agent tabs • only a matching single-provider owner receipt moves a tab" 
     assert agent_tab_id(s, "claude") == 0 && !agent_tab_scope(s)
 }
 
-test "agent tabs • both provider shortcuts fit beside the tree and work with a collapsed sidebar" {
+test "agent tabs • only the first confirmed local message can replace an automatic label in the strip" {
+    let s = tab_session()
+    s.catalog.threads[0].title = "Claude 2"
+    register_side(mut s, "Claude 2", "Claude")
+    remember_agent_tab(mut s, "claude", current_visit(s))
+    s.draft = "Private · unsent"
+    s.editor.side_note = true
+    assert tab_subject(s, 8, "Claude 2") == "Claude 2"
+    s.client = "local"
+    s.draft = "Pack rule\nCompare two batches."
+    let q = wire.Request { op: "post", project: 3, thread: 8, client: "local", agents: ["claude"], body: s.draft.clone() }
+    let r = wire.Response { ok: true, thread: 8, revision: 7 }
+    confirm_side(mut s, q, r)
+    assert tab_subject(s, 8, "Claude 2") == "Pack rule" && thread_name(s, 8) == "Claude 2"
+    assert tab_subject(s, 11, "Review") == "Review"
+    s.draft = "Revised"
+    q.body = s.draft.clone()
+    confirm_side(mut s, q, r)
+    assert tab_subject(s, 8, "Claude 2") == "Pack rule"
+    s.page = .Share
+    assert tab_subject(s, 8, "Claude 2") == "Claude 2"
+    s.page = .Chat
+    s.token = "guest"
+    assert tab_subject(s, 8, "Claude 2") == "Claude 2"
+    s.token = ""
+    s.catalog.threads[0].title = "Edited name"
+    assert tab_subject(s, 8, "Edited name") == "Edited name"
+}
+
+test "agent tabs • one-line shortcuts stay by the title even with a collapsed sidebar" {
     provide { ui.WindowHost } {
-        for width in [390.0f32, 941.0, 1180.0] {
+        for width in [320.0f32, 390.0, 470.0, 900.0, 941.0, 1180.0, 1560.0] {
             let s = tab_session()
+            s.catalog.threads[0].title = "Pack rule"
+            s.catalog.threads[2].title = "Check bench"
+            s.targets = ["claude"]
             let w = ui.Scene.open<Msg>(4096, width, 700.0)
             let shell = ui.Window.headless(.Dark)
             w.prefer(.Instant)
             remember_agent_tab(mut s, "claude", Visit { project: 3, thread: 8 })
             remember_agent_tab(mut s, "codex", Visit { project: 3, thread: 11 })
             let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
-            if width > 900.0 {
-                let root = ui.key("desktop").child("window").child("sidebar")
-                let tabs = root.child("agent-tabs")
-                let .Some(a) = w.rect_of(tabs.child("claude")) else { assert false; return }
-                let .Some(b) = w.rect_of(tabs.child("codex")) else { assert false; return }
-                let .Some(tree) = w.rect_of(root.child("tree")) else { assert false; return }
-                let .Some(add) = w.rect_of(tabs.child("claude").child("new")) else { assert false; return }
-                let .Some(name) = w.rect_of(tabs.child("claude").child("open").child("label").child("provider"))
-                    else { assert false; return }
-                assert a.right() <= b.x && b.right() <= side_width(s, width) && tree.bottom() <= a.y
-                assert name.right() <= add.x && add.right() <= a.right()
+            let window = ui.key("desktop").child("window")
+            let root = window.child("main")
+            let tabs = root.child("switcher").child("agent-tabs")
+            let .Some(a) = w.rect_of(tabs.child("claude")) else { assert false; return }
+            let .Some(b) = w.rect_of(tabs.child("codex")) else { assert false; return }
+            let .Some(header) = w.rect_of(root.child("header")) else { assert false; return }
+            let .Some(body) = w.rect_of(root.child("content")) else { assert false; return }
+            assert a.x >= side_width(s, width) && a.right() <= b.x && b.right() <= width
+            assert a.y == b.y && a.y >= header.bottom() && b.bottom() <= body.y
+            assert w.rect_of(window.child("sidebar").child("agent-tabs")).is_none()
+            for name in ["claude", "codex"] {
+                let tab = tabs.child(name)
+                let .Some(card) = w.rect_of(tab) else { assert false; return }
+                let .Some(add) = w.rect_of(tab.child("new")) else { assert false; return }
+                let .Some(title) = w.rect_of(tab.child("open").child("thread")) else { assert false; return }
+                assert title.right() <= add.x && add.right() <= card.right()
+                assert title.y >= card.y && title.bottom() <= card.bottom() && title.h <= 24.0
+                if width >= 470.0 {
+                    let .Some(who) = w.rect_of(tab.child("open").child("provider")) else { assert false; return }
+                    assert who.right() <= title.x && who.y >= card.y && who.bottom() <= card.bottom()
+                }
             }
             w.input_with(mut s, .Focus { id: compose_id(8) }, draft_scene_draw, draft_scene_dispatch)
             w.input_with(mut s, .Key { key: .Char('2'), mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)

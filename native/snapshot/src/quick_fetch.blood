@@ -1,0 +1,99 @@
+namespace snapshot
+
+priv const QUICK_BODY_LIMIT: u64 = 524_288
+priv const QUICK_METADATA_LIMIT: u64 = 16_384
+
+// curl groups duplicate fields in arrays and lowercases header names.
+@derive(std.Json)
+priv struct QuickHeaders {
+    @std.Json(rename: "content-type") media: Vec<str>
+    @std.Json(rename: "content-encoding") encoding: Vec<str> = []
+    @std.Json(rename: "transfer-encoding") transfer: Vec<str> = []
+    @std.Json(rename: "content-length") lengths: Vec<str> = []
+}
+
+priv fn quick_media(value: str) -> bool {
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b != '\t' && (b < 32 || b > 126) { return false }
+    }
+    let parts = std.text.ascii_lower_str(value).split(";")
+    if parts[0].trim() != "text/html" { return false }
+    if parts.len() == 1 { return true }
+    if parts.len() != 2 { return false }
+    let .Ok(param) = try parts[1].split_once("=") else { return false }
+    let charset = param.after.trim()
+    param.before.trim() == "charset" && (charset == "utf-8" || charset == "\"utf-8\"")
+}
+
+// The final line is written by curl, even if the document contains a fake
+// status or header block. Use curl's byte count to separate HTML from metadata.
+priv fn quick_html(raw: [u8]) -> Option<str> {
+    if raw.len() > QUICK_BODY_LIMIT + QUICK_METADATA_LIMIT { return .None }
+    let .Some(mark) = std.bytes.rfind_byte(raw, '\n') else { return .None }
+    let .Ok(status) = try std.bytes.to_str(raw[mark + 1..raw.len()]) else { return .None }
+    let .Ok(count) = try std.text.strip_prefix(status, "200 ") else { return .None }
+    let size = std.num.parse_u64(count) ?? 0
+    if size > QUICK_BODY_LIMIT || size >= mark || count != "$size" || raw[size] != '\n' ||
+        raw.len() - size > QUICK_METADATA_LIMIT { return .None }
+    let .Ok(headers) = try std.json.decode_bytes<QuickHeaders>(raw[size + 1..mark]) else { return .None }
+    if headers.media.len() != 1 || !quick_media(headers.media[0]) { return .None }
+    if !headers.encoding.is_empty() && (headers.encoding.len() != 1 ||
+        std.text.ascii_lower_str(headers.encoding[0]) != "identity") { return .None }
+    if !headers.transfer.is_empty() && (headers.transfer.len() != 1 ||
+        std.text.ascii_lower_str(headers.transfer[0]) != "chunked") { return .None }
+    if !headers.lengths.is_empty() && (!headers.transfer.is_empty() ||
+        headers.lengths.len() != 1 || headers.lengths[0] != count) { return .None }
+    let .Ok(html) = try std.bytes.to_str(raw[0..size]) else { return .None }
+    if html.contains("\0") { return .None }
+    .Some(move html)
+}
+
+priv fn quick_curl() -> std.sys.Command {
+    let cmd = std.sys.command("/usr/bin/curl")
+    cmd.cwd = "/"
+    cmd.env = .Some(["LC_ALL=C"])
+    cmd.timeout_ns = 2_000_000_000
+    cmd.stderr = .Null
+    // -q must be first to disable curlrc. The entire argument list is fixed.
+    cmd.args = [
+        "-q", "--silent", "--fail", "--globoff", "--ipv4", "--http1.1",
+        "--proto", "=http", "--proxy", "", "--noproxy", "*", "--no-location", "--max-redirs", "0",
+        "--max-time", "2", "--max-filesize", "$QUICK_BODY_LIMIT", "--request", "GET",
+        "--header", "Accept: text/html", "--header", "Accept-Encoding: identity",
+        "--write-out", "\\n%{header_json}\\n%{http_code} %{size_download}", "--config", "-",
+    ]
+    cmd
+}
+
+priv fn quick_read(mut child: std.sys.IoChild, config: str) -> std.bytes.Bytes
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    child.write_all(config)?
+    child.close_stdin()
+    let output = std.bytes.Bytes.new()
+    // Bound the pipe independently of Content-Length, including chunked
+    // responses on older curl versions and the metadata curl adds at EOF.
+    loop {
+        let n = child.read_stdout_some(mut output)?
+        if output.len() > QUICK_BODY_LIMIT + QUICK_METADATA_LIMIT { fail std.sys.io(.Invalid, "") }
+        if n == 0 { break }
+    }
+    output
+}
+
+priv fn quick_fetch(raw: str) -> Option<str> needs { std.sys.Process } {
+    // Validate again at the process boundary. The resulting ASCII URL cannot
+    // introduce quotes, escapes, a second option or another destination.
+    let .Some(url) = wire.quick_address(raw) else { return .None }
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    }
+    let .Ok(child) = try std.sys.spawn_io(quick_curl(), options) else { return .None }
+    let .Ok(output) = try quick_read(mut child, "url = \"$url\"\n") else {
+        std.sys.IoChild.abort(move child)
+        return .None
+    }
+    let .Ok(status) = try std.sys.IoChild.wait(move child) else { return .None }
+    if status != .Code(0) { return .None }
+    quick_html(output.view_of())
+}

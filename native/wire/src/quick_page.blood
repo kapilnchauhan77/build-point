@@ -1,0 +1,54 @@
+namespace wire
+
+// One local page per preview. Only the owner supplies the URL and size.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct QuickRequest {
+    pub url: str
+    pub viewport: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct QuickResult {
+    pub ok: bool = false
+    pub error: str = ""
+    pub url: str = ""
+    pub viewport: str = ""
+    pub title: str = ""
+    pub body: str = ""
+    pub image: str = ""
+    pub clipped: bool = false
+}
+
+pub fn quick_viewport(size: str) -> bool {
+    size == "960x600" || size == "390x700" || size == "768x640"
+}
+
+// Check the literal spelling before any URL parser can normalize it. Pin
+// localhost to the IPv4 loopback address so fetching never resolves a name.
+pub fn quick_address(raw: str) -> Option<str> {
+    if raw.len() > 4096 { return .None }
+    let local = "http://localhost:"
+    let loopback = "http://127.0.0.1:"
+    let start = if raw.starts_with(local) { local.len() }
+        else if raw.starts_with(loopback) { loopback.len() }
+        else { return .None }
+    let slash = std.text.find_byte_in(raw, start, raw.len(), '/')
+    let number = raw[start..slash]
+    if number.len() < 4 || number.len() > 5 { return .None }
+    let port = std.num.parse_u64(number) ?? 0
+    if port < 1024 || port > 65535 || number != "$port" { return .None }
+
+    let path = raw[slash..raw.len()]
+    if path.is_empty() { return .Some("$loopback$port/") }
+    // Allow unreserved path characters only. Reject ambiguous separators,
+    // dot segments and hidden files, including nested ones.
+    if path.contains("//") || path.contains("/.") { return .None }
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '/' && b != '-' && b != '_' &&
+            b != '.' && b != '~' { return .None }
+    }
+    .Some("$loopback$port$path")
+}

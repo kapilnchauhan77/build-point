@@ -1,5 +1,25 @@
 namespace studio
 
+test "thread cut • a named empty thread makes a manual paste explicit and never copies cut text" {
+    let s = tab_session()
+    compose_edit(mut s, 8, .Insert("Keep\nMove"))
+    remove_cut(mut s, 8, ui.FieldSelection { anchor: 5, caret: 9 })
+    event(mut s, .NewThread(3))
+    event(mut s, .Title("Side request"))
+    assert cut_available(s) && !s.paste_after_cut
+    event(mut s, .CreateThread)
+    let q = next_request(mut s, 1)
+    assert q.op == "thread" && q.title == "Side request" && q.body.is_empty() && q.agents.is_empty()
+    assert receive(mut s, q, wire.Response { project: 3, thread: 16, ok: true }, 2)
+    assert s.paste_after_cut && s.draft.is_empty() && s.thread == 16 && s.targets.is_empty()
+    compose_edit(mut s, 16, .Insert("Alternative wording"))
+    assert !s.paste_after_cut && s.draft == "Alternative wording" && s.pending.op.is_empty()
+    compose_edit(mut s, 16, .Undo)
+    assert !s.paste_after_cut && s.draft.is_empty()
+    event(mut s, .Open { project: 3, id: 8 })
+    assert !s.paste_after_cut && s.draft == "Keep\n"
+}
+
 test "thread cut • holding the cut key cannot clear the offer or delete the following line" {
     provide { ui.WindowHost } {
         let s = sample_cut()

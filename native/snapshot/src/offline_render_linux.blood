@@ -1,0 +1,40 @@
+namespace snapshot
+
+// Only read-only system assets are visible. The isolated browser has no
+// host /proc, devices, home, writable volume, network or inherited environment.
+priv fn offline_linux_command(engine: str, viewport: str) -> std.sys.Command {
+    let cmd = std.sys.command("/usr/bin/prlimit")
+    cmd.cwd = "/"
+    cmd.env = .Some(["LC_ALL=C"])
+    cmd.stderr = .Null
+    cmd.args = [
+        "--as=1073741824", "--core=0", "--cpu=5", "--", "/usr/bin/bwrap",
+        "--die-with-parent", "--new-session", "--unshare-all", "--unshare-user",
+        "--disable-userns", "--clearenv",
+        "--ro-bind", "/lib64/ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2",
+    ]
+    // Debian multiarch and Arch place these four dependencies in different
+    // directories. A missing required library makes the loader fail closed.
+    for dir in ["/lib/x86_64-linux-gnu", "/usr/lib"] {
+        for lib in ["libm.so.6", "libdl.so.2", "libpthread.so.0", "libc.so.6"] {
+            cmd.args.push("--ro-bind-try")
+            cmd.args.push("$dir/$lib")
+            cmd.args.push("$dir/$lib")
+        }
+    }
+    // Avoid rescanning every system font and every weight of large CJK
+    // collections each time. All of these system font packages are optional.
+    for name in ["liberation", "truetype/liberation", "truetype/liberation2", "truetype/dejavu",
+        "noto", "truetype/noto", "noto-cjk/NotoSansCJK-Regular.ttc", "opentype/noto/NotoSansCJK-Regular.ttc"] {
+        cmd.args.push("--ro-bind-try")
+        cmd.args.push("/usr/share/fonts/$name")
+        cmd.args.push("/usr/share/fonts/$name")
+    }
+    for arg in ["--dir", "/tmp", "--chdir", "/tmp", "--ro-bind", engine.clone(), "/bin/blood-browser",
+        "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/bin", "--ro-bind-data", "0", "/preview.html",
+        "--remount-ro", "/", "--", "/bin/blood-browser"] {
+        cmd.args.push(arg.clone())
+    }
+    offline_args(mut cmd, "file:///preview.html", viewport)
+    cmd
+}

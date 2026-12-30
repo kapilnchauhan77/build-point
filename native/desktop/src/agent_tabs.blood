@@ -87,11 +87,11 @@ priv fn prune_agent_tabs(mut s: State) {
     }
 }
 
-priv fn agent_tab_scope(s: State) -> bool {
+priv fn agent_tab_scope(s: State, form: bool = false) -> bool {
     if !s.live || s.deferred_archive || !s.catalog.ok || !local_draft_channel(s) || s.project == 0 ||
         !s.aux.peer.is_empty() || s.ended { return false }
     if s.page == .Thread {
-        if preparing(s) || s.handoff.from_prompt || (!s.title.is_empty() && s.title != "First thread") { return false }
+        if preparing(s) || s.handoff.from_prompt || (!form && !s.title.is_empty() && s.title != "First thread") { return false }
     } else if s.page != .Chat && s.page != .Files && s.page != .Reader &&
         s.page != .Checks && s.page != .Tasks { return false }
     for project in s.catalog.projects { if project.id == s.project { return true } }
@@ -137,34 +137,39 @@ priv fn agent_tab_action(s: State, name: str, fresh: bool = false) -> Msg {
         fresh: fresh || target == 0, login: tab_login(s, name) }
 }
 
-priv fn tab_can_leave(s: State) -> bool {
-    agent_tab_scope(s) && !s.nav.search && s.exit_draft.phase == .Idle && s.resume_after.is_none() &&
+priv fn tab_can_leave(s: State, form: bool = false) -> bool {
+    agent_tab_scope(s, form) && !s.nav.search && s.exit_draft.phase == .Idle && s.resume_after.is_none() &&
         s.editor.marked.is_empty() && (s.page != .Reader ||
             (s.reader.buffer.mark.is_empty() && !saving_file(s) && !file_dirty(s)))
 }
 
-priv fn activate_agent_tab(mut s: State, from: Visit, name: str, target: u64, fresh: bool, login: str) {
-    if !tab_provider(name) || !tab_can_leave(s) || locked(s) ||
+priv fn activate_agent_tab(mut s: State, from: Visit, name: str, target: u64, fresh: bool, login: str,
+                          start: Option<QuickStart> = .None) {
+    let form = start.is_some()
+    if !tab_provider(name) || !tab_can_leave(s, form) || locked(s) ||
         from != current_visit(s) || agent_tab_id(s, name) != target { return }
     if !fresh {
         if target != 0 { switch_to(mut s, s.project, target) }
         return
     }
-    if s.loading_logins || s.refresh_logins || s.reload || login != tab_login(s, name) {
+    if s.loading_logins || s.refresh_logins || s.reload || s.probe || login != tab_login(s, name) {
         s.notice = "Wait for the current account to load, then start a thread."
         return
     }
-    if missing_cli(s, name) || !available_login(s, name) {
+    if !s.provider_check || missing_cli(s, name) || !available_login(s, name) || !quick_alias_ok(login) ||
+        (s.page == .Thread && quick_offer(s, name).is_none()) {
         s.notice = "Check ${agent_label(name)} in Accounts before creating this thread."
         return
     }
     if s.thread != 0 && !active_visit(s.catalog, from) { return }
+    let title = if form { s.title.trim() } else { "" }
     let q = wire.Request { op: "agent_draft", project: s.project, thread: s.thread,
-        title: side_title(s, agent_label(name)), agents: [name.clone()] }
+        title: if title.is_empty() { side_title(s, agent_label(name)) } else { title.clone() }, agents: [name.clone()] }
     if name == "claude" { q.claude_account = login.clone() }
     else { q.codex_account = login.clone() }
     s.tab_origin = s.page
     s.tab_revision = s.editor.doc.rev()
+    s.tab_start = start.clone()
     s.pending = move q
 }
 
@@ -178,9 +183,17 @@ priv fn created_agent_tab(mut s: State, q: wire.Request, r: wire.Response) -> bo
     let name = q.agents[0]
     // Input can arrive behind a queued RPC. Keep the new destination
     // reachable without closing an edited file or splitting a prompt.
-    if !tab_can_leave(s) || s.tab_origin != s.page || s.tab_revision != s.editor.doc.rev() {
+    let start = std.mem.take(mut s.tab_start)
+    let named = false
+    let changed = false
+    if start is .Some(offer) {
+        if offer.owner != s.me || offer.folder != current_folder(s) { return false }
+        named = offer.named
+        changed = quick_offer(s, name, true) != start || (named && q.title != s.title.trim())
+    }
+    if changed || !tab_can_leave(s, start.is_some()) || s.tab_origin != s.page || s.tab_revision != s.editor.doc.rev() {
         remember_agent_tab(mut s, name, Visit { project: r.project, thread: r.thread })
-        s.notice = "${agent_label(name)} thread created. Open it when you finish editing."
+        s.notice = "${agent_label(name)} thread created. Open it when you’re ready."
         return true
     }
     switch_to(mut s, r.project, r.thread)
@@ -191,7 +204,7 @@ priv fn created_agent_tab(mut s: State, q: wire.Request, r: wire.Response) -> bo
     restore_saved(mut s, wire.Response { project: r.project, thread: r.thread, draft_agents: q.agents.clone(),
         draft_version: r.draft_version, claude_account: q.claude_account.clone(),
         codex_account: q.codex_account.clone() }, true)
-    register_side(mut s, q.title, agent_label(name))
+    if !named { register_side(mut s, q.title, agent_label(name)) }
     remember_agent_tab(mut s, name, current_visit(s))
     true
 }

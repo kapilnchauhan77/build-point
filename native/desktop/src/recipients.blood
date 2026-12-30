@@ -88,19 +88,51 @@ priv fn send_button(s: State, mut v: ui.View<Msg>) {
     if disabled { v.describe(ui.DISABLED, name) } else { click(mut v, name, .Send) }
 }
 
+// Aliases such as build-team-a and build-team-b need their final letters
+// even when the complete name does not fit beside the provider.
+priv fn fitted_login(mut v: ui.View<Msg>, who: str, room: f32) -> str {
+    let font = ui.Font.sized(12.5, ui.FACE_MEDIUM)
+    if v.measure_text(who, font) <= room { return who.clone() }
+    if !who.starts_with("@") || who.len() < 3 { return fitted(mut v, who, room, 12.5, ui.FACE_MEDIUM) }
+    let first = std.text.next_grapheme(who, 1)
+    let start = who.len()
+    for _ in 0..4 {
+        let at = std.text.prev_grapheme(who, start)
+        if at <= first { break }
+        let keep = "${who[0..first]}…${who[at..who.len()]}"
+        if v.measure_text(keep, font) > room { break }
+        start = at
+        if who.byte(at) == '-' || who.byte(at) == '_' { break }
+    }
+    let suffix = who[start..who.len()]
+    let head = fitted(mut v, who, room - v.measure_text(suffix, font), 12.5, ui.FACE_MEDIUM)
+    "$head$suffix"
+}
+
 priv fn login_choice(s: State, mut v: ui.View<Msg>, agent: str, width: f32) {
     if !s.targets.contains(agent) || guest(s) { return }
     let who = active_alias(s, agent)
-    let account = fitted(mut v, who, width, 12.5, ui.FACE_SEMIBOLD)
-    command_button(mut v, agent, "user-round", "${agent_label(agent)}   $account",
+    // Leave the account icon out before sacrificing the distinguishing suffix.
+    let mark = if width < 150.0 { "" } else { "user-round" }
+    let provider = agent_label(agent)
+    let prefix = if mark.is_empty() { "$provider " } else { "$provider   " }
+    let padding = if mark.is_empty() { 24.0 } else { 46.0 }
+    let room = width - padding - v.measure_text(prefix, ui.Font.sized(12.5, ui.FACE_MEDIUM))
+    let account = fitted_login(mut v, who, room)
+    command_button(mut v, agent, mark, "$prefix$account",
         .Login(.Open(agent.clone())), .Quiet, .Hug, 27.0)
+    if account != who { v.describe_click_label("$prefix$who") }
 }
 
 priv fn compact_logins(s: State, width: f32) -> bool {
     width < 577.0 && !guest(s) && (s.targets.contains("claude") || s.targets.contains("codex"))
 }
 
-priv fn login_strip(s: State, mut v: ui.View<Msg>, aliases: f32) {
+priv fn login_choice_width(s: State, width: f32) -> f32 {
+    if s.targets.contains("claude") && s.targets.contains("codex") { (width - 5.0) * 0.5 } else { width }
+}
+
+priv fn login_strip(s: State, mut v: ui.View<Msg>, width: f32) {
     let problem = account_issue(s)
     if verifying_fork(s) { label(mut v, "access-pending", problem, 12.5, WARNING) }
     else if !problem.is_empty() {
@@ -108,8 +140,9 @@ priv fn login_strip(s: State, mut v: ui.View<Msg>, aliases: f32) {
         command_button(mut v, "resolve", "circle-alert", "$problem · Accounts",
             .Login(.Open(name)), .Plain, .Hug, 27.0)
     } else {
-        login_choice(s, mut v, "claude", aliases)
-        login_choice(s, mut v, "codex", aliases)
+        let each = login_choice_width(s, width)
+        login_choice(s, mut v, "claude", each)
+        login_choice(s, mut v, "codex", each)
     }
 }
 
@@ -140,20 +173,26 @@ priv fn enter_choice(s: State, mut v: ui.View<Msg>, room: f32) {
 
 priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
     let paid = !guest(s) && (s.targets.contains("claude") || s.targets.contains("codex"))
-    let aliases = std.num.min(137.0, std.num.max(55.0, (width - 486.0) * 0.5))
     let shared = guest(s) || !s.snapshot.grants.is_empty()
     let writable = approval_mode(s) == .Some(true)
     let compact = compact_logins(s, width)
     let separate = private_available(s) && (!paid || compact || width >= 788.0)
     let named = !paid && width >= 552.0
+    let audience = if shared { 165.0 } else if paid && !compact { 0.0 } else { 130.0 }
+    let access = if writable { 118.0 } else if s.snapshot.read_only_agents { 96.0 } else { 0.0 }
+    let extra = if !separate { 0.0 } else if named { 151.0 } else { 30.0 }
+    // Keep the audience, permissions and at least the keyboard button visible.
+    let accounts = if paid && !compact {
+        std.num.min(493.0, width - std.num.max(267.0, audience + access + extra + 52.0))
+    } else { 0.0 }
     if compact {
         v.row("logins", ui.Box { gap: 4.0, h: .Fixed(27.0), align: .Center }) { mut v =>
-            login_strip(s, mut v, std.num.max(35.0, (width - 191.0) * 0.5))
+            login_strip(s, mut v, width)
         }
     }
     v.row("route", ui.Box { gap: 5.0, h: .Fixed(27.0), align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
         if paid {
-            if !compact { login_strip(s, mut v, aliases) }
+            if !compact { login_strip(s, mut v, accounts) }
             if shared || (compact && !s.snapshot.read_only_agents) { label(mut v, "shared", audience_label(s), 12.0, MUTED) }
             if writable {
                 icon(mut v, "write", "triangle-alert", 13.0, WARNING)
@@ -201,10 +240,7 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
             label(mut v, "limit", "${s.draft.len()} / ${wire.PROMPT_LIMIT} bytes", 12.0,
                 if s.draft.len() > wire.PROMPT_LIMIT { DANGER } else { WARNING })
         } else {
-            let accounts = if paid && !compact { 219.0 + aliases * 2.0 } else { 0.0 }
-            let audience = if shared { 165.0 } else if paid && !compact { 0.0 } else { 130.0 }
-            let reserved = accounts + audience + (if writable { 118.0 } else if s.snapshot.read_only_agents { 96.0 } else { 0.0 }) + 15.0
-            let extra = if !separate { 0.0 } else if named { 151.0 } else { 30.0 }
+            let reserved = accounts + audience + access + 15.0
             enter_choice(s, mut v, width - reserved - extra - if show_saved { 101.0 } else { 0.0 })
         }
     }

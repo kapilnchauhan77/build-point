@@ -100,6 +100,25 @@ priv fn history_bottom(w: HistoryWindow, view: f32) -> f32 {
     std.num.max(view, bottom)
 }
 
+// The composer may grow or shrink before layout. Use the whole window as
+// an upper bound on the visible transcript, including when a short list
+// fills from the top. Keep the full list for centered search results.
+@derive(Copy)
+priv struct HistoryPaint {
+    top: f32
+    bottom: f32
+}
+
+priv fn history_paint(w: HistoryWindow, viewport: f32) -> HistoryPaint {
+    let bottom = std.num.max(w.height, viewport)
+    let top = if w.focus > 0.0 { 0.0 } else { bottom - viewport }
+    HistoryPaint { top, bottom }
+}
+
+priv fn paint_relative(area: HistoryPaint, y: f32) -> HistoryPaint {
+    HistoryPaint { top: area.top - y, bottom: area.bottom - y }
+}
+
 // The viewport from InputEvent.rect is the actual available height. Use
 // point deltas as supplied, including sub-point trackpad movement.
 priv fn history_shift(s: State, width: f32, view: f32, dy: f32, metrics: TextWidths = TextWidths {}) -> HistoryAnchor {
@@ -145,12 +164,16 @@ priv fn transcript(s: State, mut v: ui.View<Msg>, width: f32) {
                         action(mut v, "older", "Load older", .Fixed(112.0), .LoadEarlier, .Plain, 28.0)
                     }
                 }
+                let area = history_paint(w, viewport)
+                let y = if w.load { HISTORY_LOAD_H } else { 0.0 }
                 for j in 0..w.rows.len() {
                     let i = w.first + j
                     let id = s.snapshot.lines[i].id
+                    let visible = paint_relative(area, y)
                     v.col_at("message", id, ui.Box { h: .Fixed(w.rows[j].height) }) { mut v =>
-                        history_message(s, mut v, s.snapshot.lines[i], w.rows[j], metrics)
+                        history_message(s, mut v, s.snapshot.lines[i], w.rows[j], metrics, visible)
                     }
+                    y += w.rows[j].height
                 }
             }
         }

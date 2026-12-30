@@ -24,6 +24,9 @@ priv fn empty(s: State, mut v: ui.View<Msg>) {
             v.row("cta", ui.Box { justify: .Center }) { mut v =>
                 action(mut v, "create", "+  New thread", .Fixed(144.0), .Show(.Thread), .Primary, 40.0)
             }
+        } else if can_post(s) && local_draft_channel(s) && s.paste_after_cut && s.draft.is_empty() {
+            centered(mut v, "head", "This thread is empty", 21.0, TEXT, ui.FACE_SEMIBOLD)
+            centered(mut v, "detail", "Use ${shortcut("V")} to paste. Check before sending.", 13.0, MUTED, ui.FACE_REGULAR)
         } else if can_post(s) {
             centered(mut v, "head", "What should we work on?", 23.0, TEXT, ui.FACE_SEMIBOLD)
             centered(mut v, "detail", "Write a note or choose agents to work together.", 14.0, MUTED, ui.FACE_REGULAR)

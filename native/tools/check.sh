@@ -21,6 +21,9 @@ trap 'rm -rf -- "$scratch"' EXIT
 export BUILD_POINT_HOME="$scratch/profile"
 "${runner[@]}" --frozen lint
 "${runner[@]}" --frozen test --engine native --release --guard
+if [[ ${BUILD_POINT_TEST_OFFLINE_RENDER:-0} == 1 ]]; then
+  python3 -IB "$tools/check-blood-browser.py" "$out/build-point-snapshot"
+fi
 "$out/build-point-worker-smoke" --slow
 "$out/build-point-extensions-smoke"
 python3 -IB engine/tests/installed.py "$out"
@@ -37,11 +40,15 @@ python3 -IB mobile/tests/smoke.py "$out"
 DESTDIR="$scratch/install" bash "$tools/install.sh"
 # The desktop needs the helper beside it, with no PATH shortcut.
 staged="$scratch/install$HOME"
-[[ ! -e "$staged/.local/bin/build-point-check" && ! -L "$staged/.local/bin/build-point-check" ]]
+for private in build-point-check build-point-snapshot; do
+  [[ ! -e "$staged/.local/bin/$private" && ! -L "$staged/.local/bin/$private" ]]
+done
 if [[ $platform == linux-* ]]; then
   [[ -x "$staged/.local/opt/build-point-native/current/build-point-check" ]]
+  [[ -x "$staged/.local/opt/build-point-native/current/build-point-snapshot" ]]
 else
   [[ -x "$staged/Applications/Build Point Native.app/Contents/MacOS/build-point-check" ]]
+  [[ -x "$staged/Applications/Build Point Native.app/Contents/MacOS/build-point-snapshot" ]]
 fi
 "$scratch/install$HOME/.local/bin/build-point-native" --version
 desktop="$scratch/install$HOME/.local/bin/build-point-native"

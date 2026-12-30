@@ -1,0 +1,117 @@
+namespace studio
+
+priv fn page_control(s: State, move action: SnapshotAction) -> Msg {
+    .Snapshot { revision: s.browser_revision, action: move action }
+}
+
+priv fn preview_formats(s: State, mut v: ui.View<Msg>, width: f32) {
+    let small = width < 332.0
+    let button_width = std.num.min((width - 12.0) / 3.0, 126.0)
+    v.row("sizes", row(6.0)) { mut v =>
+        for size in ["960x600", "768x640", "390x700"] {
+            let selected = s.local_page.phase == .Ready && s.local_page.viewport == size
+            let label = if size == "390x700" { "Phone" } else if size == "768x640" { "Tablet" } else { "Desktop" }
+            let icon = if small { "" } else if size == "390x700" { "smartphone" }
+                else if size == "768x640" { "scan" } else { "monitor" }
+            let tone: Tone = if selected { .Active } else { .Plain }
+            command_button(mut v, size, icon, label, page_control(s, .Read(size.clone())), tone, .Fixed(button_width), 34.0, !selected)
+            let key = if size == "960x600" { "1" } else if size == "768x640" { "2" } else { "3" }
+            v.describe(if selected { ui.SELECTED } else { 0u8 }, "Load $label snapshot · $size · ${shortcut(key)}")
+        }
+    }
+}
+
+priv fn local_preview_offer(s: State, mut v: ui.View<Msg>, width: f32) {
+    v.col("fast", ui.Box { gap: 9.0 }) { mut v =>
+        separator(mut v, "divider")
+        v.row("label", row()) { mut v =>
+            label(mut v, "fast", "Quick preview", 14.0, TEXT, ui.FACE_SEMIBOLD)
+            badge(mut v, "engine", "Blood Browser")
+            if width > 376.0 {
+                gap(mut v, "space")
+                label(mut v, "keys", shortcut("1 / 2 / 3"), 12.0, MUTED)
+            }
+        }
+        help(mut v, "policy", "Preview one local HTML page. Inline scripts run offline. Linked files stay unloaded.")
+        preview_formats(s, mut v, width)
+    }
+}
+
+priv fn local_page_excerpt(s: State, mut v: ui.View<Msg>, width: f32) {
+    let p = s.local_page
+    if p.text.is_empty() { help(mut v, "empty", "No text found in this snapshot."); return }
+    let columns = std.num.max(12.0, (width - 32.0) / 8.3).to_u64()
+    let lines = wrap(p.text, columns, 321)
+    let overflow = lines.len() > 320
+    let caption = if p.clipped || overflow { "Untrusted page excerpt" } else { "Untrusted page text" }
+    help(mut v, "label", "$caption · Review before sharing")
+    let style = fill(mut v, CODE, 8.0)
+    v.col("excerpt", ui.Box { style, gap: 3.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        for i in 0..std.num.min(lines.len(), 320u64) {
+            let text = lines[i]
+            if text.is_empty() { v.spacer("line$i", .Fill, .Fixed(8.0)) }
+            else { label(mut v, "line$i", text, 13.5, TEXT, prompt_face(text)) }
+        }
+    }
+    if overflow { help(mut v, "long", "Open the live page to review the remaining text."); return }
+    if browser_thread(s) {
+        action(mut v, "add", "Add text to draft", .Fixed(163.0), page_control(s, .Add(columns)), .Primary, 36.0)
+        help(mut v, "warning", "The local address is hidden. Check the text itself for private information.")
+    }
+}
+
+priv fn local_preview_view(s: State, mut v: ui.View<Msg>, width: f32) {
+    let p = s.local_page
+    let busy = p.phase == .Loading
+    let small = width < 355.0
+    v.row("bar", row(6.0)) { mut v =>
+        icon_button(mut v, "address", "arrow-left", if busy { "Cancel" } else { "Edit address" },
+            page_control(s, .Address), .Plain)
+        title(mut v, "head", if small { "Preview" } else { "Blood Browser" }, 16.0)
+        gap(mut v, "space")
+        if !busy {
+            if small {
+                icon_button(mut v, "live", "globe", "Open live browser", page_control(s, .Live), .Plain)
+            } else {
+                command_button(mut v, "live", "arrow-up-right", "Open live", page_control(s, .Live), .Plain, .Hug, 32.0, true)
+            }
+        }
+    }
+    let url = fitted(mut v, p.url, width - 8.0, 12.5, ui.FACE_MEDIUM)
+    label(mut v, "location", url, 12.5, MUTED, ui.FACE_MEDIUM)
+    if busy {
+        help(mut v, "loading", "Loading ${p.viewport} snapshot…")
+        v.describe_live_polite()
+        return
+    }
+    preview_formats(s, mut v, width)
+    if p.phase == .Failed {
+        label(mut v, "problem", p.error, 13.5, WARNING)
+        v.describe_live_polite()
+        return
+    }
+    if !p.title.is_empty() {
+        let face = message_face(p.title, ui.FACE_SEMIBOLD)
+        let heading = fitted(mut v, p.title, width - 8.0, 15.0, face)
+        label(mut v, "title", heading, 15.0, TEXT, face)
+    }
+    v.row("details", row(6.0)) { mut v =>
+        label(mut v, "viewport", p.viewport, 12.5, MUTED)
+        icon_button(mut v, "refresh", "refresh-cw", "Reload snapshot · ${shortcut("R")}",
+            page_control(s, .Read(p.viewport.clone())), .Quiet)
+        gap(mut v, "space")
+        let caption = if p.show_text { "Image" } else { "Page text" }
+        command_button(mut v, "switch", if p.show_text { "monitor" } else { "file-text" }, caption,
+                       page_control(s, .ToggleText), .Plain, .Hug, 32.0, true)
+    }
+    if !s.find.is_empty() {
+        let note = if p.matched { "Found" } else if p.clipped { "No match in excerpt" } else { "No match in snapshot" }
+        let phrase = fitted(mut v, "$note · ${find_term(s.find)}", width - 8.0, 13.0, ui.FACE_MEDIUM)
+        label(mut v, "match", phrase, 13.0, if p.matched { PRIMARY } else { WARNING }, ui.FACE_MEDIUM)
+    }
+    if p.show_text { local_page_excerpt(s, mut v, width) }
+    else {
+        show_quick_image(s.local_image, mut v, width)
+        help(mut v, "note", "Snapshot only. Open live for linked assets, forms and scrolling.")
+    }
+}

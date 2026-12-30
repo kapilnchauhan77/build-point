@@ -223,6 +223,15 @@ priv struct Task {
     thread: u64
 }
 
+// Navigation can interrupt an in-flight read after advance() cleared its flag.
+// Request a fresh read. Never replay a tool that changes anything.
+priv fn resume_discovery(mut s: State, task: Task) {
+    if task.project != s.project || !local_draft_channel(s) || s.deferred_archive ||
+        (s.thread == task.thread && s.page == task.page) { return }
+    if task.op == "providers" && task.name == "worker" { s.probe = true }
+    if task.op == "accounts" && task.name == "profiles" { s.refresh_logins = true }
+}
+
 priv fn browser_thread(s: State) -> bool {
     s.page == .Browser && s.project != 0 && s.live && !s.ended && !guest(s) && s.remote.is_empty() &&
         !locked(s) && !s.nav.search && can_post(s) && s.snapshot.ok &&
@@ -248,6 +257,7 @@ priv fn browser_opened(mut s: State, task: Task, ok: bool) {
 priv fn configure(s: State, op: str) -> Task {
     let task = Task { op: op.clone(), name: "", input: "", page: s.page, project: s.project, thread: s.thread }
     match op {
+        "local-preview" => local_page_task(s, mut task),
         "suggest" => {
             task.revision = s.context_version
             if suggest_current(s, task) {

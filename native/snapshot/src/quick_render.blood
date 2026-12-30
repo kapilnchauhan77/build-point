@@ -1,0 +1,78 @@
+namespace snapshot
+
+// Read a bounded reply from the isolated, pinned Blood Browser CLI. Do not
+// send renderer diagnostics, filenames, HTML or a private URL to a thread.
+@derive(std.Json)
+priv struct LocalShot {
+    content_type: str
+    width: u64
+    height: u64
+    base64: str
+}
+
+@derive(std.Json)
+priv struct LocalOutputs {
+    screenshot: LocalShot
+    text: str
+}
+
+@derive(std.Json)
+priv struct LocalFrame {
+    url: str
+    status: u64
+    title: str = ""
+    data: LocalOutputs
+}
+
+priv fn local_request(raw: str) -> Option<wire.QuickRequest> {
+    let .Some(line) = wire.page_input_line(raw) else { return .None }
+    let .Ok(q) = try std.json.decode<wire.QuickRequest>(line) else { return .None }
+    if !wire.quick_viewport(q.viewport) { return .None }
+    let .Some(canonical) = wire.quick_address(q.url) else { return .None }
+    .Some(wire.QuickRequest { url: move canonical, viewport: q.viewport.clone() })
+}
+
+priv fn local_result(q: wire.QuickRequest, raw: str) -> Option<wire.QuickResult> {
+    if raw.len() > 4_194_304 || !wire.quick_viewport(q.viewport) { return .None }
+    let .Some(canonical) = wire.quick_address(q.url) else { return .None }
+    if canonical != q.url { return .None }
+    let .Ok(local) = try std.url.parse(q.url) else { return .None }
+    let .Ok(frame) = try std.json.decode<LocalFrame>(raw) else { return .None }
+    if frame.status != 200 || !frame.url.starts_with("file:///") || !frame.url.ends_with("/preview.html") ||
+        frame.url.contains("?") || frame.url.contains("#") { return .None }
+    let shot = frame.data.screenshot
+    if shot.content_type != "image/png" || "${shot.width}x${shot.height}" != q.viewport ||
+        shot.base64.is_empty() || shot.base64.len() > 3_145_728 { return .None }
+    let text = frame.data.text.trim()
+    let end = std.text.floor_char_boundary(text, std.num.min(text.len(), wire.PAGE_TEXT_LIMIT))
+    let excerpt = text[0..end]
+    if !wire.quick_excerpt(excerpt) { return .None }
+    let title = if frame.title.len() <= 160 && wire.valid_page_term(frame.title) {
+        wire.clean_title(local, frame.title)
+    } else { "" }
+    .Some(wire.QuickResult { ok: true, title: move title, url: move canonical, viewport: q.viewport.clone(),
+        body: excerpt.clone(), clipped: end < text.len(), image: shot.base64.clone() })
+}
+
+priv fn local_failure(reason: str) -> wire.QuickResult { wire.QuickResult { error: reason.clone() } }
+
+priv fn render_local() -> wire.QuickResult
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let .Ok(bytes) = try std.sys.Stdio.read_all_bytes(wire.SOURCE_INPUT_LIMIT) else { return local_failure("address") }
+    let .Ok(line) = try bytes.to_str() else { return local_failure("address") }
+    let .Some(q) = local_request(line) else { return local_failure("address") }
+    let .Some(html) = quick_fetch(q.url) else { return local_failure("fetch") }
+    let .Some(raw) = offline_render(html, q.viewport) else { return local_failure("engine") }
+    let .Some(result) = local_result(q, raw) else { return local_failure("output") }
+    result
+}
+
+priv fn quick_cli() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let result = render_local()
+    let body = std.json.encode(result)
+    if body.len() >= 4_194_304 { return 1 }
+    std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$body\n").view_of()) catch {
+        std.sys.IoError { .. } => return 1,
+    }
+    0
+}

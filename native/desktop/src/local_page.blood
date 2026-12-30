@@ -1,0 +1,140 @@
+namespace studio
+
+priv enum SnapshotAction { Read { viewport: str }, Address, ToggleText, Add { columns: u64 }, Live }
+
+@derive(Copy, Eq)
+priv enum SnapshotPhase { Empty, Loading, Ready, Failed }
+
+priv struct PageSnapshot {
+    phase: SnapshotPhase = .Empty
+    owner: str = ""
+    thread: u64 = 0
+    project: u64 = 0
+    viewport: str = ""
+    url: str = ""
+    title: str = ""
+    text: str = ""
+    clipped: bool = false
+    matched: bool = false
+    show_text: bool = false
+    error: str = ""
+}
+
+priv fn preview_host(s: State) -> bool {
+    s.page == .Browser && local_draft_channel(s) && !s.deferred_archive && s.aux.peer.is_empty() &&
+        s.sources.len() <= 1 && !s.me.is_empty()
+}
+
+priv fn preview_scope(s: State) -> bool {
+    let p = s.local_page
+    preview_host(s) && p.phase != .Empty && p.owner == s.me && p.project == s.project &&
+        p.thread == s.thread && wire.quick_viewport(p.viewport) &&
+        wire.quick_address(s.url) == .Some(p.url.clone())
+}
+
+priv fn clear_local_page(mut s: State) {
+    if s.aux.queued == "local-preview" { s.aux.queued = "" }
+    s.local_page = PageSnapshot {}
+    s.browser_revision += 1
+}
+
+priv fn launch_local_page(mut s: State, viewport: str) {
+    if !wire.quick_viewport(viewport) || s.local_page.phase == .Loading { return }
+    let .Some(url) = wire.quick_address(s.url) else { return }
+    if s.aux.running || !s.aux.queued.is_empty() || locked(s) {
+        s.notice = "Finish the current action before loading a preview."
+        return
+    }
+    if !s.find.is_empty() && find_term(s.find).is_empty() { s.notice = FIND_LIMIT; return }
+    clear_local_page(mut s)
+    s.local_page = PageSnapshot { phase: .Loading, url: move url, owner: s.me.clone(), thread: s.thread,
+        project: s.project, viewport: viewport.clone() }
+    s.notice = ""
+    s.aux.queued = "local-preview"
+}
+
+priv fn snapshot_action(mut s: State, revision: u64, move action: SnapshotAction) {
+    if !preview_host(s) || revision != s.browser_revision || s.nav.search || exit_open(s) { return }
+    if action is .Read { viewport } { launch_local_page(mut s, viewport); return }
+    if !preview_scope(s) { return }
+    match action {
+        .Address => { clear_local_page(mut s); s.notice = "" },
+        .Live => if s.local_page.phase != .Loading { tool(mut s, "open") },
+        .ToggleText => if s.local_page.phase == .Ready {
+            s.local_page.show_text = !s.local_page.show_text
+        },
+        .Add { columns } => {
+            if s.local_page.phase != .Ready || !s.local_page.show_text || s.local_page.text.is_empty() ||
+                !browser_thread(s) || s.aux.running || !s.aux.queued.is_empty() || s.loading_logins ||
+                s.editor.issue != .None || !s.editor.marked.is_empty() { return }
+            if columns < 12 || columns > 120 || wrap(s.local_page.text, columns, 321).len() > 320 { return }
+            // The handle, file URL and original loopback location stay on this
+            // machine. Only the text the owner just reviewed enters the draft.
+            let title = if s.local_page.clipped { "Local preview · excerpt" } else { "Local preview" }
+            let reply = ToolReply { ok: true, title, url: "Local page (address hidden)", selection: s.local_page.text.clone() }
+            browser_context(mut s, reply)
+        },
+        _ => {},
+    }
+}
+
+priv fn local_page_task(s: State, mut task: Task) {
+    if !preview_scope(s) || s.local_page.phase != .Loading { return }
+    task.browser_owner = s.me.clone()
+    task.revision = s.browser_revision
+    task.name = "snapshot"
+    task.args = ["--quick-stdin"]
+    task.budget = 9
+    task.input = std.json.encode(wire.QuickRequest {
+        url: s.local_page.url.clone(), viewport: s.local_page.viewport.clone() })
+}
+
+priv fn current_local_page(s: State, task: Task) -> bool {
+    task.op == "local-preview" && task.page == .Browser && task.name == "snapshot" &&
+        s.browser_revision == task.revision && s.me == task.browser_owner && task.thread == s.thread &&
+        s.project == task.project && s.local_page.phase == .Loading && preview_scope(s)
+}
+
+priv fn local_page_error(mut s: State, task: Task, reason: str) {
+    if !current_local_page(s, task) { return }
+    s.local_page.phase = .Failed
+    s.local_page.error = match reason {
+        "fetch" => "Couldn’t load the page. Check the server and use HTML under 512 KiB without redirects.",
+        "engine" => "Blood Browser or its sandbox is unavailable. Check the optional engine installation.",
+        "output" => "The page didn’t return a usable snapshot. Open the live page to inspect it.",
+        _ => "Preview failed or timed out. You can retry or open the live page.",
+    }
+}
+
+priv fn local_page_metadata(s: State, reply: wire.QuickResult) -> bool {
+    reply.ok && reply.error.is_empty() && reply.url == s.local_page.url && reply.viewport == s.local_page.viewport &&
+        reply.title.len() <= 160 && (reply.title.is_empty() || wire.valid_page_term(reply.title)) &&
+        wire.quick_excerpt(reply.body) && !reply.image.is_empty() && reply.image.len() <= QUICK_IMAGE_LIMIT
+}
+
+priv fn accept_local_text(mut s: State, reply: wire.QuickResult) {
+    s.local_page.phase = .Ready
+    s.local_page.title = reply.title.clone()
+    s.local_page.text = reply.body.clone()
+    s.local_page.clipped = reply.clipped
+    let term = find_term(s.find)
+    s.local_page.matched = !term.is_empty() && wire.first_literal(reply.body, wire.literal(term)).is_some()
+}
+
+priv fn finish_local_page(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, task: Task, raw: str)
+    needs { ui.WindowHost } {
+    if !current_local_page(s, task) { return }
+    let .Ok(reply) = try std.json.decode<wire.QuickResult>(raw) else {
+        local_page_error(mut s, task, "output")
+        return
+    }
+    if !local_page_metadata(s, reply) {
+        local_page_error(mut s, task, reply.error)
+        return
+    }
+    if !load_quick_image(mut r, mut s.local_image, reply.image, reply.viewport) {
+        local_page_error(mut s, task, "output")
+        return
+    }
+    accept_local_text(mut s, reply)
+}

@@ -63,6 +63,25 @@ After a page loads, choose **Find** or press Ctrl+F on Linux or Command+F on mac
 
 Ordinary Find searches the loaded page locally. Only an explicitly kept page check includes its phrase in the draft. **Done**, Escape and navigation clear the query. Any references you already kept stay in the list.
 
+## Quick preview with Blood Browser
+
+Open **Browser** as the local owner. Enter a page such as `http://localhost:5173/report`. Under **Quick preview**, choose **Desktop**, **Tablet** or **Phone**. This requires the [optional engine](../INSTALL.md#blood-browser). Typing or pasting an address makes no request. Pressing Enter keeps the usual live browser behavior.
+
+| Snapshot | Size in pixels | Linux | macOS |
+| --- | --- | --- | --- |
+| Desktop | 960 × 600 | Ctrl+1 | Command+1 |
+| Tablet | 768 × 640 | Ctrl+2 | Command+2 |
+| Phone | 390 × 700 | Ctrl+3 | Command+3 |
+| Refresh the current size | Same size | Ctrl+R | Command+R |
+
+Each size selection or refresh requests one fresh page. **Page text** shows the first 4,096 bytes of rendered text, ending at a character boundary. **Find on page** checks only this excerpt. In a thread, **Add text to draft** quotes the reviewed text and opens the message preview. The address and image stay out of the reference. Inspect the text itself for private details, including any links the page displays. Escape returns to the address.
+
+Quick preview accepts HTTP on `localhost` or `127.0.0.1` at ports 1024–65535. Both use IPv4 loopback. Use simple paths without credentials, hidden files, encoded characters, query strings or fragments. The server must return HTTP 200 and UTF-8 `text/html` up to 512 KiB. Redirects and compressed bodies are rejected.
+
+The separate `build-point-snapshot` helper fetches the document without browser cookies or proxy settings. It verifies the installed [Blood Browser](https://github.com/context-dot-dev/blood-browser) binary on every request, then renders the document offline. Inline scripts and styles can run. Linked resources, API calls, cookies, active controls and scrolling need **Open live**. Use that option for pages that depend on a development bundle. The phone and tablet sizes preview a layout. They do not emulate an operating system.
+
+Linux passes the page through a pipe into a read-only bubblewrap sandbox. macOS uses a private temporary folder and a sandbox profile that allows the selected page and system resources. A forced kill or power failure can leave a private temporary file on macOS. A missing sandbox, timeout or failed integrity check stops the snapshot. Build Point never retries the address through the live browser automatically.
+
 ## Preview a page size
 
 Open a page and use **Preview** to check how it fits at different widths. **Desktop** fills the available window. **Tablet** starts at 768 × 1024 and **Phone** at 390 × 844. **Rotate** swaps the selected width and height. Choosing a different fixed size starts in portrait again.

@@ -269,6 +269,14 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
         if s.expanded_draft && !draft_finding(s) && !context_open(s) { v.key(.Escape, ui.Mods {}, .ExpandDraft) }
     }
     if guest(s) { return }
+    if preview_host(s) && wire.quick_address(s.url).is_some() && s.local_page.phase != .Loading {
+        v.key(.Char('1'), mods, page_control(s, .Read("960x600")))
+        v.key(.Char('2'), mods, page_control(s, .Read("768x640")))
+        v.key(.Char('3'), mods, page_control(s, .Read("390x700")))
+        if preview_scope(s) {
+            v.key(.Char('r'), mods, page_control(s, .Read(s.local_page.viewport.clone())))
+        }
+    }
     if s.page == .Messages {
         v.key(.Down, ui.Mods {}, .Search(.Move(true)))
         v.key(.Up, ui.Mods {}, .Search(.Move(false)))

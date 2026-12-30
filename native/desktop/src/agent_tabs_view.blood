@@ -5,55 +5,80 @@ priv fn tab_delivery_hint(s: State, name: str, id: u64) -> str {
     if s.targets.is_empty() { "Note only" } else { "See agents" }
 }
 
-// The two targets stay in the same order, outside the scrolling tree.
-// The full thread name and Share button remain in the regular list.
-priv fn agent_tab_view(s: State, mut v: ui.View<Msg>, name: str, width: f32, key: str) {
+// Keep these in the same order as the keyboard shortcuts. Protect the
+// writing area in short windows and give Find the whole transcript.
+priv fn tabs_by_thread(s: State, height: f32) -> bool {
+    s.page == .Chat && s.thread != 0 && height >= 590.0 && !s.expanded_draft &&
+        !s.lookup.open && agent_tab_scope(s)
+}
+
+// Mirror the local conversation heading after a confirmed first post.
+// Never use a private draft preview for the label or a navigation target.
+priv fn tab_subject(s: State, id: u64, title: str) -> str {
+    if id == 0 || s.side_labels.is_empty() || s.page != .Chat { return title.clone() }
+    for t in s.catalog.threads {
+        if t.project == s.project && t.id == id && t.title == title {
+            let first = confirmed_subject(s, t)
+            if !first.is_empty() { return first }
+            break
+        }
+    }
+    title.clone()
+}
+
+priv fn agent_tab_view(s: State, mut v: ui.View<Msg>, name: str, width: f32, key: str, rail: bool) {
     let id = agent_tab_id(s, name)
     let delivery = tab_delivery_hint(s, name, id)
     let chosen = id != 0 && id == s.thread && s.page == .Chat && delivery.is_empty()
     let caption = agent_label(name)
     let alias = tab_login(s, name)
     let login = if alias.is_empty() { "Default" } else { "@$alias" }
-    let compact = v.height() < 645.0
     let create = "New $caption thread · $login"
     let project = project_name(s, s.project)
     let thread = if id == 0 { "New thread" } else { thread_name(s, id) }
-    let hot = hovered(mut v, name)
     let tone: Tone = if chosen { .Active } else { .Plain }
     let style = button_style(mut v, tone, !chosen)
-    let label_width = width - (if id == 0 { 12.0 } else { 31.0 })
-    let title = if !delivery.is_empty() { delivery.clone() } else if hot { shortcut(key) } else { thread.clone() }
+    let plus = if rail { 24.0 } else { 28.0 }
+    let pad = if rail { 5.0 } else { 9.0 }
+    let mark = if rail { 13.0 } else { 15.0 }
+    let show_key = !rail && width >= 290.0
+    let with_title = !rail && width >= 134.0
+    let show_name = !with_title || id == 0 || width >= 192.0
+    let provider = if id == 0 && with_title { "New $caption" } else { caption.clone() }
+    let label_w = if show_name { 5.0 + v.measure_text(provider, ui.Font.sized(12.5, ui.FACE_SEMIBOLD)) } else { 0.0 }
+    let keys = shortcut(key)
+    let key_w = if show_key { v.measure_text(keys, ui.Font.sized(11.0, ui.FACE_MEDIUM)) + 10.0 } else { 0.0 }
+    let title = if !delivery.is_empty() { delivery.clone() } else { tab_subject(s, id, thread) }
     let face = message_face(title, ui.FACE_REGULAR)
-    let hint = fitted(mut v, title, label_width, 11.5, face)
-    let height = if compact { 35.0 } else { 50.0 }
-    v.row(name, ui.Box { style, w: .Fixed(width), h: .Fixed(height), align: .Center }) { mut v =>
-        v.col("open", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets.xy(6.0, 0.0),
-            justify: .Center }) { mut v =>
-            v.row("label", ui.Box { align: .Center, gap: 4.0, h: .Fixed(17.0) }) { mut v =>
-                icon(mut v, "mark", agent_icon(name), 13.0, agent_color(name))
-                label(mut v, "provider", caption, 12.5, foreground(tone), ui.FACE_SEMIBOLD)
-                if id == 0 {
-                    gap(mut v, "stretch")
-                    icon(mut v, "new", "plus", 13.0, MUTED)
-                }
+    let room = width - 2.0 * pad - mark - label_w - key_w - plus - 16.0
+    let hint = if id != 0 && with_title { fitted(mut v, title, room, 12.5, face) } else { "" }
+    v.row(name, ui.Box { style, w: .Fixed(width), h: .Fixed(33.0), align: .Center }) { mut v =>
+        v.row("open", ui.Box { w: .Fill, h: .Fill, gap: 5.0, pad: ui.Insets.xy(pad, 0.0),
+            align: .Center }) { mut v =>
+            icon(mut v, "mark", agent_icon(name), mark, agent_color(name))
+            if show_name { label(mut v, "provider", provider, 12.5, foreground(tone), ui.FACE_SEMIBOLD) }
+            if !hint.is_empty() {
+                let ink = if !delivery.is_empty() { WARNING } else if chosen { PRIMARY } else { MUTED }
+                label(mut v, "thread", hint, 12.5, ink, face)
             }
-            let ink = if !delivery.is_empty() { WARNING } else if chosen { PRIMARY } else { MUTED }
-            if !compact { label(mut v, "thread", hint, 11.5, ink, face) }
+            gap(mut v, "stretch")
+            if show_key { label(mut v, "shortcut", keys, 11.0, if chosen { PRIMARY } else { SUBTLE }, ui.FACE_MEDIUM) }
+            if id == 0 { icon(mut v, "new", "plus", 14.0, MUTED) }
         }
         let action = if id == 0 { create.clone() } else { "Open $caption thread · $thread" }
         let detail = if delivery.is_empty() { "" } else { " · $delivery" }
-        click(mut v, "$action · $project · ${shortcut(key)}$detail", agent_tab_action(s, name), chosen)
+        click(mut v, "$action · $project · $keys$detail", agent_tab_action(s, name), chosen)
         if id != 0 {
             icon_button(mut v, "new", "plus", "$create · $project", agent_tab_action(s, name, true),
-                .Quiet, 23.0, 13.0)
+                .Quiet, plus, 14.0)
         }
     }
 }
 
-priv fn agent_tabs_view(s: State, mut v: ui.View<Msg>, width: f32) {
+priv fn agent_tabs_view(s: State, mut v: ui.View<Msg>, width: f32, rail: bool = true) {
     let half = (width - 6.0) / 2.0
-    v.row("agent-tabs", ui.Box { gap: 6.0, align: .Center, h: .Hug }) { mut v =>
-        agent_tab_view(s, mut v, "claude", half, "1")
-        agent_tab_view(s, mut v, "codex", half, "2")
+    v.row("agent-tabs", ui.Box { w: .Fixed(width), gap: 6.0, align: .Center, h: .Hug }) { mut v =>
+        agent_tab_view(s, mut v, "claude", half, "1", rail)
+        agent_tab_view(s, mut v, "codex", half, "2", rail)
     }
 }

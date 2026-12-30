@@ -1,0 +1,39 @@
+namespace snapshot
+
+test "quick preview • only one authorized local address and a known viewport are accepted" {
+    let q = wire.QuickRequest { url: "http://localhost:8391/test", viewport: "390x700" }
+    let line = std.json.encode(q)
+    let .Some(good) = local_request("$line\n") else { assert false; return }
+    assert good.url == "http://127.0.0.1:8391/test" && good.viewport == q.viewport
+    assert local_request("$line\n$line").is_none()
+    q.url = "http://example.org:8391"
+    assert local_request(std.json.encode(q)).is_none()
+    q.url = good.url.clone()
+    q.viewport = "960x600 --help"
+    assert local_request(std.json.encode(q)).is_none()
+}
+
+test "quick preview • preserve Unicode and drop uncontrolled metadata and private titles" {
+    let q = wire.QuickRequest { url: "http://127.0.0.1:8234/", viewport: "960x600" }
+    let f = LocalFrame { url: "file:///preview.html", status: 200, title: "Build results",
+        data: LocalOutputs { screenshot: LocalShot { content_type: "image/png", width: 960,
+            height: 600, base64: "sample" }, text: "One\nTwo" } }
+    let .Some(a) = local_result(q, std.json.encode(f)) else { assert false; return }
+    assert a.ok && !a.clipped && a.title == "Build results" && a.body == "One\nTwo" && a.url == q.url
+    f.title = "http://127.0.0.1:8234/"
+    f.data.text = "é".repeat(2047)
+    f.data.text.push("語")
+    let .Some(b) = local_result(q, std.json.encode(f)) else { assert false; return }
+    assert b.ok && b.title.is_empty() && b.clipped && b.body.len() == 4094
+    f.data.text = "before\u{202e}after"
+    assert local_result(q, std.json.encode(f)).is_none()
+    f.data.text = ""
+    f.data.screenshot.width = 961
+    assert local_result(q, std.json.encode(f)).is_none()
+    f.data.screenshot.width = 960
+    f.url = "https://example.org/preview.html"
+    assert local_result(q, std.json.encode(f)).is_none()
+    f.url = "file:///preview.html"
+    f.status = 302
+    assert local_result(q, std.json.encode(f)).is_none()
+}

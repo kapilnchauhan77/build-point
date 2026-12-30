@@ -36,6 +36,21 @@ Repeat the build and install commands to update. Installation uses the local bui
 
 ## Optional tools
 
+### Blood Browser
+
+Use [Quick preview](browser/README.md#quick-preview-with-blood-browser) for self-contained pages on a local development server. The live WebKit window works independently. This optional install downloads [Blood Browser 0.1.12](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.12) and verifies both the archive and the executable. The project’s [license](https://github.com/context-dot-dev/blood-browser/blob/v0.1.12/LICENSE) and [security notes](https://github.com/context-dot-dev/blood-browser/blob/v0.1.12/SECURITY.md) apply.
+
+Use Apple silicon macOS with `sandbox-exec` or x86-64 Linux with AVX2, user namespaces, `prlimit` and bubblewrap with `--disable-userns`. Both need system curl 7.83 or newer. From the repository root, after building, run
+
+```sh
+bash native/tools/install-blood-browser.sh
+python3 -IB native/tools/check-blood-browser.py dist/native/build-point-snapshot
+```
+
+The check starts a temporary loopback server, verifies all three screenshots and checks that linked resources and redirects stay unloaded. Set `BP_BROWSER_ARCHIVE` to the matching upstream `.gz` for an offline installation. The helper looks only for `~/.local/share/build-point-native/engines/blood-browser-0.1.12`. To uninstall the engine, remove that one file. If the helper is unavailable, use **Open browser**.
+
+### Other tools
+
 When joining a thread on a nearby computer or checking its fleet, macOS may ask for Local Network access. Grant it to Build Point Native only if you intend to use those features. If terminal SSH works and the app cannot connect, check **System Settings → Privacy & Security → Local Network**, then try **Join shared thread → Check access** again. [Apple explains how to manage this setting](https://support.apple.com/guide/mac-help/mchla4f49138/mac). [Phone access](mobile/README.md) also requires an SSH server that permits local port forwarding to the mobile service.
 
 Wayland actions use `slurp` and `grim` for region capture, `wtype` for typing and `espeak-ng` or `espeak` for speech. macOS uses system tools and may require Screen Recording, microphone or Accessibility access. The project shortcuts launch a system terminal or file manager in the selected folder. These actions require a local owner click.

@@ -1,0 +1,75 @@
+namespace studio
+
+test "composer logins • one provider gets the full compact row, including with a local agent" {
+    provide { ui.WindowHost } {
+        let v = ui.View.empty<Msg>(390.0, 700.0)
+        let s = State { targets: ["codex", "review"], codex: "build-team-b" }
+        let width = panel_width(.Chat, 390.0)
+        let font = ui.Font.sized(12.5, ui.FACE_MEDIUM)
+        assert compact_logins(s, width) && login_choice_width(s, width) == width
+        let room = login_choice_width(s, width) - 46.0 - v.measure_text("Codex   ", font)
+        assert fitted_login(mut v, active_alias(s, "codex"), room) == "@build-team-b"
+        s.targets = ["claude", "navigator"]
+        assert login_choice_width(s, width) == width
+        s.targets.push("codex")
+        assert login_choice_width(s, width) * 2.0 + 5.0 == width
+        assert login_choice_width(s, 450.0) < 225.0
+    }
+}
+
+test "composer logins • clipping keeps the distinguishing ending and fits the medium face" {
+    provide { ui.WindowHost } {
+        let v = ui.View.empty<Msg>(390.0, 700.0)
+        let font = ui.Font.sized(12.5, ui.FACE_MEDIUM)
+        let room = v.measure_text("@build…-b", font) + 0.1
+        for tail in ["-a", "-b", "_2"] {
+            let shown = fitted_login(mut v, "@build-team$tail", room)
+            assert shown.starts_with("@build") && shown.contains("…") && shown.ends_with(tail)
+            assert v.measure_text(shown, font) <= room
+        }
+        assert fitted_login(mut v, "Default", room) == "Default"
+        assert fitted_login(mut v, "@build-team-b", 0.0).is_empty()
+        let tiny = v.measure_text("@b…b", font) + 0.1
+        assert fitted_login(mut v, "@build-team-b", tiny) == "@b…b"
+    }
+}
+
+priv fn recipient_alias_draw(s: State, mut v: ui.View<Msg>) {
+    let width = v.width()
+    v.col("delivery", ui.Box { gap: 3.0 }) { mut v => delivery(s, mut v, width) }
+}
+
+test "composer logins • long single and paired aliases leave the audience, access and keyboard controls visible" {
+    provide { ui.WindowHost } {
+        let prefix = "W".repeat(46)
+        for width in [358.0f32, 439.0, 576.0, 577.0, 635.0, 788.0, 941.0] {
+            for pair in [false, true] {
+                let s = State { project: 8, thread: 4, targets: ["codex"], claude: "$prefix-a", codex: "$prefix-b",
+                    accounts: ["claude/$prefix-a", "codex/$prefix-b"] }
+                s.catalog.projects = [wire.Project { id: 8, write: true }]
+                s.snapshot = wire.Response { ok: true, project: 8, thread: 4, grants: [wire.Grant { id: 5 }] }
+                if pair { s.targets.push("claude") }
+                let scene = ui.Scene.open<Msg>(128, width, 150.0)
+                let shell = ui.Window.headless(.Dark)
+                scene.prefer(.Instant)
+                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, recipient_alias_draw)
+                let root = ui.key("delivery")
+                let route = root.child("route")
+                let row = if compact_logins(s, width) { root.child("logins") } else { route }
+                let .Some(codex) = scene.rect_of(row.child("codex")) else { assert false; return }
+                let .Some(label) = scene.rect_of(row.child("codex").child("label")) else { assert false; return }
+                let .Some(scope) = scene.rect_of(route.child("scope")) else { assert false; return }
+                let .Some(shared) = scene.rect_of(route.child("shared")) else { assert false; return }
+                let .Some(enter) = scene.rect_of(route.child("enter")) else { assert false; return }
+                assert codex.x >= 0.0 && codex.right() <= width && label.right() <= codex.right() && label.h <= codex.h
+                assert shared.right() <= scope.x && scope.right() <= enter.x && enter.right() <= width
+                if compact_logins(s, width) { assert codex.bottom() <= shared.y }
+                else { assert codex.right() <= shared.x }
+                if pair {
+                    let .Some(claude) = scene.rect_of(row.child("claude")) else { assert false; return }
+                    assert claude.x >= 0.0 && claude.right() <= codex.x
+                } else { assert scene.rect_of(row.child("claude")) is .None }
+            }
+        }
+    }
+}

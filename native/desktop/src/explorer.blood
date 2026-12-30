@@ -1,5 +1,14 @@
 namespace studio
 
+// Keep no request payload or file authority. A retry rebuilds the current
+// listing from the active filter, with the same page and Find uses preference.
+priv struct ListingRetry {
+    thread: u64
+    start: u64
+    other: bool
+    error: str
+}
+
 // Project files exist only on the owner's machine. The selection is always
 // a row in the last accepted listing, never a path supplied by an agent.
 priv struct Explorer {
@@ -17,6 +26,7 @@ priv struct Explorer {
     start: u64 = 1
     cursor: u64 = 0
     queued: wire.ProjectRequest = wire.ProjectRequest {}
+    retry_list: Option<ListingRetry> = .None
     retry_group: Option<ReviewRetry> = .None
     waiting: bool = false
     refresh: bool = false
@@ -26,6 +36,7 @@ priv struct Explorer {
 priv enum FileAction {
     ReviewAll { stamp: u64 }
     ScanAgain { stamp: u64 }
+    RetryListing { stamp: u64 }
     SingleDiff { serial: u64, index: u64 }
     FindUses { pick: UseSelection }
     Search, MatchCase, PathFilter { text: str }
@@ -53,6 +64,7 @@ priv fn stop_browse(mut s: State) {
     if s.aux.queued == "browse" { s.aux.queued = "" }
     s.file_stamp += 1
     s.files.queued = wire.ProjectRequest {}
+    s.files.retry_list = .None
     s.files.retry_group = .None
     s.files.waiting = false
     s.files.prefer_other_file = false
@@ -93,6 +105,13 @@ priv fn partial_listing(files: Explorer) -> bool {
     !files.searching && files.data.ok && files.data.partial && (!files.changes || files.data.git)
 }
 
+priv fn can_retry_listing(s: State) -> bool {
+    let .Some(retry) = s.files.retry_list else { return false }
+    s.page == .Files && file_scope(s) && local_project_labels(s) && !s.deferred_archive &&
+        retry.thread == s.thread && !s.files.waiting && s.files.queued.op.is_empty() &&
+        !s.aux.running && s.aux.queued.is_empty() && s.resume_after.is_none()
+}
+
 // Retry only a listing or the grouped comparison that came back empty.
 // Never replay an arbitrary helper request or open a row on its arrival.
 priv fn can_scan_again(s: State) -> bool {
@@ -103,7 +122,7 @@ priv fn can_scan_again(s: State) -> bool {
         if s.page == .Files { return can_review_files(s) }
         return s.files.changes && !has_reference(s) && multi_diff(s.reader) && reader_allowed(s, s.serial)
     }
-    s.page == .Files && partial_listing(s.files)
+    s.page == .Files && s.files.retry_list.is_none() && partial_listing(s.files)
 }
 
 priv fn open_file_row(mut s: State, slot: u64, stamp: u64) {
@@ -129,6 +148,15 @@ priv fn open_file_row(mut s: State, slot: u64, stamp: u64) {
 
 priv fn file_action(mut s: State, move action: FileAction, mut cmds: ui.Cmds<Msg>) {
     if !file_scope(s) { return }
+    if action is .RetryListing { stamp } {
+        if stamp != s.file_stamp || !can_retry_listing(s) { return }
+        let .Some(retry) = s.files.retry_list else { return }
+        let start = retry.start
+        let other = retry.other && has_reference(s)
+        load_files(mut s, start)
+        if other && s.files.queued.op == "search" { s.files.prefer_other_file = true }
+        return
+    }
     if action is .ScanAgain { stamp } {
         if stamp != s.file_stamp || !can_scan_again(s) { return }
         s.files.open_after = 0
@@ -243,8 +271,25 @@ priv fn reader_followup(s: State, task: Task, previous: u64) -> Option<Msg> {
     .Some(.Browse(.Focus))
 }
 
-priv fn browse_failed(mut s: State, task: Task) {
+// Keep a failed listing below its controls. Retain only results for the
+// same query, and never carry an earlier Enter through an explicit retry.
+priv fn fail_listing(mut s: State, error: str) -> bool {
+    let q = s.files.queued
+    if s.page != .Files || (q.op != "tree" && q.op != "status" && q.op != "search") { return false }
+    let issue = if error.is_empty() { "Couldn’t read the project." } else { error.clone() }
+    let retry = ListingRetry { thread: s.thread, start: q.start, other: s.files.prefer_other_file, error: move issue }
+    let local = !s.files.searching && s.files.query.is_empty() && s.files.start == 1 &&
+        s.files.data.ok && !s.files.data.partial && s.files.data.next == 0
+    if q.query != s.files.query && !local { s.files.data = wire.ProjectResponse {} }
+    stop_browse(mut s)
+    s.files.open_after = 0
+    s.files.retry_list = .Some(move retry)
+    true
+}
+
+priv fn browse_failed(mut s: State, task: Task, error: str = "") {
     if !current_browse(s, task) { return }
+    if fail_listing(mut s, error) { return }
     let writing = saving_file(s)
     let recall = s.files.recall
     s.resume_after = .None
@@ -260,6 +305,7 @@ priv fn browse_reply(mut s: State, task: Task, raw: str) {
         browse_failed(mut s, task)
         return
     }
+    if !data.ok && fail_listing(mut s, data.error) { return }
     let q = s.files.queued.clone()
     let other = s.files.prefer_other_file && has_reference(s)
     let recall = s.files.recall

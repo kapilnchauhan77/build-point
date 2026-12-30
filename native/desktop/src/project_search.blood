@@ -107,6 +107,7 @@ priv fn project_search_view(s: State, mut v: ui.View<Msg>, width: f32) {
     let n = data.matches.len()
     let any = !files.filter.trim().is_empty()
     v.row("heading", ui.Box { h: .Fixed(30.0), align: .Center, gap: 7.0 }) { mut v =>
+        if listing_issue(s, mut v, width, n > 0) { return }
         let range = if files.start > 1 || data.next > 0 { "${files.start}–${files.start + n - 1} of " } else { "" }
         let found = if data.total == 1 { "1 match" } else { "$range${data.total} matches" }
         let status = if busy { "Searching…" } else if !any { "Search visible text files" } else { found }
@@ -122,6 +123,7 @@ priv fn project_search_view(s: State, mut v: ui.View<Msg>, width: f32) {
         if n != 0 { label(mut v, "keys", "↑ ↓ to select    Enter to open", 12.5, SUBTLE) }
     }
     if n == 0 {
+        if files.retry_list.is_some() { return }
         if !busy {
             v.col("empty", ui.Box { h: .Fill, gap: 10.0, justify: .Center, align: .Center }) { mut v =>
                 icon(mut v, "glass", "search", 25.0, MUTED)

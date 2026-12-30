@@ -63,11 +63,28 @@ priv fn scan_again_button(mut v: ui.View<Msg>, stamp: u64, compact: bool = false
 }
 
 priv fn empty_listing(files: Explorer) -> str {
-    if !files.data.ok { return "No files to show" }
+    if !files.data.ok { return "Files unavailable" }
     if files.changes && !files.data.git { return "Git changes unavailable" }
     if partial_listing(files) { return "Scan incomplete" }
     if !files.filter.is_empty() { return "No matches" }
     if files.changes { "No changes" } else { "No visible files" }
+}
+
+// Keep tabs and inputs at their normal positions during a failed read.
+// A previously loaded page may still be useful, but its count is stale.
+priv fn listing_issue(s: State, mut v: ui.View<Msg>, width: f32, previous: bool) -> bool {
+    let .Some(retry) = s.files.retry_list else { return false }
+    let message = if previous { "Previous results · ${retry.error}" } else { retry.error.clone() }
+    let text = fitted(mut v, message, width - 108.0, 12.5)
+    label(mut v, "issue", text, 12.5, WARNING)
+    v.describe(0u8, message)
+    v.describe_live_polite()
+    gap(mut v, "space")
+    if can_retry_listing(s) {
+        command_button(mut v, "retry", "refresh-cw", "Retry", .Browse(.RetryListing(s.file_stamp)), .Plain, .Hug, 28.0, true)
+        v.on_key(.Enter, ui.Mods {}, .Browse(.RetryListing(s.file_stamp)))
+    }
+    true
 }
 
 priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
@@ -102,7 +119,7 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
         if changed && data.git && width > 510.0 {
             let branch = fitted(mut v, data.branch, width - 543.0, 13.0, ui.FACE_MEDIUM)
             if !branch.is_empty() { label(mut v, "branch", branch, 13.0, MUTED, ui.FACE_MEDIUM) }
-            if !partial {
+            if !partial && files.retry_list.is_none() {
                 label(mut v, "added", "+$added", 13.0, PRIMARY, ui.FACE_MONO)
                 label(mut v, "removed", "−$removed", 13.0, DANGER, ui.FACE_MONO)
             }
@@ -136,8 +153,10 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
     } else if !data.note.is_empty() { help(mut v, "note", data.note) }
     let paged = data.next > 0 || files.start > 1
     v.row("summary", ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0 }) { mut v =>
+        if listing_issue(s, mut v, width, n > 0) { return }
         let count = if total == 1 { "1 file" } else { "$total files" }
         let status = if loading { "Reading project…" }
+            else if !data.ok { "Files not loaded" }
             else if partial && n == 0 { "Partial results" }
             else if paged && n > 0 { "${files.start}–${files.start + n - 1} of $count" }
             else if partial { "$count found" }
@@ -190,6 +209,7 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
         }
     }
     if n == 0 {
+        if files.retry_list.is_some() { return }
         v.col("empty", ui.Box { h: .Fill, gap: 11.0, align: .Center, justify: .Center }) { mut v =>
             if !loading {
                 let filtered = !files.filter.is_empty()
@@ -197,7 +217,7 @@ priv fn explorer_view(s: State, mut v: ui.View<Msg>, width: f32) {
                 title(mut v, "heading", empty_listing(files), 17.0)
                 if filtered {
                     command_button(mut v, "clear", "x", "Clear filter", .Browse(.Filter("")), .Quiet)
-                } else if !changed && !partial {
+                } else if data.ok && !changed && !partial {
                     help(mut v, "why", "Hidden, ignored and private files are excluded.")
                 }
             }

@@ -75,8 +75,29 @@ priv fn byline(s: State, mut v: ui.View<Msg>, line: wire.Line, width: f32) {
     }
 }
 
+// Runs are in visual line order. Include every token on a visible line
+// and two extra lines on both sides for glyph overhang and rounding.
+// Only narrow the paint loop. Layout, descriptions and hit tests use
+// the original paragraph with all source offsets intact.
+priv fn first_run_at_y(p: Paragraph, y: f32) -> u64 {
+    if y <= 0.0 { return 0 }
+    if y >= p.height { return p.runs.len() }
+    let lo = 0u64
+    let hi = p.runs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if p.runs[mid].y < y { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn history_paint_runs(p: Paragraph, area: HistoryPaint) -> (u64, u64) {
+    let pad = 2.0 * p.line_h
+    (first_run_at_y(p, area.top - p.line_h - pad), first_run_at_y(p, area.bottom + pad))
+}
+
 priv fn paint_paragraph(mut v: ui.View<Msg>, p: Paragraph, body: str, mark: Passage, metrics: TextWidths,
-                        hits: Vec<ui.FieldSelection>) {
+                        hits: Vec<ui.FieldSelection>, area: HistoryPaint) {
     let offset = text_inset(p)
     v.col("body", ui.Box { h: .Fixed(p.height) }) { mut v =>
         if p.source.kind == .Rule {
@@ -91,7 +112,9 @@ priv fn paint_paragraph(mut v: ui.View<Msg>, p: Paragraph, body: str, mark: Pass
         } else if p.source.bullet {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0, 9.0, 5.0, 5.0), fill: rgb(MUTED), radius: 2.5 })
         }
-        for fragment in p.runs {
+        let (first, end) = history_paint_runs(p, area)
+        for j in first..end {
+            let fragment = p.runs[j]
             let x = fragment.x + offset
             if fragment.code {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 3.0, fragment.y + 1.0,
@@ -117,7 +140,7 @@ priv fn paint_paragraph(mut v: ui.View<Msg>, p: Paragraph, body: str, mark: Pass
 }
 
 priv fn render_code(mut v: ui.View<Msg>, p: Paragraph, line: wire.Line, mark: Passage, metrics: TextWidths,
-                    hits: Vec<ui.FieldSelection>) {
+                    hits: Vec<ui.FieldSelection>, area: HistoryPaint) {
     let code = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(CODE)), border: .Some(rgb(LINE)),
                                   border_w: 1.0, clip_children: true })
     let header = fill(mut v, PANEL)
@@ -135,25 +158,29 @@ priv fn render_code(mut v: ui.View<Msg>, p: Paragraph, line: wire.Line, mark: Pa
             }
         }
         v.spacer("pad", .Fill, .Fixed(CODE_PAD))
-        paint_paragraph(mut v, p, line.body, mark, metrics, hits)
+        paint_paragraph(mut v, p, line.body, mark, metrics, hits, paint_relative(area, CODE_TITLE + CODE_PAD))
         v.spacer("after", .Fill, .Fixed(CODE_PAD))
     }
 }
 
-priv fn history_message(s: State, mut v: ui.View<Msg>, line: wire.Line, prepared: HistoryRow, metrics: TextWidths) {
+priv fn history_message(s: State, mut v: ui.View<Msg>, line: wire.Line, prepared: HistoryRow,
+                        metrics: TextWidths, area: HistoryPaint) {
     byline(s, mut v, line, prepared.width)
     let mark = if s.passage.id == line.id { s.passage } else { Passage {} }
     let hits = companion_hits(s.lookup, line, mark)
     v.row("indent", ui.Box {}) { mut v =>
         if prepared.indent > 0.0 { v.spacer("left", .Fixed(prepared.indent), .Fixed(1.0)) }
         v.col("content", ui.Box {}) { mut v =>
+            let y = MSG_HEAD
             for i in 0..prepared.parts.len() {
                 let p = prepared.parts[i]
+                let visible = paint_relative(area, y + p.source.space)
                 v.col_at("part", i, ui.Box { h: .Fixed(paragraph_height(p)) }) { mut v =>
                     if p.source.space > 0.0 { v.spacer("space", .Fill, .Fixed(p.source.space)) }
-                    if p.source.kind == .Code { render_code(mut v, p, line, mark, metrics, hits) }
-                    else { paint_paragraph(mut v, p, line.body, mark, metrics, hits) }
+                    if p.source.kind == .Code { render_code(mut v, p, line, mark, metrics, hits, visible) }
+                    else { paint_paragraph(mut v, p, line.body, mark, metrics, hits, visible) }
                 }
+                y += paragraph_height(p)
             }
             if prepared.truncated {
                 let title = if line.kind == "user" && !guest(s) { "Read full prompt" } else { "Read full message" }

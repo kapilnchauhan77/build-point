@@ -69,7 +69,7 @@ cp "$repo/LICENSE" "$target/licenses/Build-Point-LICENSE"
 for doc in LICENSE UNICODE-LICENSE.txt THIRD-PARTY-NOTICES.md; do
   cp "$sdk/$doc" "$target/licenses/Blood-$doc"
 done
-payload=(build-point build-point-{core,worker,browser,accessory,mobile,autopilot,extensions,profiles,project,check}
+payload=(build-point build-point-{core,worker,browser,snapshot,accessory,mobile,autopilot,extensions,profiles,project,check}
          VERSION PLATFORM build-point.svg lucide.ttf licenses/Lucide-LICENSE licenses/Build-Point-LICENSE
          licenses/Blood-{LICENSE,UNICODE-LICENSE.txt,THIRD-PARTY-NOTICES.md})
 
@@ -105,7 +105,7 @@ fi
 build point.main build-point-core
 build viewer.main build-point-project
 build checks.main build-point-check
-for app in worker browser accessory mobile autopilot extensions profiles; do
+for app in worker browser snapshot accessory mobile autopilot extensions profiles; do
   build "$app.main" "build-point-$app"
 done
 if (( tests )); then

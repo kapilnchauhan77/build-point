@@ -1,0 +1,90 @@
+namespace snapshot
+
+test "Quick page bounds offline HTML by bytes and permits only one JSON record" {
+    let page = "é".repeat(262_144)
+    for viewport in ["390x700", "768x640", "960x600"] {
+        assert offline_input(page, viewport)
+        for bad in ["", "a\0b", "$page!"] { assert !offline_input(bad, viewport) }
+    }
+    for bad in ["", "390x701", "390x700\n", "960x600 --serve", "--mcp"] {
+        assert !offline_input("<html>", bad)
+    }
+    assert offline_record("{}")
+    assert offline_record("{\"text\":\"one\\ntwo\"}\n")
+    for raw in ["", "[]", "warn\n{}", "{\0}", "{}\n{}", "{}\n\n", "{}\r\n", "{"] {
+        assert !offline_record(raw)
+    }
+}
+
+test "Quick page on Linux uses an isolated read-only filesystem, stdin and a fixed render command" {
+    let cmd = offline_linux_command("/fixed location/engine", "390x700")
+    assert cmd.program == "/usr/bin/prlimit" && cmd.cwd == "/" && cmd.stderr == .Null
+    assert cmd.env == .Some(["LC_ALL=C"])
+    for arg in ["/usr/bin/bwrap", "--core=0", "--as=1073741824", "--unshare-all", "--die-with-parent",
+        "--disable-userns", "--new-session", "--clearenv", "--remount-ro", "/fixed location/engine",
+        "/lib/x86_64-linux-gnu/libc.so.6", "/usr/lib/libc.so.6"] {
+        assert cmd.args.contains(arg)
+    }
+    for arg in ["--share-net", "--bind", "--bind-try", "/proc", "/home", "serve", "mcp"] {
+        assert !cmd.args.contains(arg)
+    }
+    let args = std.text.join(cmd.args, " ")
+    assert args.contains("--ro-bind-data 0 /preview.html --remount-ro / -- /bin/blood-browser")
+    assert args.ends_with("render file:///preview.html --outputs text,screenshot --wait-until load --timeout 3000 --viewport 390x700 --json")
+    provide { std.sys.Process.Test, std.sys.Clock.Test } {
+        assert !std.sys.allows_native_spawn()
+        assert offline_child(mut cmd, "<p>local</p>", std.sys.Clock.now()).is_none()
+    }
+}
+
+test "Quick page on Mac passes individual file paths as data and grants no network or writes" {
+    let dir = "/private/tmp/mock"
+    let cmd = offline_mac_command("/Users/Test User/engine", dir, "768x640")
+    assert cmd.program == "/usr/bin/sandbox-exec" && cmd.cwd == dir && cmd.stderr == .Null
+    assert cmd.env == .Some(["HOME=$dir", "TMPDIR=$dir", "LC_ALL=C"])
+    assert cmd.args[1] == "ENGINE=/Users/Test User/engine" && cmd.args[3] == "PAGE=$dir/preview.html"
+    let policy = cmd.args[5]
+    assert policy.contains("(deny default") && policy.contains("(literal (param \"PAGE\"))")
+    assert policy.contains("(allow process-exec (literal (param \"ENGINE\")))")
+    assert policy.contains("(allow file-read-data (literal \"/\"))")
+    assert !policy.contains("(subpath \"/\")")
+    for grant in ["network", "file-write", "process-fork", "/Users/", "/private/tmp/", "(allow default"] {
+        assert !policy.contains(grant)
+    }
+    assert cmd.args[6] == "/Users/Test User/engine" && cmd.args[7] == "render"
+    assert cmd.args[8] == "file://$dir/preview.html"
+}
+
+test "Quick page creates private temporary files and leaves existing files intact" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let page = tmp.join("preview.html")?
+        assert offline_write_page(page, "<p>first</p>")
+        assert !offline_write_page(page, "<p>second</p>")
+        assert std.sys.Fs.read_text(page)? == "<p>first</p>"
+        assert (std.sys.Fs.lstat(page)?.mode & 0o7777) == 0o600
+        let redirect = tmp.join("redirect")?
+        std.sys.Fs.symlink(page, redirect)?
+        assert !offline_write_page(redirect, "other")
+        assert std.sys.Fs.read_text(page)? == "<p>first</p>"
+        assert offline_engine(tmp.path(), std.sys.Clock.now()).is_none()
+    }
+}
+
+// Exercise refusal without consulting the user’s actual installation.
+// tools/check-blood-browser.py exercises the real renderer outside the guard.
+test "Quick page refuses invalid engine roots and a substituted executable" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let home = tmp.path()
+        for path in ["", ".", "relative", "$home/", "$home\n", "$home\0"] {
+            assert offline_engine(path, std.sys.Clock.now()).is_none()
+        }
+        let dir = tmp.join(".local/share/build-point-native/engines")?
+        std.sys.Fs.make_dir_all(dir)?
+        assert offline_write_page("$dir/blood-browser-0.1.12", "not the verified release")
+        assert offline_engine(home, std.sys.Clock.now()).is_none()
+    }
+}

@@ -33,23 +33,29 @@ priv fn entry(s: State, mut v: ui.View<Msg>, width: f32) {
                 }
             },
             .Thread => {
-                title(mut v, "head", short(project_name(s, s.project), 44), 19.0)
+                let quick = quick_form(s)
+                let project = fitted(mut v, project_name(s, s.project), width - 40.0, 19.0, ui.FACE_SEMIBOLD)
+                title(mut v, "head", project, 19.0)
                 let cut = cut_available(s)
                 let automatic = cut && s.title.trim().is_empty()
                 if !preparing(s) {
                     help(mut v, "hint", if automatic { "Enter starts a private draft with the cut text. The title stays neutral." }
-                        else if cut { "Choose cut text for a private draft, or create an empty thread." }
+                        else if cut { "Choose a button below to include the cut text. Enter starts empty." }
                         else if s.handoff.from_prompt { "Start a new thread in this project. No guests, messages or agent sessions carry over." }
+                        else if quick && width < 460.0 { "Start a private draft. Nothing is sent." }
+                        else if quick { "Choose an agent to start a private draft. Nothing is sent." }
                         else { "A thread keeps its messages, participants and agent sessions together." })
                 }
                 let spec = field(mut v)
-                let placeholder = if automatic { "Title (optional for cut text)" } else { "Name this thread" }
+                let placeholder = if automatic { "Title (optional for cut text)" }
+                    else if quick { "Thread name (optional with an agent)" } else { "Name this thread" }
                 v.field("topic", placeholder, s.title, spec, |move text| .Title(move text))
                 if automatic {
                     v.on_key(.Enter, ui.Mods {}, .UseCut { thread: s.thread, ticket: s.editor.cut.ticket })
                 } else { v.on_key(.Enter, ui.Mods {}, .CreateThread) }
                 if preparing(s) { handoff_view(s, mut v, width) }
                 else if cut { cut_strip(s, mut v, width - 40.0) }
+                else if quick { quick_start_view(s, mut v, width - 40.0) }
                 v.row("cta", row()) { mut v =>
                     if preparing(s) {
                         action(mut v, "create", "Create with draft", .Fixed(158.0), .CreateThread, .Primary, 38.0)
@@ -59,6 +65,10 @@ priv fn entry(s: State, mut v: ui.View<Msg>, width: f32) {
                     } else {
                         let caption = if cut { "Create empty thread" } else { "Create thread" }
                         action(mut v, "create", caption, .Fixed(if cut { 176.0 } else { 145.0 }), .CreateThread, .Primary, 38.0)
+                        if quick {
+                            help(mut v, "plain", if width < 460.0 { "Without an agent" }
+                                else { "Without an agent · Name required" })
+                        }
                     }
                 }
             },
@@ -86,6 +96,10 @@ priv fn entry(s: State, mut v: ui.View<Msg>, width: f32) {
                 }
             },
             .Browser => {
+                if preview_scope(s) {
+                    local_preview_view(s, mut v, width - 40.0)
+                    return
+                }
                 title(mut v, "head", "Private browser", 18.0)
                 let reviewing = (!s.sources.is_empty() || !s.find.is_empty()) && s.thread != 0
                 let hint = if s.sources.len() > 1 { "First of ${s.sources.len()} addresses. Choose which pages to open in the browser." }
@@ -106,14 +120,19 @@ priv fn entry(s: State, mut v: ui.View<Msg>, width: f32) {
                     }
                 }
                 v.row("cta", row()) { mut v =>
+                    let tight = width < 354.0
                     if s.sources.len() < 2 {
-                        action(mut v, "open", "Open browser", .Fixed(139.0), .LaunchBrowser,
+                        action(mut v, "open", if tight { "Open" } else { "Open browser" },
+                            .Fixed(if tight { 79.0 } else { 139.0 }), .LaunchBrowser,
                             if reviewing { .Quiet } else { .Primary }, 38.0)
                     }
                     if s.thread != 0 {
-                        action(mut v, "agent", "Use with thread", .Fixed(163.0), .CaptureBrowser,
+                        action(mut v, "agent", "Use with thread", .Fixed(if tight { 143.0 } else { 163.0 }), .CaptureBrowser,
                             if reviewing { .Primary } else { .Quiet }, 38.0)
                     }
+                }
+                if preview_host(s) && wire.quick_address(s.url).is_some() {
+                    local_preview_offer(s, mut v, width - 40.0)
                 }
                 preview(s, mut v)
             },

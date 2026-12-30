@@ -31,6 +31,7 @@ priv enum Msg {
     Expand { id: u64 }, NewThread { project: u64 }, Cycle { next: bool },
     ReturnThread { from: Visit, to: Visit },
     AgentTab { from: Visit, provider: str, target: u64, fresh: bool, login: str },
+    StartAgent { offer: QuickStart },
     Show { page: Page },
     Open { id: u64, project: u64 },
     TaskPrompt { origin: TaskOrigin },
@@ -46,6 +47,7 @@ priv enum Msg {
     Name { text: str },
     Account { text: str }, Login { action: LoginAction },
     Address { text: str },
+    Snapshot { revision: u64, action: SnapshotAction },
     Find { text: str },
     Link { text: str },
     Agent { name: str },
@@ -99,6 +101,9 @@ priv struct State {
     tabs_changed: bool = false
     tab_origin: Page = .Chat
     tab_revision: u64 = 0
+    title_revision: u64 = 0
+    tab_start: Option<QuickStart> = .None
+    paste_after_cut: bool = false
     last_thread: RecentThread = RecentThread {}
     page: Page = .Chat
     project: u64 = 0
@@ -136,6 +141,8 @@ priv struct State {
     instance: str = ""
     counter: u64 = 0
     browser_revision: u64 = 0
+    local_page: PageSnapshot = PageSnapshot {}
+    local_image: QuickImage = QuickImage {}
     url: str = "https://"
     sources: Vec<str> = []
     find: str = ""
@@ -281,6 +288,7 @@ priv fn show(mut s: State, page: Page) {
     if page == .Files && (guest(s) || s.ended || s.project == 0) { return }
     if page == .Preview && (!can_post(s) || s.draft.trim().is_empty()) { return }
     if s.page != page {
+        if page == .Thread || s.page == .Thread { s.title_revision += 1 }
         if page != .Thread || s.page != .Chat { s.editor.cut = ThreadCut {} }
         s.handoff = Handoff {}
         if review_page(s) { s.review = TextReview {} }
@@ -307,7 +315,7 @@ priv fn show(mut s: State, page: Page) {
             s.logins = LoginMenu {}
         }
         if s.page == .Browser {
-            s.browser_revision += 1
+            clear_local_page(mut s)
             s.url = "https://"
             s.sources = []
             s.find = ""
@@ -394,6 +402,7 @@ priv fn restore_draft(mut s: State, move last: RecentThread) {
 
 priv fn select_thread(mut s: State, project: u64, thread_id: u64) {
     if s.thread != thread_id || s.project != project {
+        s.paste_after_cut = false
         if s.project != project { s.side_labels = [] }
         if s.project != project || !command_scope(s) { s.recent_command = ProjectCommand {} }
         s.visit_pending = false
@@ -707,6 +716,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(compose_id(s.thread))
         },
         .Drawer => {
+            if s.page == .Thread { s.title_revision += 1 }
             s.nav.drawer = !s.nav.drawer
             if s.nav.drawer { cmds.focus(drawer_close()) }
             else if s.page == .Chat && can_post(s) { cmds.focus(compose_id(s.thread)) }
@@ -752,6 +762,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AgentTab { from, provider, target, fresh, login } => {
             activate_agent_tab(mut s, from, provider, target, fresh, login)
         },
+        .StartAgent { offer } => start_agent(mut s, offer),
         .ReturnThread { from, to } => if !locked(s) && return_available(s) &&
             from == current_visit(s) && to == s.last_thread.visit {
             switch_to(mut s, to.project, to.thread)
@@ -763,6 +774,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .RecoverDraft { thread } => if s.thread == thread { review_held(mut s) },
         .Draft { text } => {
+            s.paste_after_cut = false
             if s.loading_logins { s.early_input = true }
             s.editor = Composer {}
             s.draft = move text
@@ -770,7 +782,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Compose { thread, edit } => context_typing(mut s, thread, move edit, mut cmds),
         .Context { action } => context_action(mut s, move action, mut cmds),
-        .Title { text } => s.title = move text,
+        .Title { text } => {
+            if s.page == .Thread && s.title != text { s.title_revision += 1 }
+            s.title = move text
+        },
         .Path { text } => if s.page != .Accounts || (s.logins.page == .Link && !s.logins.busy) {
             s.path = move text
             if s.page == .Accounts { s.notice = "" }
@@ -782,12 +797,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Address { text } => if s.page == .Browser && !guest(s) {
             if s.aux.queued == "agent" || s.aux.queued == "open" { s.aux.queued = "" }
-            if text != s.url { s.browser_revision += 1 }
+            if text != s.url { clear_local_page(mut s) }
             s.url = move text
         },
         .Find { text } => if s.page == .Browser && !guest(s) && s.thread != 0 {
             if s.aux.queued == "agent" || s.aux.queued == "open" { s.aux.queued = "" }
-            if text != s.find { s.browser_revision += 1 }
+            if text != s.find { clear_local_page(mut s) }
             if s.notice == FIND_LIMIT || s.notice == FIND_INVALID ||
                 s.notice == FIND_MULTIPLE || s.notice == FIND_SUGGESTED { s.notice = "" }
             s.find = move text
@@ -801,6 +816,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.page == .Chat { cmds.focus(compose_id(thread)) }
         },
         .Back => if !locked(s) {
+            if s.page == .Browser && s.local_page.phase != .Empty {
+                clear_local_page(mut s)
+                focus_entry(s, mut cmds)
+                return
+            }
             if s.page == .Files && has_reference(s) {
                 split_action(mut s, s.reference.buffer.serial, .Restore, mut cmds)
                 return
@@ -926,6 +946,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Cancel { id } => job_control(mut s, id, "cancel"),
         .Wake => if !guest(s) { s.wake = true },
         .LaunchBrowser => tool(mut s, "open"),
+        .Snapshot { revision, action } => snapshot_action(mut s, revision, move action),
         .CheckAccess => check_join_access(mut s),
         .CaptureBrowser => tool(mut s, "agent"),
         .Tool { op } => tool(mut s, op),

@@ -1,17 +1,5 @@
 namespace browser
 
-priv const SOURCE_INPUT_LIMIT: u64 = 65_536
-
-// One bounded JSON line. Validate every item before either native host sees
-// any of them. Keep source order and do not resolve hosts or load a page.
-priv fn input_line(raw: str) -> Option<str> {
-    if raw.len() > SOURCE_INPUT_LIMIT { return .None }
-    let end = if raw.ends_with("\r\n") { "\r\n" } else { "\n" }
-    let line = std.text.strip_suffix(raw, end) ?? raw.clone()
-    if line.contains("\n") || line.contains("\r") || line.contains("\0") { return .None }
-    .Some(move line)
-}
-
 priv fn valid_pages(pages: Vec<str>, minimum: u64) -> Option<Vec<str>> {
     if pages.len() < minimum || pages.len() > REFERENCE_COUNT { return .None }
     let result: Vec<str> = []
@@ -24,13 +12,13 @@ priv fn valid_pages(pages: Vec<str>, minimum: u64) -> Option<Vec<str>> {
 }
 
 priv fn review_sources(raw: str) -> Option<Vec<str>> {
-    let .Some(line) = input_line(raw) else { return .None }
+    let .Some(line) = wire.page_input_line(raw) else { return .None }
     let .Ok(pages) = try std.json.decode<Vec<str>>(line) else { return .None }
     valid_pages(pages, 2)
 }
 
 priv fn checked_sources(raw: str) -> Option<wire.PageCheck> {
-    let .Some(line) = input_line(raw) else { return .None }
+    let .Some(line) = wire.page_input_line(raw) else { return .None }
     let .Ok(request) = try std.json.decode<wire.PageCheck>(line) else { return .None }
     if !wire.valid_page_term(request.term) { return .None }
     let .Some(pages) = valid_pages(request.pages, 1) else { return .None }
@@ -54,7 +42,7 @@ priv fn page_argument(arg: str) -> Option<std.url.Url> needs { std.sys.Stdio } {
 priv fn sources(arg: str, agent: bool) -> Option<wire.PageCheck> needs { std.sys.Stdio } {
     if arg == "--links-stdin" || arg == "--check-stdin" {
         if !agent { return .None }
-        let .Ok(bytes) = try std.sys.Stdio.read_all_bytes(SOURCE_INPUT_LIMIT) else { return .None }
+        let .Ok(bytes) = try std.sys.Stdio.read_all_bytes(wire.SOURCE_INPUT_LIMIT) else { return .None }
         let .Ok(payload) = try bytes.to_str() else { return .None }
         if arg == "--check-stdin" { return checked_sources(payload) }
         let .Some(pages) = review_sources(payload) else { return .None }

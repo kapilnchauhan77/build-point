@@ -219,7 +219,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, width: f32) {
             }
             separator(mut v, "line")
             catalog(s, mut v, width)
-            if v.height() >= 570.0 && agent_tab_scope(s) {
+            if v.height() >= 570.0 && agent_tab_scope(s) && !tabs_by_thread(s, v.height()) {
                 agent_tabs_view(s, mut v, width - 22.0)
             }
             separator(mut v, "line2")

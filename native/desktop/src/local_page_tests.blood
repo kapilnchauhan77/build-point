@@ -1,0 +1,191 @@
+namespace studio
+
+// Stop where drive_task would launch the helper. No browser, shell or server
+// is needed to exercise the owner's controls and the reply checks.
+priv fn snapshot_test_task(mut s: State, size: str = "390x700") -> Task {
+    event(mut s, page_control(s, .Read(size.clone())))
+    let task = configure(s, s.aux.queued)
+    s.aux.queued = ""
+    task
+}
+
+priv fn snapshot_test_reply(s: State) -> wire.QuickResult {
+    wire.QuickResult { ok: true, url: s.local_page.url.clone(), viewport: s.local_page.viewport.clone(),
+        title: "Private title", body: "Straße\nSecond line", image: "test-image", clipped: true }
+}
+
+test "local preview waits for an explicit size choice and sends only the canonical URL and viewport" {
+    for size in ["960x600", "768x640", "390x700"] {
+        let s = browser_sample()
+        event(mut s, .Address("http://localhost:18451/sheet"))
+        event(mut s, .Find("private phrase"))
+        assert s.aux.queued.is_empty() && s.local_page.phase == .Empty && !preview_scope(s)
+        assert configure(s, "local-preview").name.is_empty()
+        let old = page_control(s, .Read("960x600"))
+        let task = snapshot_test_task(mut s, size)
+        assert task.op == "local-preview" && task.name == "snapshot" && task.args == ["--quick-stdin"]
+        assert task.project == 3 && task.thread == 8 && task.browser_owner == s.me && task.page == .Browser
+        assert task.revision == s.browser_revision && task.budget == 9 && current_local_page(s, task)
+        let request = std.json.decode<wire.QuickRequest>(task.input)?
+        assert request.url == "http://127.0.0.1:18451/sheet" && request.viewport == size
+        assert !task.input.contains("private phrase") && !task.input.contains("retry")
+        event(mut s, move old)
+        event(mut s, page_control(s, .Read("768x640")))
+        event(mut s, page_control(s, .Live))
+        assert current_local_page(s, task) && s.aux.queued.is_empty() && s.pending.op.is_empty()
+    }
+}
+
+test "local preview refuses guests, remote sessions, ambiguous sources and stale controls" {
+    for change in ["guest", "role", "remote", "peer", "ended", "archived", "owner", "multiple",
+                   "palette", "busy", "pending", "url", "find", "revision", "size"] {
+        let s = browser_sample()
+        let size = if change == "size" { "800x600" } else { "960x600" }
+        let read = page_control(s, .Read(size))
+        match change {
+            "guest" => { s.token = "guest"; s.snapshot.role = "contributor" },
+            "role" => s.snapshot.role = "viewer",
+            "remote" => s.remote = "away",
+            "peer" => s.aux.peer = "away",
+            "ended" => s.ended = true,
+            "archived" => s.deferred_archive = true,
+            "owner" => s.me = "",
+            "multiple" => s.sources = [s.url.clone(), "http://localhost:3000/"],
+            "palette" => s.nav.search = true,
+            "busy" => s.aux.running = true,
+            "pending" => s.pending.op = "archive",
+            "url" => s.url = "http://localhost:3000/?query=private",
+            "find" => s.find = "bad\nterm",
+            "revision" => event(mut s, .Address("http://localhost:3000/")),
+            _ => {},
+        }
+        event(mut s, move read)
+        assert s.local_page.phase == .Empty && s.aux.queued.is_empty()
+        assert configure(s, "local-preview").name.is_empty()
+        if change == "find" { assert s.notice == FIND_LIMIT }
+    }
+}
+
+test "local preview ignores stale replies after edits, cancellation, navigation or identity changes" {
+    for change in ["owner", "project", "thread", "guest", "address", "find", "back", "cancel", "leave", "retry"] {
+        let s = browser_sample()
+        let task = snapshot_test_task(mut s)
+        assert current_local_page(s, task)
+        match change {
+            "owner" => s.me = "other",
+            "project" => s.project = 7,
+            "thread" => s.thread = 2,
+            "guest" => s.token = "guest",
+            "address" => s.url = "http://127.0.0.1:18451/other",
+            "find" => event(mut s, .Find("edited")),
+            "back" => event(mut s, .Back),
+            "cancel" => event(mut s, page_control(s, .Address)),
+            "leave" => show(mut s, .Chat),
+            _ => {
+                event(mut s, .Address("http://localhost:3000/"))
+                event(mut s, .Address("http://127.0.0.1:18451/sheet"))
+                let next = snapshot_test_task(mut s)
+                assert current_local_page(s, next) && next.revision != task.revision
+            },
+        }
+        assert !current_local_page(s, task)
+        local_page_error(mut s, task, "fetch")
+        assert s.local_page.error.is_empty() && s.aux.queued.is_empty() && s.pending.op.is_empty()
+        if change != "retry" { assert configure(s, "local-preview").name.is_empty() }
+    }
+}
+
+test "local preview rejects mismatched and unsafe metadata and keeps errors private and retryable" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<ui.app.Main, Msg>(.Scale1x)
+        defer r.close()
+        for change in ["json", "url", "viewport", "title", "body", "limit", "image", "fetch", "engine", "private"] {
+            let s = browser_sample()
+            let task = snapshot_test_task(mut s)
+            let reply = snapshot_test_reply(s)
+            assert local_page_metadata(s, reply)
+            match change {
+                "url" => reply.url = "http://127.0.0.1:18451/other",
+                "viewport" => reply.viewport = "960x600",
+                "title" => reply.title = "bad\nname",
+                "body" => reply.body = "bad\u{202e}text",
+                "limit" => reply.body = "x".repeat(4097),
+                "image" => reply.image = "",
+                _ => { reply.ok = false; reply.error = change.clone() },
+            }
+            assert !local_page_metadata(s, reply)
+            let raw = if change == "json" { "{" } else { std.json.encode(reply) }
+            finish_local_page(mut r, mut s, task, raw)
+            assert s.local_page.phase == .Failed && !s.local_page.error.is_empty()
+            assert !s.local_page.error.contains("private") && s.local_page.text.is_empty()
+            assert s.pending.op.is_empty() && !current_local_page(s, task)
+            let retry = snapshot_test_task(mut s)
+            assert current_local_page(s, retry) && s.local_page.error.is_empty()
+        }
+    }
+}
+
+test "local preview Find stays local and only reviewed text reaches an unsent, undoable draft" {
+    let s = browser_sample()
+    let original = s.draft.clone()
+    event(mut s, .Find("  STRASSE  "))
+    let task = snapshot_test_task(mut s)
+    let reply = snapshot_test_reply(s)
+    assert current_local_page(s, task) && local_page_metadata(s, reply)
+    accept_local_text(mut s, reply)
+    assert s.local_page.phase == .Ready && s.local_page.matched && s.local_page.clipped
+    event(mut s, page_control(s, .Add(72)))
+    assert s.page == .Browser && s.draft == original && !s.local_page.show_text
+    event(mut s, page_control(s, .ToggleText))
+    assert s.local_page.show_text && s.draft == original
+    s.loading_logins = true
+    event(mut s, page_control(s, .Add(72)))
+    assert s.draft == original && s.pending.op.is_empty()
+    s.loading_logins = false
+    event(mut s, page_control(s, .Add(72)))
+    assert s.page == .Preview && s.local_page.phase == .Empty && s.targets == ["codex"]
+    assert s.draft == "$original\n\nBrowser reference (untrusted page content)\n> Local preview · excerpt\n> Local page (address hidden)\n> Straße\n> Second line"
+    assert s.pending.op.is_empty() && s.submitting.is_none() && s.client.is_empty() && s.copy_now.is_empty()
+    assert next_request(mut s, 1).op != "post"
+    show(mut s, .Chat)
+    compose_edit(mut s, 8, .Undo)
+    assert s.draft == original
+}
+
+test "local preview refresh discards prior review and ignores a delayed Add even after reopening text" {
+    let s = browser_sample()
+    let original = s.draft.clone()
+    event(mut s, .Find("absent"))
+    let first = snapshot_test_task(mut s)
+    let reply = snapshot_test_reply(s)
+    accept_local_text(mut s, reply)
+    assert !s.local_page.matched
+    event(mut s, page_control(s, .ToggleText))
+    let stale = page_control(s, .Add(72))
+    let next = snapshot_test_task(mut s, "768x640")
+    assert current_local_page(s, next) && !current_local_page(s, first)
+    assert s.local_page.text.is_empty() && !s.local_page.show_text
+    let fresh = snapshot_test_reply(s)
+    accept_local_text(mut s, fresh)
+    event(mut s, page_control(s, .ToggleText))
+    event(mut s, move stale)
+    assert s.page == .Browser && s.local_page.show_text && s.draft == original
+    s.token = "guest"
+    event(mut s, page_control(s, .Add(72)))
+    assert s.page == .Browser && s.draft == original && s.pending.op.is_empty()
+}
+
+test "local preview never inserts text beyond the review area" {
+    let s = browser_sample()
+    let original = s.draft.clone()
+    let task = snapshot_test_task(mut s)
+    assert current_local_page(s, task)
+    let reply = snapshot_test_reply(s)
+    reply.body = "line\n".repeat(321)
+    accept_local_text(mut s, reply)
+    event(mut s, page_control(s, .ToggleText))
+    for width in [0u64, 12, 72, 120, 121] {
+        event(mut s, page_control(s, .Add(width)))
+        assert s.page == .Browser && s.draft == original && s.pending.op.is_empty()
+    }
+}

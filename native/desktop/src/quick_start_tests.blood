@@ -1,0 +1,231 @@
+namespace studio
+
+test "new thread • interrupted discovery rechecks the current project without replaying work" {
+    for op in ["providers", "accounts", "browse", "attach", "unlink", "open"] {
+        let s = tab_session()
+        let task = configure(s, op)
+        resume_discovery(mut s, task)
+        assert !s.probe && !s.refresh_logins
+        event(mut s, .NewThread(3))
+        resume_discovery(mut s, task)
+        assert s.probe == (op == "providers") && s.refresh_logins == (op == "accounts")
+        assert s.aux.queued.is_empty() && s.pending.op.is_empty()
+        s.probe = false
+        s.refresh_logins = false
+        s.token = "guest"
+        resume_discovery(mut s, task)
+        assert !s.probe && !s.refresh_logins
+        s.token = ""
+        s.project = 4
+        resume_discovery(mut s, task)
+        assert !s.probe && !s.refresh_logins
+    }
+}
+
+test "new thread • no fresh shortcut bypasses an unchecked provider but saved threads still open" {
+    let s = tab_session()
+    event(mut s, .NewThread(3))
+    s.provider_check = false
+    assert quick_offer(s, "codex").is_none()
+    let new_tab = agent_tab_action(s, "codex")
+    event(mut s, move new_tab)
+    assert s.pending.op.is_empty() && s.page == .Thread
+    remember_agent_tab(mut s, "claude", Visit { project: 3, thread: 11 })
+    let existing = agent_tab_action(s, "claude")
+    event(mut s, move existing)
+    assert s.thread == 11 && s.page == .Chat && s.pending.op.is_empty()
+}
+
+test "new thread • a named agent draft takes only its selected account and keeps the original prompt" {
+    let s = tab_session()
+    s.catalog.projects[0].write = true
+    remember_agent_tab(mut s, "codex", Visit { project: 3, thread: 11 })
+    s.targets = ["claude"]
+    compose_edit(mut s, 8, .Insert("private unsent text"))
+    event(mut s, .NewThread(3))
+    event(mut s, .Title("  Codex 3  "))
+    let .Some(offer) = quick_offer(s, "codex") else { assert false; return }
+    assert offer.write && offer.target == 11 && offer.login == "team"
+    assert quick_login(s, "codex") == "@team" && quick_login(s, "claude") == "@two"
+    assert !agent_tab_scope(s)
+    event(mut s, .StartAgent(offer.clone()))
+    event(mut s, .StartAgent(move offer))
+    let q = next_request(mut s, 1)
+    assert q.op == "agent_draft" && q.project == 3 && q.thread == 8 && q.title == "Codex 3"
+    assert q.agents == ["codex"] && q.codex_account == "team" && q.claude_account.is_empty()
+    assert q.token.is_empty() && q.body.is_empty() && q.client.is_empty()
+    assert receive(mut s, q, wire.Response { ok: true, project: 3, thread: 25, draft_version: 1 }, 2)
+    assert s.thread == 25 && s.page == .Chat && s.draft.is_empty() && s.targets == ["codex"]
+    assert s.codex == "team" && s.claude.is_empty() && verifying_fork(s) && s.side_labels.is_empty()
+    event(mut s, .Open { id: 8, project: 3 })
+    assert s.draft == "private unsent text" && s.targets == ["claude"] && s.claude == "two"
+}
+
+test "new thread • blank names use neutral titles and explicit default accounts, even without a source thread" {
+    let s = tab_session()
+    switch_to(mut s, 3, 0)
+    event(mut s, .NewThread(3))
+    event(mut s, .Title("  "))
+    let .Some(offer) = quick_offer(s, "claude") else { assert false; return }
+    assert !offer.write && offer.login.is_empty() && quick_login(s, "claude") == "Default"
+    event(mut s, .StartAgent(move offer))
+    let q = next_request(mut s, 1)
+    assert q.op == "agent_draft" && q.title == "Claude 3" && q.body.is_empty() && q.thread == 0
+    assert q.agents == ["claude"] && q.claude_account.is_empty() && q.codex_account.is_empty()
+    assert receive(mut s, q, wire.Response { ok: true, project: 3, thread: 25, draft_version: 1 }, 2)
+    assert s.page == .Chat && s.targets == ["claude"] && s.side_labels.len() == 1
+}
+
+test "new thread • stale, private, unverified and unavailable actions never change the source or fall back" {
+    for change in 0..22 {
+        let s = tab_session()
+        event(mut s, .NewThread(3))
+        let .Some(offer) = quick_offer(s, "codex") else { assert false; return }
+        match change {
+            0 => s.token = "guest",
+            1 => s.remote = "peer",
+            2 => s.providers = ["claude"],
+            3 => s.accounts = [],
+            4 => s.codex = "",
+            5 => s.me = "someone else",
+            6 => s.catalog.projects[0].write = true,
+            7 => s.catalog.projects[0].path = "/other",
+            8 => s.catalog.threads[0].project = 4,
+            9 => s.handoff.from_prompt = true,
+            10 => s.handoff = Handoff { project: 3, source: 8, body: "excerpt" },
+            11 => s.editor.cut = ThreadCut { ticket: 1, project: 3, body: "untouched" },
+            12 => s.loading_logins = true,
+            13 => s.provider_check = false,
+            14 => s.refresh_logins = true,
+            15 => s.editor.marked = "候",
+            16 => event(mut s, .Title("another name")),
+            17 => remember_agent_tab(mut s, "codex", Visit { project: 3, thread: 11 }),
+            18 => s.nav.search = true,
+            19 => s.snapshot.role = "viewer",
+            20 => { show(mut s, .Chat); show(mut s, .Thread) },
+            _ => { s.codex = "bad.name"; s.accounts = ["codex/bad.name"] },
+        }
+        event(mut s, .StartAgent(move offer))
+        assert s.pending.op.is_empty() && s.thread == 8 && s.targets.is_empty()
+        if change == 11 { assert s.editor.cut.body == "untouched" }
+        if change == 10 { assert s.handoff.body == "excerpt" }
+    }
+}
+
+test "new thread • invalid names stay editable and do not silently turn into automatic titles" {
+    for name in ["north\nsouth", "bad\tname", "é".repeat(81)] {
+        let s = tab_session()
+        event(mut s, .NewThread(3))
+        event(mut s, .Title(name.clone()))
+        let .Some(offer) = quick_offer(s, "claude") else { assert false; return }
+        event(mut s, .StartAgent(move offer))
+        assert s.pending.op.is_empty() && s.title == name && !s.notice.is_empty()
+    }
+}
+
+test "new thread • editing or undoing a title before a late receipt keeps the form and source intact" {
+    for original in ["", "R&D"] {
+        for undo in [false, true] {
+            let s = tab_session()
+            compose_edit(mut s, 8, .Insert("unsent"))
+            event(mut s, .NewThread(3))
+            event(mut s, .Title(original.clone()))
+            let .Some(offer) = quick_offer(s, "claude") else { assert false; return }
+            event(mut s, .StartAgent(move offer))
+            let q = next_request(mut s, 1)
+            assert q.op == "agent_draft" && q.claude_account == "two"
+            s.busy = q.op.clone()
+            event(mut s, .Title("revised"))
+            if undo { event(mut s, .Title(original.clone())) }
+            assert receive(mut s, q, wire.Response { ok: true, project: 3, thread: 25, draft_version: 1 }, 2)
+            assert s.thread == 8 && s.page == .Thread && s.draft == "unsent" && !s.notice.is_empty()
+            if undo { assert s.title == original }
+            else { assert s.title == "revised" }
+            s.catalog.threads.push(wire.Thread { project: 3, id: 25, title: q.title.clone() })
+            assert agent_tab_id(s, "claude") == 25 && s.targets.is_empty() && s.pending.op.is_empty()
+        }
+    }
+}
+
+test "new thread • late permission and login changes leave the named form untouched" {
+    for changed in 0..3 {
+        let s = tab_session()
+        event(mut s, .NewThread(3))
+        event(mut s, .Title("Next steps"))
+        let .Some(offer) = quick_offer(s, "codex") else { assert false; return }
+        event(mut s, .StartAgent(move offer))
+        let q = next_request(mut s, 1)
+        if changed == 0 { s.accounts = [] }
+        if changed == 1 { s.codex = "" }
+        if changed == 2 { s.catalog.projects[0].write = true }
+        assert receive(mut s, q, wire.Response { ok: true, project: 3, thread: 25, draft_version: 1 }, 2)
+        assert s.page == .Thread && s.thread == 8 && s.title == "Next steps" && s.targets.is_empty()
+        if changed == 1 { assert s.codex.is_empty() }
+    }
+}
+
+test "new thread • compact cards fit long logins and accept a click, Enter or a shortcut from the name field" {
+    provide { ui.WindowHost } {
+        for width in [390.0f32, 941.0, 1180.0] {
+            let s = tab_session()
+            s.codex = "x".repeat(48)
+            s.accounts = ["codex/${s.codex}", "claude/two"]
+            let w = ui.Scene.open<Msg>(4096, width, 700.0)
+            let shell = ui.Window.headless(.Dark)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            w.input_with(mut s, .Focus { id: compose_id(8) }, draft_scene_draw, draft_scene_dispatch)
+            w.input_with(mut s, .Key { key: .Char('n'), mods: primary_mod() }, draft_scene_draw, draft_scene_dispatch)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+            let entry = chat_id().child("panel-${heading(s)}").child("entry")
+            assert s.page == .Thread && w.focused() == entry.child("topic")
+            let row = entry.child("quick-start")
+            let .Some(a) = w.rect_of(row.child("claude")) else { assert false; return }
+            let .Some(b) = w.rect_of(row.child("codex")) else { assert false; return }
+            let .Some(plain) = w.rect_of(entry.child("cta").child("create")) else { assert false; return }
+            let .Some(first) = w.rect_of(row.child("codex").child("login").child("line-0")) else { assert false; return }
+            let .Some(last) = w.rect_of(row.child("codex").child("login").child("line-1")) else { assert false; return }
+            let .Some(hint) = w.rect_of(row.child("codex").child("access").child("status")) else { assert false; return }
+            assert a.x >= 0.0 && a.right() <= b.x && b.right() <= width && a.y == b.y && a.bottom() == b.bottom()
+            assert first.right() <= b.right() && last.bottom() <= hint.y && hint.right() <= b.right()
+            assert b.bottom() <= plain.y && plain.bottom() < 700.0
+            if width == 390.0 {
+                let x = first.x + 1.0
+                let y = first.y + first.h * 0.5
+                w.input_with(mut s, .Down { x, y }, draft_scene_draw, draft_scene_dispatch)
+                w.input_with(mut s, .Up { x, y }, draft_scene_draw, draft_scene_dispatch)
+                assert s.pending.agents == ["codex"] && s.pending.codex_account == s.codex
+            } else if width == 941.0 {
+                w.input_with(mut s, .Commit { text: "Review tests" }, draft_scene_draw, draft_scene_dispatch)
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+                let mods = ui.Mods { cmd: true, shift: true }
+                w.input_with(mut s, .Key { key: .Char('1'), mods }, draft_scene_draw, draft_scene_dispatch)
+                assert s.pending.agents == ["claude"] && s.pending.title == "Review tests"
+            } else {
+                w.input_with(mut s, .Focus { id: row.child("codex") }, draft_scene_draw, draft_scene_dispatch)
+                assert w.focused() == row.child("codex")
+                w.input_with(mut s, .Key { key: .Enter }, draft_scene_draw, draft_scene_dispatch)
+                assert s.pending.agents == ["codex"]
+            }
+            assert s.pending.op == "agent_draft" && s.pending.body.is_empty()
+        }
+    }
+}
+
+test "new thread • Enter in the ordinary field still requires a name and creates a thread without an agent" {
+    provide { ui.WindowHost } {
+        let s = tab_session()
+        event(mut s, .NewThread(3))
+        let w = ui.Scene.open<Msg>(4096, 941.0, 700.0)
+        let shell = ui.Window.headless(.Dark)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draft_scene_draw)
+        let topic = chat_id().child("panel-${heading(s)}").child("entry").child("topic")
+        w.input_with(mut s, .Focus { id: topic }, draft_scene_draw, draft_scene_dispatch)
+        w.input_with(mut s, .Key { key: .Enter }, draft_scene_draw, draft_scene_dispatch)
+        assert s.pending.op.is_empty() && !s.notice.is_empty()
+        w.input_with(mut s, .Commit { text: "Notes" }, draft_scene_draw, draft_scene_dispatch)
+        w.input_with(mut s, .Key { key: .Enter }, draft_scene_draw, draft_scene_dispatch)
+        assert s.pending.op == "thread" && s.pending.title == "Notes" && s.pending.agents.is_empty()
+    }
+}

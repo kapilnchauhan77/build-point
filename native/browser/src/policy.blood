@@ -1,8 +1,8 @@
 namespace browser
 
 priv const ADDRESS_LIMIT: u64 = 4096
-priv const TITLE_LIMIT: u64 = 512
-priv const SELECTION_LIMIT: u64 = 4096
+priv const TITLE_LIMIT: u64 = wire.PAGE_TITLE_LIMIT
+priv const SELECTION_LIMIT: u64 = wire.PAGE_TEXT_LIMIT
 
 // Check the input before WHATWG normalization can hide ambiguous addresses.
 priv fn address(raw: str) -> Option<std.url.Url> {
@@ -42,22 +42,22 @@ priv struct Capture {
 // it disabled. The preview and the final capture use the same screening.
 priv fn path_offer(raw: str) -> Option<str> {
     let .Some(url) = address(raw) else { return .None }
-    if !private_origin(url) { return .None }
-    let path = screened_path(url)
+    if !wire.private_origin(url) { return .None }
+    let path = wire.screened_path(url)
     if path == "/" { return .Some("") }
     .Some(move path)
 }
 
 priv fn citation(url: std.url.Url, include_path: bool) -> Option<str> {
-    if private_origin(url) {
+    if wire.private_origin(url) {
         if !include_path { return .Some("Local page (address hidden)") }
-        let path = screened_path(url)
+        let path = wire.screened_path(url)
         if path == "/" { return .None }
         return .Some("Local page · $path")
     }
     if include_path { return .None }
     let port = if url.port is .Some(n) { ":$n" } else { "" }
-    .Some("${url.scheme}://${url.host}$port${screened_path(url)}")
+    .Some("${url.scheme}://${url.host}$port${wire.screened_path(url)}")
 }
 
 priv fn reference(raw: str, title: str, selection: str, include_text: bool, reviewed: str = "") -> Option<Capture> {
@@ -66,7 +66,7 @@ priv fn reference(raw: str, title: str, selection: str, include_text: bool, revi
     // private query and fragment. They are not returned in the citation.
     if !reviewed.is_empty() && reviewed != raw { return .None }
     let .Some(page) = citation(parsed, !reviewed.is_empty()) else { return .None }
-    let summary = clean_title(parsed, title)
+    let summary = wire.clean_title(parsed, title)
     let snippet = if include_text {
         if selection.len() > SELECTION_LIMIT || selection.trim().is_empty() { return .None }
         selection.clone()

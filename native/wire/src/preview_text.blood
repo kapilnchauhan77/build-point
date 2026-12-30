@@ -1,0 +1,14 @@
+namespace wire
+
+// Keep external plain text visibly bounded in the viewer and the draft.
+// The caller quotes every line before adding anything to the composer.
+pub fn quick_excerpt(text: str) -> bool {
+    if text.len() > 4096 { return false }
+    let i = 0u64
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if d.c != 10 && boundary(d.c) { return false }
+        i += d.len
+    }
+    true
+}

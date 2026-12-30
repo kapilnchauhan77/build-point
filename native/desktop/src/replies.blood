@@ -247,7 +247,12 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             s.reload = true
         },
         "thread" => {
+            // A named, ordinary thread deliberately starts blank. The owner
+            // may paste separately. Never inspect the clipboard or carry text.
+            let manual = s.page == .Thread && cut_available(s) && local_draft_channel(s) &&
+                s.project == q.project && r.project == q.project && r.thread != 0 && r.thread != s.thread
             switch_to(mut s, r.project, r.thread)
+            s.paste_after_cut = manual && s.draft.is_empty()
             s.reload = true
         },
         "agent_draft" => {

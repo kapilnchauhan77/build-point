@@ -57,12 +57,67 @@ test "transcript pins long conversations, scrolls continuously and keeps its pla
 
 test "short conversations sit at the top without wheel drift" {
     let s = history_sample(2)
+    let area = history_paint(history_window(s, 751.0, 520.0), 520.0)
+    assert area.top == 0.0 && area.bottom == 520.0
     let scene = ui.Scene.new<Msg>(751.0, 520.0)
     let sh = ui.FakeShell {}
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
     assert history_rect(scene, 2).y == 0.0
     assert history_shift(s, 751.0, 520.0, -5500.0).id == 0
     assert history_shift(s, 751.0, 520.0, 500.0).id == 0
+}
+
+test "long replies paint whole visible lines across fractional scroll, resize and composer growth" {
+    let s = history_sample(1)
+    let code = "\tconst x = 8 // café\n".repeat(96)
+    s.snapshot.lines[0].kind = "assistant"
+    s.snapshot.lines[0].body = "## Example\n\n~~~ts\n${code}~~~\nFinal note"
+    s.snapshot.before = 2
+    for hidden in [0.0f32, 624.25, 1812.5] {
+        s.history = HistoryAnchor { id: 2, hidden }
+        for height in [300.0f32, 760.0] {
+            let w = history_window(s, 600.0, height)
+            assert w.load && w.rows.len() == 1 && w.rows[0].parts.len() == 3
+            let row = w.rows[0]
+            let p = row.parts[1]
+            assert p.source.kind == .Code && p.height == 96.0 * FENCE_LINE_HEIGHT
+            let inset = paragraph_height(row.parts[0]) + p.source.space + CODE_TITLE + CODE_PAD
+            let origin = HISTORY_LOAD_H + MSG_HEAD + inset
+            let area = paint_relative(history_paint(w, height), origin)
+            let (first, end) = history_paint_runs(p, area)
+            assert first < end && end - first < p.runs.len() / 2
+            if first > 0 { assert p.runs[first-1].y < p.runs[first].y }
+            if end < p.runs.len() { assert p.runs[end-1].y < p.runs[end].y }
+            if hidden == 0.0 { assert first > 0 && end == p.runs.len() }
+            if hidden == 624.25 { assert first > 0 && end < p.runs.len() }
+            // A taller composer shortens the viewport within this window.
+            for view in [115.0f32, height] {
+                let bottom = history_bottom(w, view)
+                for j in 0..p.runs.len() {
+                    let y = origin + p.runs[j].y
+                    if y < bottom && y + p.line_h > bottom - view { assert j >= first && j < end }
+                }
+            }
+            // Even when the first line is culled, it remains addressable.
+            let at = hit_message(row, s.snapshot.lines[0].body, MSG_INDENT + 13.0, inset + 1.0, TextWidths {})
+            assert at == p.source.start + 1 && p.runs[0].value == "const"
+        }
+    }
+}
+
+test "centered Find retains the full wrapped reply when the window changes height" {
+    let s = history_sample(1)
+    let text = "One café 👩🏾‍💻 and more. ".repeat(75)
+    s.snapshot.lines[0].kind = "assistant"
+    s.snapshot.lines[0].body = "${text}needle ${text}"
+    s.history = HistoryAnchor { id: 2, find_byte: text.len() + 1, find_end: text.len() + 6 }
+    for h in [260.0f32, 590.0] {
+        let w = history_window(s, 365.0, h)
+        assert w.focus > 0.0 && w.height > h && w.rows.len() == 1
+        let p = w.rows[0].parts[0]
+        let (first, end) = history_paint_runs(p, paint_relative(history_paint(w, h), MSG_HEAD))
+        assert first == 0 && end == p.runs.len() && end > 20
+    }
 }
 
 test "the transcript realizes only nearby messages and precisely clamps both scroll extents" {

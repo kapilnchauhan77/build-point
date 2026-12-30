@@ -28,7 +28,9 @@ Use a disposable project to try this preview. Keep backups of important work. Th
 
 ## Write a prompt and read code
 
-**Switch between Claude and Codex.** The two buttons below the project list stay in the same order as messages arrive. Use **Ctrl+1** for Claude and **Ctrl+2** for Codex, or Command on macOS. The first use starts a private thread with a suggested name. The plus button starts another one. Check the selected login and permissions in the composer before sending. Creating or opening a thread does not run an agent.
+**Switch between Claude and Codex.** The tabs above the conversation show your last thread for each agent. Use **Ctrl+1** for Claude and **Ctrl+2** for Codex, or Command on macOS. The first use starts a private draft. Choose **+** to start another one. In short windows and while you search or expand the prompt, look below the project list for the same shortcuts.
+
+**Start a named draft.** In a local project press **Ctrl+N**, optionally name the thread, and choose Claude or Codex. The buttons show the login and file permissions. Use **Ctrl+Shift+1** or **Ctrl+Shift+2** while this form is open. You can also start a named thread without an agent. Opening a thread never submits a prompt. Check the login and recipients before sending.
 
 Sending to Claude or Codex alone updates that provider’s shortcut for the current project. A multi-agent send leaves both shortcuts in place. The local shortcut file holds up to 32 project, provider and thread references. It contains no messages or account names. Guests stay in the conversation that the host shared.
 
@@ -118,7 +120,9 @@ After running a local check, choose **Review rerun** to see the command and fold
 
 | Shortcut on Linux | Action |
 | --- | --- |
-| Ctrl+1, Ctrl+2 | Open the Claude or Codex thread in this project, starting a blank one if needed |
+| Ctrl+1, Ctrl+2 in a project | Open the Claude or Codex thread, starting a blank one if needed |
+| Ctrl+Shift+1, Ctrl+Shift+2 in New thread | Start a separate draft for Claude or Codex using the displayed account |
+| Ctrl+1, Ctrl+2, Ctrl+3 in Browser | Take a [local snapshot](native/browser/README.md#quick-preview-with-blood-browser) at desktop, tablet or phone size. Ctrl+R refreshes it |
 | Ctrl+L, Ctrl+E, Ctrl+P | Focus the prompt, toggle the expanded editor, preview the message |
 | Ctrl+[ in chat | Return to the previous local thread |
 | Ctrl+Shift+R in chat | Prepare a parallel thread with read-only agents |
@@ -189,6 +193,7 @@ In **Join shared thread**, choose **Check access** to test SSH before joining. W
 | [Project checks](native/check/README.md) | In a trusted writable project, preview a command, inspect its arguments and run it as the local owner. Commands can modify files and use the network. Guests and agents have no access to this control. |
 | [Event bots](native/autopilot/README.md) | Watch Git and task changes, post context, optionally queue offline scans. |
 | [Skills and plugins](native/extensions/README.md) | Preview skill text and manually run trusted local executables. |
+| [Quick preview](native/browser/README.md#quick-preview-with-blood-browser) | See a local HTML page inside the app with optional Blood Browser. Review the rendered text before adding it to a draft. |
 | [Browser](native/browser/README.md) | Review up to five links in one private WebKit window. An agent or teammate can suggest a [phrase to check](native/browser/README.md#check-a-page-with-an-agent). Open pages individually, keep search results or excerpts and review the draft before sending. |
 | [Page sizes](native/browser/README.md#preview-a-page-size) | Preview phone and tablet layouts and rotate the viewport. These controls resize web pages. Running native mobile apps requires a separate emulator or simulator. |
 | Project shortcuts | Open the selected local project in a terminal or file manager from **Tools**. [Archive or restore threads](native/engine/README.md) without deleting work. |

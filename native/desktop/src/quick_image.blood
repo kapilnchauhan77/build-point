@@ -1,0 +1,80 @@
+namespace studio
+
+// The largest capture is 960 × 600. Even uncompressed RGBA8 fits this
+// base64 budget, leaving room for metadata in the 4 MiB reply.
+priv const QUICK_IMAGE_LIMIT: u64 = 3 * 1024 * 1024
+
+@derive(Copy, Eq)
+priv struct QuickImage {
+    id: ui.ImageId = ui.ImageId.none()
+    host: u64 = 0
+    w: u32 = 0
+    h: u32 = 0
+}
+
+priv fn decode_quick_image(encoded: str, viewport: str) -> Option<image.Image> {
+    let (w, h) = match viewport {
+        "960x600" => (960u32, 600u32),
+        "390x700" => (390u32, 700u32),
+        "768x640" => (768u32, 640u32),
+        _ => return .None,
+    }
+    // The signature and complete IHDR occupy exactly 44 base64 characters.
+    // Check them before allocating the payload or inflating any scanlines.
+    let raw: [u8] = encoded
+    if raw.len() <= 44 || raw.len() > QUICK_IMAGE_LIMIT || raw.len() % 4 != 0 { return .None }
+    let header = [0u8; 33]
+    let .Ok(n) = try std.enc.base64_decode_into(raw[0..44], .Standard, mut header) else { return .None }
+    if n != 33 || !std.bytes.eq(header[0..16], b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR") ||
+        std.bytes.load_u32_be(header, 16) != w || std.bytes.load_u32_be(header, 20) != h ||
+        header[24] != 8 || (header[25] != 2 && header[25] != 6) || header[28] != 0 {
+        return .None
+    }
+    let .Ok(png) = try std.enc.base64_decode_vec(raw, .Standard) else { return .None }
+    let caps = image.Caps { max_pixels: w.to_u64() * h.to_u64() }
+    let .Ok(decoded) = try image.png_decode(png.view_of(), caps, .Libpng) else { return .None }
+    if decoded.w != w || decoded.h != h || decoded.pixels.len() != caps.max_pixels * 4 { return .None }
+    .Some(move decoded)
+}
+
+priv fn drop_quick_image(mut r: ui.app.Runner<ui.app.Main, Msg>, mut image_state: QuickImage)
+    needs { ui.WindowHost } {
+    let old = image_state
+    image_state = QuickImage {}
+    if old.id.is_none() { return }
+    // Texture IDs belong to one window. Closing it has already freed its images.
+    if old.host != 0 && r.window_handle(ui.app.MAIN) == old.host {
+        let _ = r.with_window(ui.app.MAIN, |mut window| { window.release_image(old.id) })
+    }
+    r.invalidate(ui.app.MAIN)
+}
+
+priv fn load_quick_image(mut r: ui.app.Runner<ui.app.Main, Msg>, mut image_state: QuickImage,
+                         encoded: str, viewport: str) -> bool needs { ui.WindowHost } {
+    // A failed refresh must never show a previous result under the new URL.
+    drop_quick_image(mut r, mut image_state)
+    let host = r.window_handle(ui.app.MAIN)
+    if host == 0 { return false }
+    let .Some(decoded) = decode_quick_image(encoded, viewport) else { return false }
+    let id = ui.ImageId.none()
+    let _ = r.with_window(ui.app.MAIN, |mut window| {
+        id = window.upload_image(decoded.pixels.view_of(), decoded.w.to_u64(), decoded.h.to_u64())
+    })
+    if id.is_none() { return false }
+    image_state = QuickImage { id, host, w: decoded.w, h: decoded.h }
+    r.invalidate(ui.app.MAIN)
+    true
+}
+
+priv fn show_quick_image(preview: QuickImage, mut v: ui.View<Msg>, width: f32) {
+    if preview.id.is_none() || preview.w == 0 || preview.h == 0 || width <= 0.0 { return }
+    let aspect = preview.w.to_f32() / preview.h.to_f32()
+    let w = std.num.min(width, preview.w.to_f32())
+    if preview.h > preview.w { w = std.num.min(w, v.height() * 0.60 * aspect) }
+    if w <= 0.0 { return }
+    let size = ui.Size { w, h: w / aspect }
+    v.row("quick-image", ui.Box { w: .Fixed(width), h: .Fixed(size.h), justify: .Center }) { mut v =>
+        v.image("preview", size, preview.id)
+        v.describe_image("Blood Browser preview, ${preview.w} by ${preview.h} pixels")
+    }
+}

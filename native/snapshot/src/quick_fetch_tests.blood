@@ -1,0 +1,68 @@
+namespace snapshot
+
+// Exercise the exact stdout format without opening a socket or running curl.
+priv fn quick_fixture(body: str, headers: str, status: str = "200") -> Option<str> {
+    let size = body.len()
+    quick_html("$body\n$headers\n$status $size")
+}
+
+test "Quick page launches an isolated GET with fixed arguments and no native fallback" {
+    let cmd = quick_curl()
+    assert cmd.program == "/usr/bin/curl" && cmd.cwd == "/" && cmd.env == .Some(["LC_ALL=C"])
+    assert cmd.timeout_ns == 2_000_000_000 && cmd.stderr == .Null && cmd.args[0] == "-q"
+    assert cmd.args.contains("--globoff") && cmd.args.contains("--noproxy") && cmd.args.contains("=http")
+    assert cmd.args.contains("--no-location") && !cmd.args.contains("--location")
+    assert cmd.args.contains("GET") && cmd.args.contains("Accept-Encoding: identity")
+    assert cmd.args.contains("--max-filesize") && cmd.args.contains("524288")
+    assert cmd.args[cmd.args.len() - 2] == "--config" && cmd.args[cmd.args.len() - 1] == "-"
+    for arg in cmd.args {
+        assert !arg.contains("://") && !arg.contains("cookie") && !arg.contains("compressed")
+    }
+    provide { std.sys.Process.Test } {
+        assert !std.sys.allows_native_spawn()
+        assert quick_fetch("http://localhost:3000/").is_none()
+        assert quick_fetch("http://localhost:3000/\"\nurl = \"http://example.org/").is_none()
+    }
+}
+
+test "Quick page accepts UTF-8 HTML with a single unambiguous content type" {
+    let page = "<p>Ready ✓</p>\n{\"content-type\":[\"text/html\"]}\n200 3\n"
+    let headers = "{\n\"content-type\":[\"Text/HTML; charset=UTF-8\"],\n\"transfer-encoding\":[\"chunked\"]\n}"
+    assert quick_fixture(page, headers) == .Some(page.clone())
+    let plain = "{\"content-type\":[\"text/html\"],\"content-length\":[\"2\"],\"server\":[\"demo\"]}"
+    assert quick_fixture("é", plain) == .Some("é")
+    assert quick_media("text/html ;\tCHARSET = \"UTF-8\"")
+    for media in ["", "text/htmlx", "text/plain", "application/xhtml+xml", "text/html, text/plain",
+        "text/html; charset=latin1", "text/html; charset=utf-16", "text/html; charset=utf-8; charset=utf-8",
+        "text/html\n", "text/html\u{a0}", "text/html; charset"] {
+        assert !quick_media(media)
+    }
+    for bad in ["{}", "{\"content-type\":[]}", "{\"content-type\":[\"text/html\",\"text/html\"]}",
+        "{\"content-type\":[\"text/html\"],\"content-encoding\":[\"gzip\"]}",
+        "{\"content-type\":[\"text/html\"],\"transfer-encoding\":[\"gzip, chunked\"]}",
+        "{\"content-type\":[\"text/html\"],\"content-length\":[\"1\"]}",
+        "{\"content-type\":[\"text/html\"],\"content-length\":[\"2\"],\"transfer-encoding\":[\"chunked\"]}"] {
+        assert quick_fixture("ok", bad).is_none()
+    }
+}
+
+test "Quick page rejects redirects, invalid text, forged metadata and oversized responses" {
+    let headers = "{\"content-type\":[\"text/html\"]}"
+    for status in ["000", "100", "201", "204", "206", "301", "302", "307", "308", "401", "500"] {
+        assert quick_fixture("ok\n$headers\n200 2", headers, status).is_none()
+    }
+    for raw in ["", "\n", "ok\n$headers", "ok\n$headers\n200 1", "ok\n$headers\n200 02",
+        "ok\n$headers\n200 999", "ok\n$headers\n200 18446744073709551615", "ok\n\n200 2"] {
+        assert quick_html(raw).is_none()
+    }
+    let invalid = std.bytes.Bytes.new()
+    invalid.push_byte(255)
+    invalid.push_str("\n$headers\n200 1")
+    assert quick_html(invalid.view_of()).is_none()
+    assert quick_fixture("ok\0", headers).is_none()
+    let full = "é".repeat(QUICK_BODY_LIMIT / 2)
+    assert quick_fixture(full, headers).is_some()
+    assert quick_fixture("$full!", headers).is_none()
+    let extra = " ".repeat(QUICK_METADATA_LIMIT)
+    assert quick_fixture("ok", "$headers$extra").is_none()
+}

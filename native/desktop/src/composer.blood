@@ -165,6 +165,7 @@ priv fn compose_replace(mut s: State, span: ui.FieldSelection, value: str, when:
         when >= prior.when && when - prior.when <= DRAFT_PAUSE_NS
     let rev = s.editor.doc.rev()
     let .Some(delta) = s.editor.doc.apply(rev, .Replace { selection, text: move text }) else { return }
+    s.paste_after_cut = false
     let available = s.editor.doc.undo_len()
     record_draft_step(mut s.editor.history, join, available, span.anchor > span.caret, prior.matched_backward)
     compose_sync(mut s, delta)

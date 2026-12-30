@@ -1,0 +1,58 @@
+namespace snapshot
+
+// Parameters are literal paths passed separately from the fixed policy.
+// No network, user directory, child processes or filesystem writes are granted.
+priv fn offline_mac_command(engine: str, dir: str, viewport: str) -> std.sys.Command {
+    let page = "$dir/preview.html"
+    // dyld opens the root directory as its openat base during startup.
+    // The literal rule grants no access to files or directories below it.
+    let policy = """
+        (version 1)
+        (deny default (with no-log))
+        (allow process-exec (literal (param "ENGINE")))
+        (allow file-read-data (literal "/"))
+        (allow file-read* file-map-executable
+            (literal (param "ENGINE"))
+            (subpath "/usr/lib")
+            (subpath "/System/Library/Frameworks")
+            (subpath "/System/Library/PrivateFrameworks"))
+        (allow file-read*
+            (literal (param "PAGE"))
+            (literal "/dev/urandom")
+            (subpath "/System/Library/Fonts"))
+        (allow sysctl-read)
+        """
+    let cmd = std.sys.command("/usr/bin/sandbox-exec")
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(["HOME=$dir", "TMPDIR=$dir", "LC_ALL=C"])
+    cmd.stderr = .Null
+    cmd.args = ["-D", "ENGINE=$engine", "-D", "PAGE=$page", "-p", policy, engine.clone()]
+    offline_args(mut cmd, "file://$page", viewport)
+    cmd
+}
+
+priv fn offline_write_page(page: str, html: str) -> bool needs { std.sys.Fs } {
+    let path = std.path.OsPath.from_str(page)
+    let .Ok(fd) = try std.sys.Fs.open_mode_os(path, .CreateNew, 0o600) else { return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return false }
+    if info.kind != .File || info.nlink != 1 || (info.mode & 0o7777) != 0o600 { return false }
+    (try std.sys.Fs.write_all(fd, html)).is_ok()
+}
+
+// The CLI only reads regular files. The private directory is always removed
+// after the child is reaped, including write, spawn, timeout and parse errors.
+priv fn offline_mac(engine: str, html: str, viewport: str, start: u64) -> Option<str>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let .Ok(tmp) = try std.r#test.TempDir.new_in("/private/tmp", "bp-render") else { return .None }
+    defer tmp.close_quiet()
+    let dir = tmp.path()
+    let .Ok(meta) = try std.sys.Fs.lstat(dir) else { return .None }
+    if meta.kind != .Dir || (meta.mode & 0o7777) != 0o700 { return .None }
+    let .Ok(page) = try tmp.join("preview.html") else { return .None }
+    if !offline_write_page(page, html) { return .None }
+    let cmd = offline_mac_command(engine, dir, viewport)
+    let result = offline_child(mut cmd, "", start)
+    let .Ok(_) = try std.sys.Fs.remove(page) else { return .None }
+    move result
+}
