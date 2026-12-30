@@ -22,6 +22,7 @@ type Entry = {
   sequence?: number
   sequenceIndex?: number
   operationId?: string
+  status?: RoomLine['replies'][number]['status']
 }
 type Thread = {
   fence: string
@@ -29,7 +30,7 @@ type Thread = {
   read(): Promise<{ entries: Entry[]; working: boolean; limited: boolean }>
   post?(text: string, operationId: string, grantId: string, check: () => void): Promise<void>
   newThreadOperation?(): string
-  watch?(wake: () => void): () => void
+  watch?(wake: () => void, live: () => void): () => void
 }
 type Resolve = (target: ProjectThreadTarget) => Promise<Thread>
 type Context = {
@@ -63,6 +64,7 @@ const scopeOf = (target: ProjectThreadTarget) =>
 const guestPrefix = (name: string) => `[Guest · ${name}] `
 const authorKey = (operation: string, name: string) => hash(JSON.stringify([operation, name]))
 const MAX_LINES = 48
+const VISIT_INTERVAL_MS = 400
 const ONLINE_MS = 15_000
 const hosts = new WeakMap<OrcaRuntimeService, ThreadRooms>()
 
@@ -229,7 +231,7 @@ class ThreadRooms {
     }
     const joined = now - visitor.seen >= ONLINE_MS || !this.visitors.has(grant.id)
     visitor.active++
-    visitor.next = Math.max(now, visitor.next) + 400
+    visitor.next = Math.max(now, visitor.next) + VISIT_INTERVAL_MS
     visitor.seen = now
     this.visitors.set(grant.id, visitor)
     if (joined) {
@@ -324,7 +326,7 @@ class ThreadRooms {
       const at = entry.at ?? 0
       const agent = entry.role === 'assistant'
       const prefix =
-        !agent && entry.operationId && /^\[Guest · ([^\]\r\n]{1,48})\] /u.exec(entry.text)?.[1]
+        !agent && entry.operationId && /^\[Guest \u00b7 ([^\]\r\n]{1,48})\] /u.exec(entry.text)?.[1]
       const name =
         prefix &&
         entry.operationId &&
@@ -342,7 +344,7 @@ class ThreadRooms {
           at,
           speaker: 'agent',
           text: '',
-          replies: [{ name: thread.agent, text, status: 'completed' }]
+          replies: [{ name: thread.agent, text, status: entry.status ?? 'completed' }]
         }
       }
       return { sequence, at, speaker: name ? 'guest' : 'host', name, text, replies: [] }
@@ -358,13 +360,20 @@ class ThreadRooms {
 
   // Arm the journal observer before reading the snapshot. This closes the gap
   // in which the next reply could otherwise be missed until the next poll.
-  private follow(grant: ThreadGrant, thread: Thread, signal: AbortSignal) {
+  private follow(grant: ThreadGrant, thread: Thread, signal: AbortSignal, tail: boolean) {
     const callbacks = this.waiting.get(grant.fence) ?? new Set<() => void>()
     let wake!: () => void
     const changed = new Promise<void>((resolve) => {
       wake = resolve
     })
-    const unsubscribe = thread.watch?.(wake)
+    // A provider can emit many appends in one visit. Keep only a wakeup, never the text.
+    const next = Date.now() + VISIT_INTERVAL_MS
+    let liveTimer: ReturnType<typeof setTimeout> | undefined
+    const unsubscribe = thread.watch?.(wake, () => {
+      if (tail && !liveTimer) {
+        liveTimer = setTimeout(wake, Math.max(0, next - Date.now()))
+      }
+    })
     callbacks.add(wake)
     this.waiting.set(grant.fence, callbacks)
     signal.addEventListener('abort', wake, { once: true })
@@ -379,6 +388,7 @@ class ThreadRooms {
       changed,
       dispose: () => {
         clearTimeout(timer)
+        clearTimeout(liveTimer)
         callbacks.delete(wake)
         if (!callbacks.size) {
           this.waiting.delete(grant.fence)
@@ -456,7 +466,7 @@ class ThreadRooms {
       if (!input.waitForChange || !input.version) {
         return await result(thread)
       }
-      const watch = this.follow(grant, thread, context.signal)
+      const watch = this.follow(grant, thread, context.signal, input.before === undefined)
       try {
         const initial = await result(thread)
         if (initial.page) {

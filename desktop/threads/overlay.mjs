@@ -71,7 +71,7 @@ import { startRoomHost }`],
   edit(`${server  }room-web-requests.ts`, [
     ["import { discoverStoredBotGroups }", `import { threadRoomsFor, ThreadRequestError } from './build-point/thread-rooms'
 import { discoverStoredBotGroups }`],
-    ["      const groups = runtime.bots.enabled() && (await discoverStoredBotGroups(runtime))", `      const service = threadRoomsFor(runtime)
+    ["      const groups =\n        runtime.parts.bots.records.enabled() && (await discoverStoredBotGroups(runtime))", `      const service = threadRoomsFor(runtime)
       if (service?.has(linkId)) {
         try {
           const result = await service.visit(linkId, secret, origin, input, {
@@ -96,7 +96,8 @@ import { discoverStoredBotGroups }`],
         }
         return
       }
-      const groups = runtime.bots.enabled() && (await discoverStoredBotGroups(runtime))`],
+      const groups =
+        runtime.parts.bots.records.enabled() && (await discoverStoredBotGroups(runtime))`],
   ]);
 
   edit("src/shared/bots/groups/bot-group-sharing.ts", [

@@ -1,12 +1,13 @@
 // Additions to the pinned development overlay. Every patch must match exactly once.
 import { readFileSync } from "node:fs";
 import { prepareCliBrand } from "./cli-brand.mjs";
+import { prepareMacHelpers } from "./release/mac-helpers.mjs";
 import { prepareThreadSharing } from "./threads/overlay.mjs";
 
 const main = "src/main/";
 const updateHint = "Quit Build Point on both computers and run build-point-update on Linux.";
 
-export function prepareProduction({ edit, write }) {
+export function prepareProduction({ edit, write, read }) {
   prepareCliBrand({ edit });
   const patch = (path, pairs) => edit(main + path + ".ts", pairs);
   // Run before any imported module can capture a sibling terminal's CLI or profile.
@@ -276,6 +277,8 @@ import type { BotShareProvisionPhoneParams }`],
         "Use a group of local agents. If the sharing port is busy, free it and restart Build Point."],
     ]);
   }
+  write(main + "menu/native-handoff.ts",
+    readFileSync(new URL("./native-handoff/native-handoff.ts", import.meta.url), "utf8"));
   for (const name of ["share-room", "room-connection", "room-partition"]) {
     write(main + "menu/" + name + ".ts", readFileSync(new URL("./" + name + ".ts", import.meta.url), "utf8"));
   }
@@ -347,4 +350,5 @@ import { joinSharedRoom } from './share-room'`],
       '<Button type="button" data-build-point-share="" variant="chat-ghost" size="icon-xs" aria-label={label}>'],
   ]);
   prepareThreadSharing({ edit, write });
+  prepareMacHelpers({ edit, read, write });
 }

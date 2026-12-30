@@ -1,16 +1,18 @@
-// Exercise the staged adapter and its real journal helpers and send envelope. Replace only
-// the runtime host and external-connector index. No profiles, agents or network are opened.
+// Exercise the staged adapter, provider streams, journal helpers and send envelope.
+// No profiles, agents, terminal launchers or network are opened.
 import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { compileFunction } from "node:vm";
+import * as util from "node:util";
 
 const location = "runtime/rpc/server/build-point";
 const shared = "../../../../../shared/";
 const registry = "../../../../native-chat/agent-session-wire/host/structured-agent-session-registry";
 const links = "../../../../external-conversations/external-conversation-links";
+const terminalPreamble = "../workers/launch/worker-dispatch-preamble";
 
 function helpers(stage) {
   const project = join(import.meta.dirname, "../..");
@@ -21,6 +23,7 @@ function helpers(stage) {
     shared + "agent-session/conversation-context/agent-session-context-clear",
     shared + "agent-session/journal/agent-session-journal-item-key",
     shared + "agent-session/journal/agent-session-journal-producer",
+    shared + "agent-session/lifecycle/records/agent-session-turn-record",
     shared + "agent-session/requests/agent-session-queued-submission",
     shared + "agent-session/view/messages/antigravity-invented-user-turn",
     shared + "agent-session/view/structured-agent-session-item-blocks",
@@ -34,19 +37,94 @@ function helpers(stage) {
     nodePaths: [join(deps, "node_modules")],
     absWorkingDir: stage,
     alias: { "#shared": join(stage, "src/shared") },
+    external: [terminalPreamble],
     stdin: {
       resolveDir: join(stage, "src/main", location),
       loader: "ts",
-      contents: modules.map((path, i) => "export * as m" + i + " from " + JSON.stringify(path)).join("\n"),
+      contents: [
+        ...modules.map((path, i) => "export * as m" + i + " from " + JSON.stringify(path)),
+        "export {createDeferredStructuredAgentSessionEventSink} from '../../../../native-chat/agent-session-wire/journal-ingress/structured-agent-session-event-sink'",
+        "export {createClaudeStreamedBlockRegistry} from '../../../../claude/structured/journal/claude-streamed-block-identity'",
+        "export {createClaudeStreamedTextCheckpoints} from '../../../../claude/structured/journal/claude-streamed-text-checkpoints'",
+        "export {claudeStreamingMessageBody} from '../../../../claude/structured/journal/claude-structured-item-translation'",
+        "export {createCodexStructuredItemStreams} from '../../../../codex/structured/items/codex-structured-item-streams'",
+      ].join("\n"),
     },
     bundle: true, platform: "node", target: "node22", format: "cjs", write: false,
   }).outputFiles[0].text;
   const mod = { exports: {} };
   compileFunction(code, ["module", "exports", "require"])(mod, mod.exports, name => {
+    if (name === "node:util") return util;
+    if (name === terminalPreamble) return { dispatchPreambleSendOptions: () => assert.fail("Unexpected terminal send") };
     assert.equal(name, "node:crypto");
     return crypto;
   });
-  return Object.fromEntries(modules.map((path, i) => [path, mod.exports["m" + i]]));
+  return {
+    helpers: Object.fromEntries(modules.map((path, i) => [path, mod.exports["m" + i]])),
+    providers: mod.exports,
+  };
+}
+
+// Use the real provider coalescers and live sink, with no desktop subscriber.
+// Only a checkpoint can replace the durable row in this synthetic journal.
+function providerStream(loaded, agent, epoch, turnScope) {
+  const api = loaded.providers;
+  const key = loaded.helpers[shared + "agent-session/journal/agent-session-journal-item-key"];
+  const deferred = api.createDeferredStructuredAgentSessionEventSink({ sessionId: "chat", logger: console });
+  const journal = { cursor: () => ({ epoch }) };
+  deferred.bind({ journal, liveTextReaders: () => null });
+  assert.equal(deferred.threadLiveText({ ...journal }), undefined);
+  const source = deferred.threadLiveText(journal);
+  let saved;
+  const sink = {
+    bindLiveText: deferred.sink.bindLiveText,
+    publishLiveText: deferred.sink.publishLiveText,
+    publish: () => {},
+    appendItem(identity, body, _options, committed) {
+      saved = { itemId: key.agentJournalItemKey(identity), sequence: 91, observedAt: 92,
+        revision: (saved?.revision ?? 0) + 1, turnScope, body };
+      committed?.(saved, epoch);
+    },
+  };
+  const windows = new Set();
+  const opts = {
+    sink, coalesceMs: 1, now: () => 10,
+    schedule(run, delay) {
+      if (delay === 1) windows.add(run);
+      return () => windows.delete(run);
+    },
+  };
+  const blocks = api.createClaudeStreamedBlockRegistry();
+  const stream = agent === "claude"
+    ? api.createClaudeStreamedTextCheckpoints({
+      ...opts, liveBody: api.claudeStreamingMessageBody,
+      persist: (identity, text, options, _end, committed) =>
+        sink.appendItem(identity, api.claudeStreamingMessageBody(text), options, committed),
+    })
+    : api.createCodexStructuredItemStreams({
+      ...opts, turnIdFor: () => "turn", attributionFor: () => ({ turnScope }),
+      identityFor: () => ({ provider: "codex", threadId: "thread", turnId: "turn", ordinal: 1 }),
+    });
+  return {
+    saved: () => saved,
+    source,
+    rebind: () => deferred.bind({ journal: { ...journal }, liveTextReaders: () => null }),
+    append(text) {
+      if (agent === "claude") {
+        const part = blocks.observe({
+          type: "stream_event", session_id: "session", uuid: "block",
+          event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+        }, 92);
+        stream.append(part.identity, part.text, part.parentToolUseId);
+      } else {
+        stream.handle("thread", "item/agentMessage/delta", { itemId: "reply", delta: text }, 92);
+      }
+      const scheduled = Array.from(windows);
+      windows.clear();
+      for (const run of scheduled) run();
+    },
+    close() { stream.dispose(); deferred.close(); },
+  };
 }
 
 export async function verifyNativeThread(isolatedModule, stage) {
@@ -57,7 +135,7 @@ export async function verifyNativeThread(isolatedModule, stage) {
   };
   const pages = [];
   const sent = [];
-  let record, deleted, linked, epoch, floor, observer, installed, beforeAdmission, afterRead;
+  let record, deleted, linked, epoch, floor, observer, installed, beforeAdmission, afterRead, source;
   const store = {
     getRecord: key => key === id ? record : null,
     requireWritableRecord: key => { assert.equal(key, id); return record; },
@@ -66,6 +144,7 @@ export async function verifyNativeThread(isolatedModule, stage) {
   };
   const host = {
     deps: { store },
+    reads: { threadLiveText: () => source },
     conversation: async key => {
       assert.equal(key, id);
       return { journal: { cursor: () => ({ epoch }), reads: { contextFloor: async () => floor } } };
@@ -94,12 +173,15 @@ export async function verifyNativeThread(isolatedModule, stage) {
     },
   };
   const runtime = {
-    ensureStructuredAgentSessionHost: async () => {},
-    getExternalConversationSeam: () => null,
-    requireStore: () => ({}),
+    parts: {
+      chatHost: { ensureStructuredAgentSessionHost: async () => {} },
+      bots: { getExternalConversationSeam: () => null },
+      host: { requireStore: () => ({}) },
+    },
   };
+  const loaded = helpers(stage);
   const { openNativeThread, newThreadOperation } = isolatedModule(location + "/native-thread.ts", "linux", {}, {
-    ...helpers(stage),
+    ...loaded.helpers,
     "node:crypto": crypto,
     [registry]: { getStructuredAgentSessionHost: () => installed },
     [links]: { findLinkForSession: () => linked },
@@ -109,7 +191,7 @@ export async function verifyNativeThread(isolatedModule, stage) {
     installed = host;
     epoch = "first";
     deleted = linked = false;
-    floor = beforeAdmission = afterRead = null;
+    floor = beforeAdmission = afterRead = source = null;
   };
   reset();
   const open = () => openNativeThread(runtime, id, workspace);
@@ -163,6 +245,94 @@ export async function verifyNativeThread(isolatedModule, stage) {
     working: true, limited: false,
   });
   const live = { kind: "turn", turnItemId: "orca:running" };
+  const snapshot = async (reader, items, state = "running", outcome) => {
+    pages.push({
+      direction: "tail", items,
+      latestTurn: { itemId: live.turnItemId, turn: { state, outcome, turnId: "turn" } },
+    });
+    return (await reader.read()).entries.map(e => [e.text, e.status]);
+  };
+  for (const agent of ["claude", "codex"]) {
+    reset();
+    record.provider = agent;
+    const stream = providerStream(loaded, agent, epoch, live);
+    source = stream.source;
+    const reader = await open();
+    let signalled = false;
+    const release = reader.watch(() => { signalled = true; });
+    try {
+      stream.append("Hel");
+      const first = stream.saved();
+      assert.deepEqual(await snapshot(reader, [first]), [["Hel", "pending"]]);
+      stream.append("lo");
+      assert(signalled, agent + " did not publish its unsaved text");
+      assert.deepEqual(source.read(new Set(["sibling"])), []);
+      assert.deepEqual(await snapshot(reader, [stream.saved()]), [["Hello", "pending"]]);
+      release();
+      signalled = false;
+      stream.append(" there");
+      assert(!signalled);
+      assert.equal(stream.saved().body.blocks[0].text, "Hel");
+      assert.deepEqual(await snapshot(await open(), [first]), [["Hello there", "pending"]]);
+      const final = row(91, "assistant", "Hello there!", { itemId: first.itemId, turnScope: live, revision: 2 });
+      assert.deepEqual(await snapshot(reader, [final], "completed", "success"), [["Hello there!", "completed"]]);
+      assert.deepEqual(await snapshot(reader, [first], "completed", "cancellation"), [["Hel", "stopped"]]);
+      assert.deepEqual(await snapshot(reader, [first], "completed", "failure"), [["Hel", "failed"]]);
+      assert.deepEqual(await snapshot(reader, [first], "interrupted"), [["Hel", "interrupted"]]);
+      assert.deepEqual(await snapshot(reader, [first], "unverifiable"), [["Hel", "interrupted"]]);
+      stream.rebind();
+      assert.deepEqual(source.read(new Set([first.itemId])), []);
+    } finally {
+      release();
+      stream.close();
+    }
+  }
+  reset();
+  const saved = row(30, "assistant", "Answer", { revision: 1, turnScope: live });
+  const growth = row(30, "assistant", "Answer private", { revision: 1, turnScope: live });
+  for (const changed of [
+    { revision: 2 }, { sequence: 29 }, { sequenceIndex: 1 }, { agentId: "child" },
+    { itemId: "other" }, { turnScope: { kind: "turn", turnItemId: "other" } },
+    { body: { ...growth.body, role: "reasoning" } },
+    { body: { ...growth.body, origin: "connector" } },
+    { body: { ...growth.body, blocks: [{ type: "text", text: "Answer private", providerFrame: {} }] } },
+    { body: { ...growth.body, blocks: [{ type: "text", text: "unrelated" }] } },
+    { body: { kind: "tool-call", input: "private" } },
+  ]) {
+    source = { read: () => [{ ...growth, ...changed }] };
+    assert.deepEqual(await snapshot(thread, [saved]), [["Answer", "pending"]]);
+  }
+  source = { read: () => [growth] };
+  assert.deepEqual(await snapshot(thread, [{ ...saved, agentId: "child" }]), []);
+  assert.deepEqual(await snapshot(thread, [{ ...saved, body: { ...saved.body, role: "reasoning" } }]), []);
+  const prefix = text => row(30, "assistant", text, { revision: 1, turnScope: live });
+  for (const partial of ["[Image: source: /private", "<heartbeat><automation_id>private", "<SYSTEM_MESSAGE>private"]) {
+    source = { read: () => [prefix(partial)] };
+    assert.deepEqual(await snapshot(thread, [prefix(partial.slice(0, 2))]), []);
+  }
+  source = { read: () => [prefix("Answer " + attachment.slice(0, -15))] };
+  assert.deepEqual(await snapshot(thread, [saved]), [["Answer", "pending"]]);
+  source = { read: () => [prefix("Answer " + attachment)] };
+  assert.deepEqual(await snapshot(thread, [saved]), [["Answer [attachment]", "pending"]]);
+  reset();
+  assert.deepEqual(await snapshot(await open(), [prefix("Answer " + attachment.slice(0, -15))],
+    "unverifiable"), [["Answer", "interrupted"]]);
+  assert.deepEqual(await snapshot(thread, [prefix("Answer C:\\Users\\Private")],
+    "completed", "cancellation"), [["Answer", "stopped"]]);
+  assert.deepEqual(await snapshot(thread, [prefix("<p>Public HTML</p>")]), [["<p>Public HTML</p>", "pending"]]);
+  // After restart a later turn can be working while the previous interrupted turn is off the tail.
+  const prior = { kind: "turn", turnItemId: "orca:prior" };
+  const priorReply = row(8, "assistant", "Incomplete", { turnScope: prior });
+  pages.push({
+    direction: "tail", latestTurn: { itemId: live.turnItemId, turn: { state: "running" } },
+    items: [priorReply, saved], hasOlder: true, window: { nextCursor: { epoch, sequence: 7 } },
+  }, {
+    direction: "before", items: [
+      { itemId: prior.turnItemId, sequence: 5, body: { kind: "turn", state: "interrupted", turnId: "prior" } },
+    ],
+  });
+  assert.deepEqual((await (await open()).read()).entries.map(e => [e.text, e.status]),
+    [["Incomplete", "interrupted"], ["Answer", "pending"]]);
   const imported = { kind: "thread" };
   const historical = (itemId, turnScope) => row(13, "assistant", "Private", { itemId, turnScope });
   pages.push({
@@ -261,5 +431,5 @@ export async function verifyNativeThread(isolatedModule, stage) {
     reset();
   }
   assert.equal(sent.length, 1);
-  console.log("Native thread boundaries, transcript privacy, attribution and admission guards passed");
+  console.log("Claude and Codex live replies, turn outcomes, thread privacy and admission guards passed");
 }

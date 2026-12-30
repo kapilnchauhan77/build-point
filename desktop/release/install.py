@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import hashlib
 import json
@@ -182,6 +183,7 @@ def stage_apps(stage, project, hosts, args, revision, pairing):
         else:
             assemble(stage, revision, payload_hash, args.mac, pairing)
             configure_linux(stage, project, args, compilers)
+            stage_linux_bundle(stage / BUNDLE, host.stage / BUNDLE)
 
 
 def matches(status, revision, pairing):
@@ -260,6 +262,40 @@ def run_latest(cache, argv):
             timeout=21600)
 
 
+def private_cache(home):
+    # Sources and dependencies may live on a larger disk. Resolve the cache once
+    # before running a build and never follow a writable third-party redirect.
+    path = home / ".cache/build-point-installer"
+    if path.is_symlink():
+        require(path.lstat().st_uid == os.getuid(), "Unexpected installer cache link owner")
+        path = path.resolve(strict=True)
+        require(path.is_dir() and path.stat().st_uid == os.getuid()
+                and not path.stat().st_mode & 0o077, "Use a private directory for the linked cache")
+        for directory in path.parents:
+            info = directory.stat()
+            require(info.st_uid in {0, os.getuid()} and
+                    (not info.st_mode & 0o022 or (info.st_mode & 0o1000 and info.st_uid == 0)),
+                    "Unsafe installer cache parent")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(path.stat().st_uid == os.getuid() and not path.stat().st_mode & 0o022,
+            "Unexpected installer cache permissions")
+    return path
+
+
+def stage_linux_bundle(source, destination):
+    # Exchange and undo must stay on the installation filesystem. Never copy
+    # over a running app, merge directories, or follow a packaged symlink.
+    if source == destination:
+        return
+    require(not destination.exists() and not destination.is_symlink(), "Unexpected incoming app")
+    try:
+        source.rename(destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        shutil.copytree(source, destination, symlinks=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--mac", default="", help="Trusted SSH alias of the Apple Silicon Mac")
@@ -278,16 +314,19 @@ def main():
     require(sys.platform == "linux" and platform.machine() == "x86_64", "Run the installer on x86-64 Linux")
     os.umask(0o077)
     os.environ["ORCA_BACKGROUND_LAUNCH"] = "1"
-    cache = Path.home() / ".cache/build-point-installer"
-    require(not cache.is_symlink(), "Unexpected cache link")
-    cache.mkdir(parents=True, exist_ok=True)
+    cache = private_cache(Path.home())
     if args.latest and not (args.check or args.rollback or args.verify):
         run_latest(cache, sys.argv[1:])
         return
     fd = os.open(cache / "install.lock", os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    stage = cache / ("release-" + secrets.token_hex(12))
-    stage.mkdir()
+    # Keep both the swap journal and the old release on the app volume, even
+    # when the larger dependency cache is on another drive.
+    activation = Path.home() / ".local/opt/build-point"
+    require(not activation.is_symlink(), "Unexpected installation link")
+    activation.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stage = activation / ("release-" + secrets.token_hex(12))
+    stage.mkdir(mode=0o700)
     hosts = [Host(stage)]
     if args.mac:
         hosts.append(Host(stage, args.mac))
@@ -296,7 +335,8 @@ def main():
         for host in hosts:
             host.prepare()
             ready.append(host)
-        deploy(stage, hosts, args)
+        with tempfile.TemporaryDirectory(prefix="build-", dir=cache) as directory:
+            deploy(Path(directory), hosts, args)
     finally:
         if (stage / "preserve").exists():
             print("Keep the staging directories for recovery:", stage, hosts[-1].remote, file=sys.stderr)

@@ -4,7 +4,7 @@ set -euo pipefail
 stage=$(realpath -- "${BUILD_POINT_STAGE:?}")
 cd "$stage/source"
 test -d .git && test ! -e node_modules && test ! -e mobile/node_modules
-test "$(git rev-parse HEAD)" = "374d6ec20f99d31fa998c1b15df45f8460bf9ad4"
+test "$(git rev-parse HEAD)" = "aebefc7b95df37c9c22fa4e3618775224de6b0dc"
 manager=$(node -p 'require("./package.json").packageManager')
 if [[ ! $manager =~ ^pnpm@([0-9]+\.[0-9]+\.[0-9]+)\+sha512\.([a-f0-9]{128})$ ]]; then
   echo 'A package manager with a pinned digest is required.' >&2

@@ -3,8 +3,10 @@ import { execFileSync } from "node:child_process";
 import { constants, copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { prepareProduction } from "./production.mjs";
+import { applyStreamOverlay } from "./threads/stream-overlay.mjs";
+import { applyRemoteOverlay } from "./remote/overlay.mjs";
 
-const revision = "374d6ec20f99d31fa998c1b15df45f8460bf9ad4";
+const revision = "aebefc7b95df37c9c22fa4e3618775224de6b0dc";
 const upstream = "https://github.com/kapilnchauhan77/orca.git";
 const production = process.argv[2] === "--production";
 const args = process.argv.slice(production ? 3 : 2);
@@ -178,5 +180,7 @@ edit(main + "updater/updater-service-slot.ts", [
   return import('./updater-service')
 })`],
 ]);
-if (production) prepareProduction({ edit, write });
+applyRemoteOverlay({ edit, write });
+if (production) prepareProduction({ edit, read, write });
+applyStreamOverlay(dest);
 console.log(`Staged Build Point${production ? " production" : ""} at ${dest} from ${revision}`);

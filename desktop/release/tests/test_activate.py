@@ -1,4 +1,5 @@
 """Prove upgrade, rollback, interrupted updates and launcher ownership using private fixtures."""
+import errno
 import json
 import subprocess
 from pathlib import Path
@@ -56,6 +57,35 @@ class Activation(unittest.TestCase):
         self.app.activate(self.app.status(), revision, False)
         self.assertEqual(activate.revision(self.app.current), revision)
         self.next_stage()
+
+    def test_external_cache_requires_an_owner_private_directory(self):
+        store = self.home / "large drive"
+        store.mkdir(mode=0o700)
+        cache = self.home / ".cache/build-point-installer"
+        cache.parent.mkdir()
+        cache.symlink_to(store)
+        self.assertEqual(install.private_cache(self.home), store.resolve())
+        store.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "private directory"):
+            install.private_cache(self.home)
+
+    def test_cross_device_install_is_verified_before_local_swap(self):
+        self.update("a")
+        candidate = self.home / "external stage/app"
+        synthetic_release(candidate, "b" * 40)
+        # A bind mount can also fail the rename, even with a matching device ID.
+        with patch.object(Path, "rename", side_effect=OSError(errno.EXDEV, "other drive")):
+            install.stage_linux_bundle(candidate, self.app.incoming)
+        self.assertEqual(activate.revision(self.app.current), "a" * 40)
+        self.assertEqual(activate.revision(self.app.incoming), "b" * 40)
+        self.assertTrue(candidate.is_dir())
+        with self.assertRaisesRegex(ValueError, "Unexpected incoming"):
+            install.stage_linux_bundle(candidate, self.app.incoming)
+        self.app.activate(self.app.status(), "b" * 40, False)
+        self.assertEqual(activate.revision(self.app.previous), "a" * 40)
+        self.app.undo()
+        self.assertEqual(activate.revision(self.app.current), "a" * 40)
+        self.assertEqual(self.profile.read_bytes(), b"synthetic durable room")
 
     def test_rollback_and_undo_restore_both_slots_without_touching_the_room(self):
         self.update("a")

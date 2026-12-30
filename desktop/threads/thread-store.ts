@@ -1,6 +1,6 @@
 import { closeSync, constants, lstatSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import SyncDatabase from '../../../../sqlite/sync-database'
 import type { RoomLink } from '#shared/bots/groups/bot-group-sharing'
 
 export type ThreadGrant = Omit<RoomLink, 'online'> & {
@@ -16,7 +16,7 @@ type Receipt = { operation: string; fingerprint: string; sent: number }
 // The agent journal remains the only transcript. Store the grant digest and
 // one-way submission fingerprints so that relaunches cannot replay a prompt.
 export class ThreadStore {
-  private readonly db: DatabaseSync
+  private readonly db: SyncDatabase
 
   constructor(profile: string) {
     const folder = join(profile, 'thread-sharing')
@@ -38,7 +38,7 @@ export class ThreadStore {
     ) {
       throw new Error('The thread links database must be private.')
     }
-    this.db = new DatabaseSync(path)
+    this.db = new SyncDatabase(path, { fileMustExist: true })
     try {
       this.db.exec(`PRAGMA foreign_keys=ON;
         PRAGMA trusted_schema=OFF;

@@ -26,9 +26,11 @@ mkdir "$stage/original"
 timeout 100 git -C "$stage/source" archive HEAD src | tar -x -C "$stage/original"
 timeout 60 node tools/reference.mjs "$stage/original"
 BP_PARITY_STRESS=1 timeout 220 npm run test:parity
-timeout 90 node desktop/smoke.mjs "$stage/source"
+timeout 100 node desktop/smoke.mjs "$stage/source"
+timeout 40 node desktop/remote/verify-remote.mjs "$stage/source" --staged
 echo 'Preparing the locked desktop dependencies'
 timeout 3600 bash "$here/dependencies.sh"
+timeout 35 node "$stage/project/desktop/dock/verify-renderer.mjs" "$stage/source"
 cd "$stage/source"
 export PATH="$stage:$PWD/node_modules/.bin:$PATH"
 timeout 260 node "$here/branding/apply.cjs"
@@ -44,6 +46,8 @@ echo 'Building desktop, room web client and mobile web assets'
 timeout 1100 node config/scripts/development/launch/run-electron-vite-targets-in-parallel.mjs --serial
 timeout 160 pnpm build:web-from-renderer:manifest
 timeout 610 pnpm build:mobile-web
+echo 'Building the matching remote workspace server for managed SSH hosts'
+timeout 300 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON "$here/server.mjs"
 echo 'Verifying and packaging the shared application payload'
 timeout 240 node "$here/pack.cjs"
 timeout 210 tar --sort=name --mtime=@0 --owner=0 --group=0 -C "$stage/payload" -czf "$stage/build-point.tar.gz" .

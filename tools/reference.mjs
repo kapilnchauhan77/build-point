@@ -1,4 +1,4 @@
-// Build a read-only compatibility oracle from the exact Kapil Code TypeScript sources.
+// Build a read-only compatibility oracle from the pinned Build Point desktop sources.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
@@ -13,8 +13,8 @@ import { createRequire } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const revision = "374d6ec20f99d31fa998c1b15df45f8460bf9ad4";
-const expected = "b3edd6e53422f1f58493fdb07327716d8269a772d656a3f62827fc8bbd75ca37";
+const revision = "aebefc7b95df37c9c22fa4e3618775224de6b0dc";
+const expected = "454b93d2edd0fbaab04d8a1cac8df1deed1d8e9dfc37aff4a9e11bf25b593301";
 assert(process.argv.length === 3, "Usage: node tools/reference.mjs /path/to/orca");
 const root = realpathSync(process.argv[2]);
 const project = fileURLToPath(new URL("../", import.meta.url));

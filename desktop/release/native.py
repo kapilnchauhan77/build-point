@@ -17,9 +17,9 @@ from pathlib import Path
 PRODUCT = "Build Point"
 APP_ID = "io.github.kapilnchauhan77.buildpoint"
 REPOSITORY = "kapilnchauhan77/build-point"
-SOURCE = "374d6ec20f99d31fa998c1b15df45f8460bf9ad4"
+SOURCE = "aebefc7b95df37c9c22fa4e3618775224de6b0dc"
 ELECTRON = "45.8.2"
-COMPANION = "1.4.324"
+COMPANION = "1.4.327"
 ELECTRON_URL = f"https://github.com/electron/electron/releases/download/v{ELECTRON}"
 COMPANION_URL = f"https://github.com/stablyai/orca/releases/download/v{COMPANION}"
 MAC = sys.platform == "darwin"
@@ -34,13 +34,13 @@ SOURCES = {
         (ELECTRON_URL, f"electron-v{ELECTRON}-linux-x64.zip",
          "fac4e412c83c71d4fe78c098aba46486db84e76e7511bce28dfe914ee2c737a3"),
         (COMPANION_URL, "orca-linux.AppImage",
-         "22781aeef062e3079dbe8e72f9f3cf3c94ceed8256ae46c53763ca57e36edfd3"),
+         "c5b5323b294d79e96aa4caf37d8a66051a874134f21b9900cbb950f993b02128"),
     ),
     "darwin": (
         (ELECTRON_URL, f"electron-v{ELECTRON}-darwin-arm64.zip",
          "4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e"),
         (COMPANION_URL, f"Orca-{COMPANION}-arm64-mac.zip",
-         "72c3ca861edbde112128a5a7702ac51e7fe55503ac4985c99a82a58391961216"),
+         "c9d136e08f01c492c7cd44b40cfca52fdec43487ee7faee6d12b5e516d53d1c3"),
     ),
 }
 
@@ -158,6 +158,73 @@ def copy_item(source, destination):
         shutil.copy2(source, destination)
 
 
+def install_remote_template(stock, payload, assets, metadata):
+    """Rebuild the shared server files and retain the authenticated native slots."""
+    template = assets / "orcad-template"
+    copy_item(stock / "orcad-template", template)
+    index = template / "orcad-template.json"
+    manifest = json.loads(index.read_text())
+    require(manifest.get("schemaVersion") == 5, "Unsupported remote server template")
+    common = manifest["commonSha256"]
+    packaged = manifest["packagedCommonPaths"]
+    bundle = payload / "build-point-server"
+    overlay = json.loads((bundle / "manifest.json").read_text())
+    code = overlay["hashes"]
+    expected = {name for name in common
+                if ("/" not in name and name.endswith(".js")) or name in {"out/cli/index.js", "out/package.json"}}
+    require({"out/package.json", "orcad.js", "orcad-server.js", "daemon-entry.js"} <= expected
+            and set(code) == expected, "Incomplete remote server build")
+    for name, checksum in code.items():
+        destination = template / name
+        source = bundle / "code" / name
+        require(name not in packaged and destination.is_file() and not destination.is_symlink()
+                and digest(destination) == common[name], "Unrecognized server file " + name)
+        require(digest(source) == checksum, "Unexpected server code " + name)
+        mode = destination.stat().st_mode & 0o777
+        destination.unlink()
+        source.rename(destination)
+        destination.chmod(mode)
+        common[name] = checksum
+    cli = json.loads((template / "out/package.json").read_text())
+    require(cli["commit"] == metadata["source"] and cli["version"] == metadata["version"],
+            "Remote and desktop builds differ")
+
+    # The branded web client has different filenames. Share the installed files.
+    prefix = "out/mobile-web/"
+    for name in list(common):
+        if name.startswith(prefix):
+            require(packaged.pop(name, None) == "app.asar.unpacked/" + name,
+                    "Expected shared remote web assets")
+            del common[name]
+    mobile = overlay["mobile"]
+    require(prefix + "index.html" in mobile, "Missing remote web entry point")
+    for name, checksum in mobile.items():
+        require(name.startswith(prefix) and ".." not in Path(name).parts, "Unexpected mobile asset")
+        relative = "app.asar.unpacked/" + name
+        require(digest(assets / relative) == checksum, "Desktop and remote web assets differ")
+        common[name] = checksum
+        packaged[name] = relative
+    index.write_text(json.dumps(manifest, separators=(",", ":")) + "\n")
+
+    if not MAC:
+        # Linux includes a Node partner for local serve outside an AppImage.
+        copy_item(stock / "node-runtime", assets / "node-runtime")
+        marker = template / "targets/linux-x64-glibc/.runtime-node"
+        node = assets / "node-runtime/bin/node"
+        require(node.is_file() and not node.is_symlink() and os.access(node, os.X_OK)
+                and digest(node) == marker.read_text().strip(), "Unexpected Linux server runtime")
+
+
+def verify_remote_template(target, payload):
+    # The verifier is bundled from the pinned source by the Linux builder.
+    with tempfile.TemporaryDirectory() as directory:
+        env = {"ELECTRON_RUN_AS_NODE": "1", "ORCA_BACKGROUND_LAUNCH": "1", "HOME": directory,
+               "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+        run(target / EXECUTABLE, payload / "build-point-server/verify.cjs", target / ASSETS,
+            cwd=directory, env=env, timeout=360)
+    print("Verified remote server template, native targets and mobile page", flush=True)
+
+
 def install_resources(stock, payload, target, meta):
     assets = target / ASSETS
     for name, version in meta["nativeDependencies"].items():
@@ -169,12 +236,12 @@ def install_resources(stock, payload, target, meta):
     for name in ["app.asar", "app.asar.unpacked", "build-point.json", "room_guest.py"]:
         (payload / name).rename(assets / name)
     for name in ["bin", "node_modules", "ripgrep", "skills", "skill-data", "plugins",
-                 "onboarding", "native-chat-visuals", "relay"]:
+                 "native-chat-visuals", "relay"]:
         copy_item(stock / name, assets / name)
     for file in stock.glob("agent-browser-*"):
         copy_item(file, assets / file.name)
     if MAC:
-        for name in ["orca-provider-exec", "orca-keyboard-layout", "orca-notification-status",
+        for name in ["orca-provider-exec", "orca-keyboard-layout",
                      "orca-process-footprint", "orca-process-query", "orca-socket-owner"]:
             helper = target / "Contents/MacOS" / name
             copy_item(stock.parent / "MacOS" / name, helper)
@@ -245,6 +312,75 @@ def sign_mac_frameworks(frameworks):
         run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", item, timeout=720)
 
 
+MAC_COMPANIONS = (
+    ("Computer Use", "orca-computer-use-macos", "build-point-computer-use", ".computer-use"),
+    ("Menu Bar", "orca-menu-bar", "build-point-menu-bar", ".menu-bar"),
+)
+
+
+def build_mac_helpers(target, stock, payload, version):
+    """Build against this application's identity, preserving macOS consent and peer checks."""
+    print("Building the Mac permission and notification helpers", flush=True)
+    package = payload / "computer-use-macos"
+    work = payload / "swift-build"
+    work.mkdir()
+    tools = dict(HOME=str(Path.home()), PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8",
+                 TMPDIR=str(work), SWIFTPM_MAX_CONCURRENT_OPERATIONS="2",
+                 CLANG_MODULE_CACHE_PATH=str(work / "modules"))
+    # The pinned Swift package only uses Apple frameworks and its own targets.
+    run("/usr/bin/xcrun", "swift", "build", "--package-path", package, "--scratch-path", work / "artifacts",
+        "-c", "release", "--product", "orca-computer-use-macos", "--jobs", "2",
+        "--disable-automatic-resolution", env=tools, timeout=3000)
+    computer = work / "artifacts/release/orca-computer-use-macos"
+    require(computer.is_file() and os.access(computer, os.X_OK), "Computer Use did not build")
+    # Check the policy without opening a GUI or requesting permissions.
+    policy = package / "Sources/OrcaComputerUseMacOSCore/TrustedOrcaApplication.swift"
+    main = work / "main.swift"
+    main.write_text(
+        f'precondition(TrustedOrcaApplication.isTrusted(bundleId: "{APP_ID}"))\n'
+        f'for other in ["{APP_ID}.other", "com.stablyai.orca", "com.github.Electron", ""] {{\n'
+        '  precondition(!TrustedOrcaApplication.isTrusted(bundleId: other))\n}\n'
+        'precondition(AgentPeerSigningPolicy.requiredPeerTeamIdentifier('
+        'helperTeamIdentifier: "TEAM", helperHasHardenedRuntime: true) == "TEAM")\n')
+    run("/usr/bin/xcrun", "swiftc", policy, main, "-o", work / "policy-test", env=tools, timeout=720)
+    run(work / "policy-test", env=tools, timeout=60)
+    plist = work / "notification.plist"
+    plist.write_bytes(plistlib.dumps(dict(CFBundleIdentifier=APP_ID, CFBundleName=PRODUCT)))
+    notice = target / "Contents/MacOS/orca-notification-status"
+    run("/usr/bin/xcrun", "swiftc", "-O", payload / "notification.swift", "-target",
+        "arm64-apple-macosx11.0", "-o", notice, "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+        "-Xlinker", "__info_plist", "-Xlinker", plist, env=tools, timeout=720)
+    run("/usr/bin/codesign", "--force", "--sign", "-", "--identifier", APP_ID, "--timestamp=none", notice)
+    run("/usr/bin/codesign", "--verify", "--strict", "-R", f'=identifier "{APP_ID}"', notice)
+
+    for name, old, exe, suffix in MAC_COMPANIONS:
+        title = PRODUCT + " " + name
+        source = stock / ("Orca " + name + ".app") / "Contents"
+        bundle = target / ASSETS / (title + ".app")
+        contents = bundle / "Contents"
+        info = plistlib.loads((source / "Info.plist").read_bytes())
+        require(info["CFBundleIdentifier"] == "com.stablyai.orca" + suffix
+                and info["CFBundleExecutable"] == old, "Unexpected Mac helper " + name)
+        identifier = APP_ID + suffix
+        (contents / "MacOS").mkdir(parents=True)
+        binary = computer if suffix == ".computer-use" else source / "MacOS" / old
+        copy_item(binary, contents / "MacOS" / exe)
+        (contents / "Resources").mkdir()
+        copy_item(payload / "mac-icon.icns", contents / "Resources/BuildPoint.icns")
+        info.update(CFBundleIdentifier=identifier, CFBundleName=title, CFBundleDisplayName=title,
+                    CFBundleExecutable=exe, CFBundleVersion=version, CFBundleShortVersionString=version,
+                    CFBundleIconFile="BuildPoint.icns")
+        for key, value in info.items():
+            if key.startswith("NS") and isinstance(value, str):
+                info[key] = value.replace("Orca", PRODUCT)
+        path = contents / "Info.plist"
+        path.write_bytes(plistlib.dumps(info))
+        run("/usr/bin/plutil", "-lint", path)
+        run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", bundle, timeout=720)
+        run("/usr/bin/codesign", "--verify", "--strict", "-R", f'=identifier "{identifier}"', bundle)
+    print("Verified the Mac computer-use, menu-bar and notification helpers", flush=True)
+
+
 def sign_mac(target, payload, version, peer):
     def stamp(bundle, title, identifier):
         path = bundle / "Contents/Info.plist"
@@ -305,9 +441,11 @@ term.onExit(({ exitCode }) => {
   console.log(process.platform, "native terminal and Electron verified", meta.revision)
 })
 """
-    env = dict(os.environ, ELECTRON_RUN_AS_NODE="1", ORCA_BACKGROUND_LAUNCH="1")
-    env.pop("NODE_OPTIONS", None)
-    run(target / EXECUTABLE, "-e", script, target / ASSETS, env=env, timeout=240 if MAC else 45)
+    with tempfile.TemporaryDirectory() as directory:
+        env = {"ELECTRON_RUN_AS_NODE": "1", "ORCA_BACKGROUND_LAUNCH": "1",
+               "HOME": directory, "XDG_CONFIG_HOME": directory, "PATH": "/usr/bin:/bin"}
+        run(target / EXECUTABLE, "-e", script, target / ASSETS, cwd=directory,
+            env=env, timeout=240 if MAC else 60)
 
 
 def probe_cli(target, version):
@@ -339,12 +477,15 @@ def assemble(stage, revision, payload_hash, peer, pairing):
     stock = runtime(stage, target, electron, companion)
     print("Preparing the application bundle", flush=True)
     install_resources(stock, payload, target, metadata)
+    install_remote_template(stock, payload, target / ASSETS, metadata)
     (target / ASSETS / "build-point-pairing").write_text(pairing + "\n")
     if MAC:
+        build_mac_helpers(target, stock, payload, metadata["version"])
         print("Signing and verifying the local Mac application", flush=True)
         sign_mac(target, payload, metadata["version"], peer)
     else:
         copy_item(payload / "linux-icon.png", target / "build-point.png")
+    verify_remote_template(target, payload)
     probe(target)
     probe_cli(target, metadata["version"])
 

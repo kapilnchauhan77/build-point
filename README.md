@@ -2,20 +2,25 @@
 
 **The focal point for creative building.**
 
-[![Room decoder checks](https://github.com/kapilnchauhan77/build-point/actions/workflows/checks.yml/badge.svg)](https://github.com/kapilnchauhan77/build-point/actions/workflows/checks.yml)
+[![Desktop and room checks](https://github.com/kapilnchauhan77/build-point/actions/workflows/checks.yml/badge.svg)](https://github.com/kapilnchauhan77/build-point/actions/workflows/checks.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Build Point brings a [Blood](https://github.com/anomalyco/blood) room history decoder to the [shared sessions branch of Kapil Code](https://github.com/kapilnchauhan77/orca/tree/374d6ec20f99d31fa998c1b15df45f8460bf9ad4). A person joining a room should see the same authors, agent replies, interrupted turns and conversation order as everyone else.
+**Build Point** is a collaborative development desktop for Linux and Apple Silicon Macs. It combines the [Orca 1.4.327 desktop](https://github.com/stablyai/orca/tree/v1.4.327) with shared project threads, multi-agent groups and resumable work. The editor, browser, terminal, Git tools, worktrees and agent controls run in the same workspace.
 
-The port targets the [message decoder](https://github.com/kapilnchauhan77/orca/blob/374d6ec20f99d31fa998c1b15df45f8460bf9ad4/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts#L44). It runs as a native command or a self-contained WebAssembly module. The packaged desktop uses the module by default, with a TypeScript fallback. The development build keeps Blood opt-in.
+[Install or update](docs/install.md) · [Test a shared thread](docs/collaboration.md) · [Develop the desktop](docs/desktop.md) · [Contribute](CONTRIBUTING.md)
 
-[Install on Linux and Mac](docs/install.md) · [Develop the desktop](docs/desktop.md) · [Two-machine checks](docs/verification.md) · [Measurements](docs/results/README.md) · [Contribute a case](CONTRIBUTING.md)
+## Work together
 
-## Share a project thread
+1. Open a project and start a chat with Claude, Codex or another configured agent. Use **Share** in the thread. Make a separate, expiring invitation for each person.
+2. Give a **Viewer** read access. A **Contributor** can send requests to the host’s agent, including requests that use the host’s files or tools. Invite trusted collaborators only.
+3. On a paired Build Point desktop, copy the invitation and choose **Rooms → Join Shared Thread from Clipboard**. Open **Files** or **Browser** beside the conversation. Those controls work on the guest’s local project. Sharing a thread leaves each person’s files and tabs separate.
+4. In **Bots**, share a group discussion when several agents should reply to the same post. Revoke a person’s link from **Share** on the host.
 
-Open a chat in **Projects** and click the Share icon beside its title. Choose **Viewer** to share recent messages and new replies. A **Contributor** can send messages to the same agent in the original thread. Invite only people you trust with the host’s tools and files. Supported local terminal transcripts are view-only. Group chats in **Bots** still let a guest address several agents.
+Use **Build Point** for the full desktop. [Build Point Native](https://github.com/kapilnchauhan77/build-point/tree/native-blood) is a separate Blood application with its own profile and invitation format. You can keep both installed.
 
-Create one private link per guest. On the same computer or a paired desktop, copy the link and choose **Rooms → Join Shared Room from Clipboard**. To end access, open **Share** on the original thread and revoke the link. See the [installation guide](docs/install.md) for a short test and instructions for SSH, updates and rollback.
+## How it fits together
+
+The [desktop fork](https://github.com/kapilnchauhan77/orca/tree/aebefc7b95df37c9c22fa4e3618775224de6b0dc) carries the shared group and recovery APIs. This repository adds the thread controls, streaming guest panel, remote isolation, packaging and [Blood](https://github.com/anomalyco/blood) room-history decoder. The packaged desktop uses the WebAssembly decoder for group history with the original TypeScript decoder as a fallback. The standalone native decoder and the development opt-in remain available. [Measurements](docs/results/README.md) cover the decoder workloads specified in each report.
 
 ## Try the decoder
 
@@ -81,7 +86,7 @@ For a clean checkout of the pinned shared-session source, run the following from
 ```sh
 npm ci --ignore-scripts
 git init .work/orca
-git -C .work/orca fetch --depth=1 https://github.com/kapilnchauhan77/orca.git 374d6ec20f99d31fa998c1b15df45f8460bf9ad4
+git -C .work/orca fetch --depth=1 https://github.com/kapilnchauhan77/orca.git aebefc7b95df37c9c22fa4e3618775224de6b0dc
 git -C .work/orca checkout --detach FETCH_HEAD
 node tools/reference.mjs .work/orca
 npm run test:parity

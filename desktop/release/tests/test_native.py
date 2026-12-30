@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import plistlib
 import stat
 import subprocess
 import sys
@@ -20,6 +21,110 @@ class NativeTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
+
+    def test_mac_companions_have_local_identity_and_executables(self):
+        target, stock, payload = [self.root / name for name in ("app", "stock", "payload")]
+        payload.mkdir()
+        (payload / "mac-icon.icns").write_bytes(b"local icon")
+        for name, old, _, suffix in native.MAC_COMPANIONS:
+            contents = stock / ("Orca " + name + ".app") / "Contents"
+            (contents / "MacOS").mkdir(parents=True)
+            (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
+                CFBundleIdentifier="com.stablyai.orca" + suffix, CFBundleExecutable=old,
+                NSCameraUsageDescription="Use camera with Orca")))
+            (contents / "MacOS" / old).write_text("from donor")
+
+        def compile_or_sign(*args, **kwargs):
+            if args[:2] == ("/usr/bin/xcrun", "swift"):
+                self.assertIn("--disable-automatic-resolution", args)
+                self.assertNotIn("SSH_AUTH_SOCK", kwargs["env"])
+                exe = payload / "swift-build/artifacts/release/orca-computer-use-macos"
+                exe.parent.mkdir(parents=True)
+                exe.write_text("from local build")
+                exe.chmod(0o700)
+
+        with patch.object(native, "run", side_effect=compile_or_sign) as run:
+            native.build_mac_helpers(target, stock, payload, "0.7.0")
+        requirements = [cmd.args[-2] for cmd in run.call_args_list if "-R" in cmd.args]
+        self.assertIn(f'=identifier "{native.APP_ID}"', requirements)
+        notice = plistlib.loads((payload / "swift-build/notification.plist").read_bytes())
+        self.assertEqual(notice["CFBundleIdentifier"], native.APP_ID)
+        for name, _, exe, suffix in native.MAC_COMPANIONS:
+            contents = target / native.ASSETS / ("Build Point " + name + ".app") / "Contents"
+            info = plistlib.loads((contents / "Info.plist").read_bytes())
+            self.assertEqual(info["CFBundleIdentifier"], native.APP_ID + suffix)
+            self.assertIn(f'=identifier "{native.APP_ID + suffix}"', requirements)
+            self.assertEqual(info["CFBundleExecutable"], exe)
+            self.assertEqual(info["NSCameraUsageDescription"], "Use camera with Build Point")
+            self.assertEqual((contents / "Resources" / info["CFBundleIconFile"]).read_bytes(), b"local icon")
+            self.assertEqual((contents / "MacOS" / exe).read_text(),
+                             "from local build" if suffix == ".computer-use" else "from donor")
+
+    def remote_fixture(self):
+        stock, payload, assets = [self.root / name for name in ("stock", "payload", "assets")]
+        stage = stock / "orcad-template"
+        bundle = payload / "build-point-server"
+        code = {}
+        base = {}
+        meta = dict(source=native.SOURCE, version="0.7.0")
+        for name in ["orcad-server.js", "daemon-entry.js", "orcad.js", "out/package.json"]:
+            old = stage / name
+            old.parent.mkdir(parents=True, exist_ok=True)
+            old.write_text("donor")
+            old.chmod(0o700)
+            base[name] = native.digest(old)
+            new = bundle / "code" / name
+            new.parent.mkdir(parents=True, exist_ok=True)
+            new.write_text(json.dumps(dict(commit=native.SOURCE, version=meta["version"]))
+                           if name == "out/package.json" else "local")
+            code[name] = native.digest(new)
+        base["out/mobile-web/retired.js"] = "0" * 64
+        manifest = dict(schemaVersion=5, commonSha256=base, targets={"darwin-arm64": {"kept": True}},
+                        packagedCommonPaths={"out/mobile-web/retired.js": "app.asar.unpacked/out/mobile-web/retired.js"})
+        (stage / "orcad-template.json").write_text(json.dumps(manifest))
+        mobile = assets / "app.asar.unpacked/out/mobile-web/index.html"
+        mobile.parent.mkdir(parents=True)
+        mobile.write_text("Mobile")
+        (bundle / "manifest.json").write_text(json.dumps(
+            dict(hashes=code, mobile={"out/mobile-web/index.html": native.digest(mobile)})))
+        node = stock / "node-runtime/bin/node"
+        node.parent.mkdir(parents=True)
+        node.write_text("node")
+        node.chmod(0o700)
+        runtime = stage / "targets/linux-x64-glibc/.runtime-node"
+        runtime.parent.mkdir(parents=True)
+        runtime.write_text(native.digest(node) + "\n")
+        return stock, payload, assets, meta
+
+    @patch.object(native, "MAC", False)
+    def test_remote_template_uses_our_code_and_mobile_assets_with_verified_runtime(self):
+        fixture = self.remote_fixture()
+        native.install_remote_template(*fixture)
+        stock, _, assets, _ = fixture
+        server = assets / "orcad-template/orcad-server.js"
+        self.assertEqual(server.read_text(), "local")
+        self.assertEqual((stock / "orcad-template/orcad-server.js").read_text(), "donor")
+        self.assertEqual(server.stat().st_mode & 0o777, 0o700)
+        manifest = json.loads((server.parent / "orcad-template.json").read_text())
+        self.assertEqual(manifest["targets"], {"darwin-arm64": {"kept": True}})
+        self.assertNotIn("out/mobile-web/retired.js", manifest["commonSha256"])
+        self.assertEqual(manifest["commonSha256"]["orcad-server.js"], native.digest(server))
+        self.assertEqual(manifest["packagedCommonPaths"],
+                         {"out/mobile-web/index.html": "app.asar.unpacked/out/mobile-web/index.html"})
+        self.assertEqual((assets / "node-runtime/bin/node").read_text(), "node")
+
+    def test_remote_template_rejects_corrupt_build(self):
+        fixture = self.remote_fixture()
+        (fixture[1] / "build-point-server/code/orcad-server.js").write_text("damaged")
+        with self.assertRaisesRegex(ValueError, "Unexpected server code"):
+            native.install_remote_template(*fixture)
+
+    @patch.object(native, "MAC", False)
+    def test_remote_template_refuses_an_unmatched_node_runtime(self):
+        fixture = self.remote_fixture()
+        (fixture[0] / "node-runtime/bin/node").write_text("wrong version")
+        with self.assertRaisesRegex(ValueError, "Unexpected Linux server runtime"):
+            native.install_remote_template(*fixture)
 
     @patch.object(native, "run")
     @patch("sys.stdout", new=io.StringIO())

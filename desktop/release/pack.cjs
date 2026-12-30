@@ -18,7 +18,7 @@ assert.equal(req("./out/package.json").commit, sha);
 assert.equal(req("./out/package.json").version, pkg.version);
 assert.equal(pkg.name, "build-point");
 assert.equal(pkg.version, require(path.join(project, "package.json")).version);
-assert.equal(sha, "374d6ec20f99d31fa998c1b15df45f8460bf9ad4");
+assert.equal(sha, "aebefc7b95df37c9c22fa4e3618775224de6b0dc");
 assert.equal(req("./node_modules/electron/package.json").version, pkg.devDependencies.electron);
 assert.equal(root, path.join(stage, "source"));
 const payload = path.join(stage, "payload");
@@ -127,6 +127,11 @@ async function pack() {
   for (const item of ["package.json", "nacl-fast.js", "nacl.js", "LICENSE"]) {
     copy("node_modules/tweetnacl/" + item, path.join(payload, "tweetnacl", item));
   }
+  copy("out/build-point-server", path.join(payload, "build-point-server"));
+  for (const part of ["Package.swift", "Sources", "Tests"]) {
+    copy("native/computer-use-macos/" + part, path.join(payload, "computer-use-macos", part));
+  }
+  copy("native/notification-status-macos/main.swift", path.join(payload, "notification.swift"));
   const archive = path.join(payload, "app.asar");
   copy(path.join(project, "desktop/room_guest.py"), path.join(payload, "room_guest.py"));
   for (const [from, name] of Object.entries({
@@ -150,7 +155,32 @@ async function pack() {
     })
       .split("\n")
       .filter(Boolean).length;
+  // Check the shipped chunks after packaging and pruning. A passing check
+  // proves inclusion, not that a device, provider or service is available.
+  const required = [
+    "NativeChatComposer", "BotGroupChat", "AccountSwitchPromptDialog", "AutomationsPage",
+    "EditorPanel", "MonacoEditor", "CombinedDiffViewer", "Terminal", "BrowserPaneOverlayLayer",
+    "EmulatorPaneOverlayLayer", "MobilePage", "TaskPage", "WorkerDockProviderDetailsDialog",
+    "PluginPanel", "SkillsPage", "DictationController", "AddRemoteHostDialogSurface",
+    "ThreadShareControls", "BotGroupShareDialog", "ThreadDock", "RoomGuest",
+  ];
+  const files = fs.readdirSync(renderer);
+  for (const name of required) {
+    const chunk = files.find((file) => file.startsWith(name + "-") && file.endsWith(".js"));
+    assert.ok(chunk && fs.statSync(path.join(renderer, chunk)).size > 0, "Missing workspace module " + name);
+  }
+  console.log("Verified", required.length, "workspace and collaboration modules in the packaged renderer");
+  assert.ok(cmd("build-point:dock-pending", main) > 0);
+  assert.ok(cmd("build-point:dock-pending", path.join(main, "../preload")) > 0);
+  assert.ok(cmd("window.buildPointDock", renderer) > 0);
   assert.ok(cmd("build-point-join-room", main) > 0);
+  for (const name of [
+    "Build Point Menu Bar.app", "build-point-menu-bar",
+    "Build Point Computer Use.app", "build-point-computer-use",
+    "orca-notification-status",
+  ]) {
+    assert.ok(cmd(name, main) > 0, "Missing packaged Mac helper lookup " + name);
+  }
   assert.ok(cmd("guest-v1.sock", main) > 0);
   assert.ok(cmd("room_guest.py", main) > 0);
   assert.ok(cmd("Build Point", main) > 0);

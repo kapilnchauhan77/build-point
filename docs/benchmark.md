@@ -8,11 +8,11 @@ Read the [Linux and Mac results](results/README.md) for paired speedups, median 
 
 Start at the Build Point repository root. Build `dist/room.wasm` with the [build instructions](../README.md). The replay uses Node 22.13 or later, including its built-in SQLite module.
 
-Use an existing clean [Kapil Code checkout at 374d6ec2](https://github.com/kapilnchauhan77/orca/tree/374d6ec20f99d31fa998c1b15df45f8460bf9ad4) or fetch a separate copy in the ignored work directory.
+Use an existing clean [Build Point desktop source at aebefc7b](https://github.com/kapilnchauhan77/orca/tree/aebefc7b95df37c9c22fa4e3618775224de6b0dc) or fetch a separate copy in the ignored work directory.
 
 ```sh
 git init .work/orca
-git -C .work/orca fetch --depth=1 https://github.com/kapilnchauhan77/orca.git 374d6ec20f99d31fa998c1b15df45f8460bf9ad4
+git -C .work/orca fetch --depth=1 https://github.com/kapilnchauhan77/orca.git aebefc7b95df37c9c22fa4e3618775224de6b0dc
 git -C .work/orca checkout --detach FETCH_HEAD
 ```
 
@@ -33,7 +33,7 @@ The quick command runs the correctness checks with short timing samples. Use the
 
 | Arm | How it decodes each row |
 | --- | --- |
-| TypeScript | The pinned [production decoder](https://github.com/kapilnchauhan77/orca/blob/374d6ec20f99d31fa998c1b15df45f8460bf9ad4/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts#L44) runs JSON.parse and Zod. |
+| TypeScript | The pinned [production decoder](https://github.com/kapilnchauhan77/orca/blob/aebefc7b95df37c9c22fa4e3618775224de6b0dc/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts#L44) runs JSON.parse and Zod. |
 | Blood | WebAssembly validates a record and selects the author handling. JavaScript materializes a fresh object. Unsupported records go through the pinned decoder. |
 | TypeScript with reuse | The production decoder uses the same snapshot helper as the Blood adapter, applied only to the known synthetic messages in this benchmark. |
 | Blood with reuse | The Blood adapter enables its optional snapshot helper. Unsupported messages still go through the pinned decoder. |

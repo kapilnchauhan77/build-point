@@ -336,6 +336,7 @@ async function verifyRooms(platform, isolated) {
   const { joinSharedRoom } = isolatedModule("menu/share-room.ts", platform, env, {
     "../startup/main-process-state": { mainProcessState: { core: { runtimeRpc } } },
     electron: { app: lifecycle, BrowserWindow, session, clipboard: { readText: async () => clipboard } },
+    "./native-handoff": { handleNativeInvitation: async () => false },
     "./room-connection": isolatedModule("menu/room-connection.ts", platform, env, {
       "node:child_process": { spawn },
     }),
@@ -501,6 +502,12 @@ if (app.buildPointProduction) {
   await verifyRoomService(isolatedModule);
   const { verifyRoomPartition } = await import("./verify-room-partition.mjs");
   await verifyRoomPartition(isolatedModule);
+  const { verifyNativeHandoff } = await import("./native-handoff/verify-native-handoff.mjs");
+  await verifyNativeHandoff(isolatedModule, stage);
+  const { verifyDockHost } = await import("./dock/verify-host.mjs");
+  await verifyDockHost(stage);
+  const { verifyGroupLive } = await import("./group-live/verify-group-live.mjs");
+  await verifyGroupLive(stage);
   const { verifyNativeThread } = await import("./threads/verify-native-thread.mjs");
   await verifyNativeThread(isolatedModule, stage);
   const { verifyTerminalThread } = await import("./threads/verify-terminal-thread.mjs");

@@ -1,4 +1,4 @@
-name: Room decoder
+name: Build Point desktop and rooms
 on:
   push:
     branches: [main]
@@ -39,7 +39,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: kapilnchauhan77/orca
-          ref: 374d6ec20f99d31fa998c1b15df45f8460bf9ad4
+          ref: aebefc7b95df37c9c22fa4e3618775224de6b0dc
           path: .work/orca
           persist-credentials: false
       - name: Compare with the original decoder
@@ -57,3 +57,4 @@ jobs:
         run: |
           node desktop/stage.mjs --production "$RUNNER_TEMP/build-point-production" .work/orca
           node desktop/smoke.mjs "$RUNNER_TEMP/build-point-production"
+          node desktop/remote/verify-remote.mjs "$RUNNER_TEMP/build-point-production" --staged

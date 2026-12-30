@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, session } from 'electron'
 import { createRoomConnection } from './room-connection'
+import { handleNativeInvitation } from './native-handoff'
 import { configureRoomPartition } from './room-partition'
 import { randomUUID } from 'node:crypto'
 import { mainProcessState } from '../startup/main-process-state'
@@ -26,7 +27,7 @@ type Connection = ReturnType<typeof createRoomConnection>
 const active = new Set<Connection>()
 let quitting = false
 
-function report(message: string, detail: string) {
+export function reportRoomError(message: string, detail: string) {
   if (quitting) return
   if (isBackgroundLaunch()) {
     console.warn('[Build Point]', message)
@@ -42,25 +43,41 @@ app.once('will-quit', () => {
   active.clear()
 })
 
-export async function joinSharedRoom(): Promise<void> {
+export async function readRoomInvitation() {
   // Only read the clipboard in response to the explicit Join menu action.
-  const invitation = (await clipboard.readText().catch(() => '')).trim()
+  const raw = await clipboard.readText().catch(() => '')
   if (quitting) return
+  if (await handleNativeInvitation(raw, {
+    background: isBackgroundLaunch(),
+    quitting: () => quitting,
+    report: reportRoomError,
+    confirm: (options) => dialog.showMessageBox(options)
+  })) return
+  if (quitting) return
+  const invitation = raw.trim()
   const match = /^http:\/\/127\.0\.0\.1:(1?677[23])\/web-index\.html\?room=[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}#[\w-]{43}$/.exec(invitation)
   if (!match || (match[1] !== localPort && match[1] !== peerPort)) {
-    report('Copy a Build Point room link', 'Use Share in a bot group or thread. Keep the suggested local address and copy the complete private link, then choose Join again.')
+    reportRoomError('Copy a Build Point room link', 'Use Share in a bot group or thread. Keep the suggested local address and copy the complete private link, then choose Join again.')
     return
   }
   const remote = match[1] === peerPort
   if (!remote && mainProcessState.core.runtimeRpc?.roomWebOrigin() !== new URL(invitation).origin) {
-    report('This room is unavailable', 'Check that Build Point is sharing on port ' + localPort + ' here. If another app uses this port, close it and restart Build Point.')
+    reportRoomError('This room is unavailable', 'Check that Build Point is sharing on port ' + localPort + ' here. If another app uses this port, close it and restart Build Point.')
     return
   }
   const host = process.env.BUILD_POINT_SSH_HOST ?? ''
   if (remote && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(host) || process.platform === 'win32')) {
-    report('Configure a trusted SSH connection', 'Start Build Point with BUILD_POINT_SSH_HOST set to an existing SSH host alias for the other computer.')
+    reportRoomError('Configure a trusted SSH connection', 'Start Build Point with BUILD_POINT_SSH_HOST set to an existing SSH host alias for the other computer.')
     return
   }
+  return { address: new URL(invitation), remote, host, isolated }
+}
+
+export async function joinSharedRoom(): Promise<void> {
+  const request = await readRoomInvitation()
+  if (!request || quitting) return
+  const { address, remote, host } = request
+  const invitation = address.href
   let connection: Connection | undefined
   let room: BrowserWindow | undefined
   let guest: Electron.Session | undefined
@@ -84,7 +101,6 @@ export async function joinSharedRoom(): Promise<void> {
     }
   }
   try {
-    const address = new URL(invitation)
     guest = session.fromPartition('build-point-room-' + randomUUID(), { cache: false })
     if (remote) guest.setUserAgent(guest.getUserAgent() + ' BuildPointRoom/1')
     guest.setPermissionCheckHandler(() => false)
@@ -131,7 +147,7 @@ export async function joinSharedRoom(): Promise<void> {
     if (released) return
     if (room && !room.isDestroyed()) room.destroy()
     release()
-    report('Could not join the shared room', remote
+    reportRoomError('Could not join the shared room', remote
       ? 'Open Build Point on the other computer. Check the trusted SSH login and update both copies of Build Point, then choose Join again.'
       : 'Check that the room is still shared on this computer, copy a fresh invitation and try again.')
   }

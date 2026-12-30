@@ -1,4 +1,6 @@
-# Verifying the shared room port
+# Earlier room decoder and paired desktop checks
+
+For the current desktop, see the [collaboration guide and release checks](collaboration.md). These earlier measurements cover the revisions specified below.
 
 These results cover the [Build Point desktop integration](https://github.com/kapilnchauhan77/build-point/commit/05165a3348cf18639e83a8528ab0ed598dabfe85) on 28 December 2026. The reference is [the shared sessions branch at 374d6ec2](https://github.com/kapilnchauhan77/orca/tree/374d6ec20f99d31fa998c1b15df45f8460bf9ad4). All examples and repositories used synthetic data. See the [separate performance report](results/README.md) for the timing distributions.
 

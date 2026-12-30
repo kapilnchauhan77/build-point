@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { prepareRoomDock } from "../dock/overlay.mjs";
 
 const renderer = "src/renderer/src/";
 const components = `${renderer}components/`;
@@ -84,9 +85,8 @@ import { TooltipProvider }`],
     ["  const cwd = row.cwd", `  const terminalSessionId = row.terminalSessionId ??
     (!newTurn && provider && provider === old?.provider ? old.terminalSessionId : undefined)
   const cwd = row.cwd`],
-    ["    old.provider === provider &&", `    old.provider === provider &&
-    old.terminalSessionId === terminalSessionId &&`],
-    ["      provider,\n      cwd,", "      provider,\n      terminalSessionId,\n      cwd,"],
+    ["  'provider',\n  'cwd',", "  'provider',\n  'terminalSessionId',\n  'cwd',"],
+    ["    provider,\n    cwd,", "    provider,\n    terminalSessionId,\n    cwd,"],
   ]);
 
   // Only the focused header responds to Rooms in split layouts.
@@ -100,6 +100,7 @@ import { TooltipProvider }`],
       "<BotGroupShareDialog focused={focused} key={JSON.stringify([group.hostId, group.id, threadId])}"],
   ]);
   extendRoomDialog(edit);
+  prepareRoomDock({ edit, write });
 }
 
 // Retain the pinned room's form, grant list, copy-once invitation, refresh and
@@ -124,7 +125,7 @@ export function BotGroupShareDialog({ group, threadId, focused = true }: Props &
       }
       const seq = ++current.current`],
     ["        setBusy(true)", "        writing.current = true\n        setBusy(true)"],
-    [`      const response = await callBotRpc<RoomLinksResult>({ hostId }, 'bots.groups.links', {
+    [`      const response = await callBotRpc({ hostId }, 'bots.groups.links', {
         groupId,
         threadId,
         action
@@ -132,7 +133,7 @@ export function BotGroupShareDialog({ group, threadId, focused = true }: Props &
         project
           ? window.buildPointRooms.links(project, action)
           : hostId && groupId
-            ? callBotRpc<RoomLinksResult>({ hostId }, 'bots.groups.links', { groupId, threadId, action })
+            ? callBotRpc({ hostId }, 'bots.groups.links', { groupId, threadId, action })
             : Promise.resolve(null)
       ).catch(() => null)`],
     ["        setBusy(false)", "        writing.current = false\n        setBusy(false)"],

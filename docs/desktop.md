@@ -2,7 +2,7 @@
 
 For the installed application, follow [Install Build Point](install.md). Development and packaged copies have different profiles and defaults. Quit one before using the other on the same port.
 
-Build Point uses the shared-session desktop from [the pinned source](https://github.com/kapilnchauhan77/orca/tree/374d6ec20f99d31fa998c1b15df45f8460bf9ad4). The overlay embeds your local WebAssembly build in the host’s room database module. Both the direct SQLite store and the worker-backed room reader call the same decoder. Guests can use an ordinary browser.
+Build Point uses the shared-session desktop from [the pinned source](https://github.com/kapilnchauhan77/orca/tree/aebefc7b95df37c9c22fa4e3618775224de6b0dc). The overlay embeds your local WebAssembly build in the host’s room database module. Both the direct SQLite store and the worker-backed room reader call the same decoder. Guests can use an ordinary browser.
 
 ## Check the integration without launching Electron
 
@@ -23,7 +23,7 @@ The smoke command bundles the staged TypeScript store in memory and uses a tempo
 
 ## Launch the development app
 
-Follow the [desktop build prerequisites](https://github.com/kapilnchauhan77/orca/blob/374d6ec20f99d31fa998c1b15df45f8460bf9ad4/.github/CONTRIBUTING.md#local-setup). The pinned checkout uses pnpm 12.18.0 and Bun 1.5.0. Native builds require Python 3, a C++ toolchain and your platform’s Electron prerequisites. The browser client build lets guests open a shared room.
+Follow the [desktop build prerequisites](https://github.com/kapilnchauhan77/orca/blob/aebefc7b95df37c9c22fa4e3618775224de6b0dc/.github/CONTRIBUTING.md#local-setup). The pinned checkout uses pnpm 12.18.0 and Bun 1.5.0. Native builds require Python 3, a C++ toolchain and your platform’s Electron prerequisites. The browser client build lets guests open a shared room.
 
 ```sh
 cd ../build-point-desktop

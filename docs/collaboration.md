@@ -1,0 +1,33 @@
+# Work together in Build Point
+
+Use [Build Point 0.7](install.md) on both machines. This edition starts with [Orca 1.4.327](https://github.com/stablyai/orca/tree/v1.4.327) and the [shared desktop fork](https://github.com/kapilnchauhan77/orca/tree/aebefc7b95df37c9c22fa4e3618775224de6b0dc). It includes the original desktop’s editor, browser, terminal, worktrees and agent tools. Blood decodes the group history. The host owns the conversation, the running agents and their tool permissions.
+
+## Try a project chat
+
+1. On the host, open a project you can edit. Start a local agent chat. Send a short message so the thread has a saved reply. Claude and Codex need their respective provider sign-ins.
+2. Click **Share** beside the thread title or on its sidebar row. Choose **Viewer** to read, or **Contributor** to let a trusted person prompt the host’s agent. Enter a guest name, choose an expiry and click **Create link**. Copy it now. Make a distinct link for each person.
+3. On the guest machine, open a project in Build Point. Copy the invitation privately and choose **Rooms → Join Shared Thread from Clipboard**. Use **Ctrl+Alt+Shift+J** on Linux or **⌘⌥⇧J** on Mac. Drag the divider to resize the conversation. **Rooms → Join in Separate Window from Clipboard** also works when you only need the conversation.
+4. With contributor access, ask the agent to explain one small function. In the guest panel, **Enter** adds a line and **Ctrl+Enter** or **⌘+Enter** sends. Check that both participants see the guest’s name. A viewer has no composer.
+5. Look for the reply to grow while the agent writes. Local Claude and Codex chats support partial replies when the provider sends visible text in chunks. A short answer or a provider that sends a single result may appear all at once. The guest sees recent conversation text. Tool events, private reasoning, file attachments and other threads stay out of this feed.
+6. Open **Share** on the host and revoke this guest’s invitation. Check that their conversation closes and the link no longer opens. A separate invitation should keep working.
+
+Only send invitations privately. Anyone holding a contributor link can direct the host’s agent within its configured permissions. The agent can read or change files and may include sensitive content in a reply. Review the history first. Revocation cannot remove a copy someone already saved.
+
+## Edit and preview changes
+
+Open **Files** in the shared panel. Choose a source file, edit it in the workspace and save with **Ctrl+S** or **⌘S**. Run your project’s development server in the workspace terminal. Click **Browser** and enter the URL the server printed. After another save, refresh the embedded page if the server lacks live reload. The shared panel can stay open while you work.
+
+Files and browser tabs belong to the workspace open on that computer. An invitation shares the conversation. It does not synchronize two checkouts or give the guest a shell. To work on one tree, connect both workspaces to the same trusted development host with separately authorized SSH access. Agree on which files each person owns. For independent edits use separate worktrees and exchange Git commits. Check paths and the Git branch before saving.
+
+## Share several agents
+
+In **Bots**, set up the agents on the host and create a group. Open the group or a discussion within it and use **Share**. From the guest panel, select one or more agents before sending a request. Deselect all agents to post a note. Each agent has its own turn. Guests see explicitly public text as it becomes available and each published answer. Private work between tools stays with the host. A project chat always targets its own agent.
+
+Keep Build Point running on the host. If it restarts, reopen the group and check the latest turns before sending again. Use **Resume …’s queue** for paused work or **Continue with …** on an eligible interrupted turn. Continuing queues a new turn for that agent. Check files and tool effects first, especially if the interruption happened during a write.
+
+## Check the workspace
+
+- Share terminal conversations as a viewer when a supported, verified transcript is available. Start a local chat for two-way prompting.
+- Use the desktop emulator pane with a configured Android emulator or a supported simulator on the appropriate host. A mobile-sized browser viewport is a web preview. Device setup and phone pairing are separate from a guest link.
+- If joining fails, check the expiry, make sure the host is open and confirm that the guest’s configured SSH alias still reaches the host. Follow the [pairing and recovery steps](install.md). Leave the room listener on loopback.
+- [Build Point Native](https://github.com/kapilnchauhan77/build-point/tree/native-blood) has its own profile and `buildpoint://` invitations. The desktop can offer to open those in the installed native edition. To use the desktop workspace on both ends, create a fresh invitation from the full desktop.

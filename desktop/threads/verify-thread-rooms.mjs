@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { mock } from 'node:test'
 import { compileFunction } from 'node:vm'
 
 function load(stage) {
@@ -40,6 +41,7 @@ export async function verifyThreadRooms(stage) {
   let fence = 'local-epoch-1'
   let count = 0
   let watched
+  let appended
   let onPost
   const room = { id: 'private-a', workspace: 'project-a', title: 'Review', kind: 'chat' }
   const sibling = { ...room, id: 'private-b' }
@@ -59,13 +61,15 @@ export async function verifyThreadRooms(stage) {
           agent: 'Test agent',
           read: async () => ({
             entries: key === fence ? history : [{ role: 'user', text: 'sibling only' }],
-            working: false,
+            working: history.at(-1)?.status === 'pending',
             limited: false
           }),
-          watch: (wake) => {
+          watch: (wake, live) => {
             watched = wake
+            appended = live
             return () => {
               watched = undefined
+              appended = undefined
             }
           },
           ...(target.kind === 'terminal'
@@ -164,22 +168,64 @@ export async function verifyThreadRooms(stage) {
     const idle = wait()
     await new Promise((resolve) => setImmediate(resolve))
     assert(watched)
-    history.push({ text: 'next reply', role: 'assistant', sequence: 63, at: 1200 })
+    const reply = { text: 'next', role: 'assistant', sequence: 63, at: 1200, status: 'pending' }
+    history.push(reply)
     watched()
     const next = await idle
-    assert.equal(next.page.lines.at(-1).replies[0].text, 'next reply')
+    const initial = next.page.lines.at(-1)
+    assert.equal(next.page.thread.working, true)
+    assert.deepEqual(initial.replies, [{ name: 'Test agent', text: 'next', status: 'pending' }])
     assert.equal(watched, undefined)
-    const controller = new AbortController()
     const follow = { kind: 'read', version: next.version, waitForChange: true }
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      const growing = visit(viewer, follow)
+      await new Promise((resolve) => setImmediate(resolve))
+      reply.text = 'next partial'
+      appended()
+      reply.text = 'next partial reply'
+      appended()
+      mock.timers.tick(500)
+      const update = await growing
+      assert.equal(update.page.lines.length, next.page.lines.length)
+      assert.equal(update.page.lines.at(-1).sequence, initial.sequence)
+      assert.deepEqual(update.page.lines.at(-1).replies, [
+        { name: 'Test agent', text: 'next partial reply', status: 'pending' }
+      ])
+      assert.equal(appended, undefined)
+      follow.version = update.version
+      const final = visit(viewer, follow)
+      await new Promise((resolve) => setImmediate(resolve))
+      reply.status = 'completed'
+      watched()
+      const done = await final
+      assert.equal(done.page.thread.working, false)
+      assert.equal(done.page.lines.at(-1).replies[0].status, 'completed')
+      assert.equal(done.page.lines.at(-1).sequence, initial.sequence)
+      follow.version = done.version
+    } finally {
+      mock.timers.reset()
+    }
+    stop()
+    assert(!readFileSync(path).includes('next partial reply'))
+    stop = start()
+    assert.equal((await visit(viewer)).page.lines.at(-1).sequence, initial.sequence)
+    const controller = new AbortController()
+    follow.version = (await visit(viewer)).version
     const aborted = denied(visit(viewer, follow, { signal: controller.signal }), 503)
     await new Promise((resolve) => setImmediate(resolve))
+    appended()
     controller.abort()
     await aborted
     assert.equal(watched, undefined)
+    assert.equal(appended, undefined)
     const pending = denied(visit(viewer, follow))
     await new Promise((resolve) => setImmediate(resolve))
+    reply.text = 'revoked partial'
+    appended()
     await current().links(room, { kind: 'revoke', id: viewer.id })
     await pending
+    assert.equal(appended, undefined)
     await denied(visit(viewer))
     const replacement = await mint('Additional')
     await current().links(room, { kind: 'revoke', id: writer.id })
