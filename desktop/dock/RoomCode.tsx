@@ -51,7 +51,7 @@ function splitCode(text: string, streaming: boolean): Part[] {
   return parts
 }
 
-type Feedback = { source: string; success: boolean }
+type Feedback = { source: string; success: boolean; selected?: boolean }
 
 function CodeBlock({
   text,
@@ -67,6 +67,7 @@ function CodeBlock({
   const [folded, setFolded] = useState(false)
   const [feedback, setFeedback] = useState<Feedback>()
   const content = useRef<HTMLPreElement>(null)
+  const latestCopy = useRef(0)
   const follow = useRef(true)
   const wasStreaming = useRef(false)
   const label = getCodeFenceLanguageLabel(language)
@@ -90,12 +91,30 @@ function CodeBlock({
   }, [text, streaming])
 
   async function copy() {
+    const current = ++latestCopy.current
     try {
-      // Only the explicit button gesture can write this displayed code block.
-      await navigator.clipboard.writeText(text)
-      setFeedback({ source: text, success: true })
+      // Only the desktop dock has a trusted preload. Keep remote guest pages
+      // inside their own browser's clipboard policy, with no bridge or reads.
+      if (window.buildPointDock) await window.api.ui.writeClipboardText(text)
+      else await navigator.clipboard.writeText(text)
+      if (current === latestCopy.current) setFeedback({ source: text, success: true })
     } catch {
-      setFeedback({ source: text, success: false })
+      if (current !== latestCopy.current) return
+      // Some browsers and the separate guest window block programmatic writes.
+      // Select the same visible bytes for the user's standard Copy command.
+      const code = content.current?.querySelector('code')
+      let selected = false
+      if (code && code.textContent === text) {
+        try {
+          const selection = window.getSelection()
+          content.current?.focus({ preventScroll: true })
+          selection?.selectAllChildren(code)
+          selected = selection?.toString() === text
+        } catch {
+          // The document can lose focus or close during a clipboard request.
+        }
+      }
+      setFeedback({ source: text, success: false, selected })
     }
   }
 
@@ -147,7 +166,9 @@ function CodeBlock({
       </div>
       {failed && (
         <p role="status" className="px-3 pb-2 text-xs text-muted-foreground">
-          Copy unavailable. Select the code and copy it manually.
+          {feedback?.selected
+            ? `Code selected. Press ${navigator.userAgent.includes('Mac') ? '⌘C' : 'Ctrl+C'} to copy.`
+            : 'Copy unavailable. Select the code and copy it manually.'}
         </p>
       )}
       {!folded && (

@@ -17,17 +17,17 @@ Only send invitations privately. Anyone holding a contributor link can direct th
 
 Open **Files** in the shared panel. Choose a source file, edit it in the workspace and save with **Ctrl+S** or **⌘S**. Run your project’s development server in the workspace terminal. Click **Browser** and enter the URL the server printed. After another save, refresh the embedded page if the server lacks live reload. The shared panel can stay open while you work.
 
-Files and browser tabs belong to the workspace open on that computer. An invitation shares the conversation. It does not synchronize two checkouts or give the guest a shell. To work on one tree, connect both workspaces to the same trusted development host with separately authorized SSH access. Agree on which files each person owns. For independent edits use separate worktrees and exchange Git commits. Check paths and the Git branch before saving.
+Files and browser tabs follow the workspace you selected. Starting with 0.7.1 the shared panel labels local and remote projects separately. Select an already connected workspace to use its files and browser. The browser needs support from that workspace’s host. An invitation shares the conversation. It does not synchronize two checkouts or give the guest a shell. To work on one tree, connect both workspaces to the same trusted development host with separately authorized SSH access. Agree on which files each person owns. For independent edits use separate worktrees and exchange Git commits. Check paths and the Git branch before saving.
 
 ## Share several agents
 
 In **Bots**, set up the agents on the host and create a group. Open the group or a discussion within it and use **Share**. From the guest panel, select one or more agents before sending a request. Deselect all agents to post a note. Each agent has its own turn. Guests see explicitly public text as it becomes available and each published answer. Private work between tools stays with the host. A project chat always targets its own agent.
 
-Keep Build Point running on the host. If it restarts, reopen the group and check the latest turns before sending again. Use **Resume …’s queue** for paused work or **Continue with …** on an eligible interrupted turn. Continuing queues a new turn for that agent. Check files and tool effects first, especially if the interruption happened during a write.
+Keep Build Point running on the host. If it restarts, reopen the group and check the latest turns before sending again. Use **Resume [name]’s queue** for paused work or **Continue with [name]** on an eligible interrupted turn. Continuing queues a new turn for that agent. Check files and tool effects first, especially if the interruption happened during a write.
 
 ## Check the workspace
 
 - Share terminal conversations as a viewer when a supported, verified transcript is available. Start a local chat for two-way prompting.
-- Use the desktop emulator pane with a configured Android emulator or a supported simulator on the appropriate host. A mobile-sized browser viewport is a web preview. Device setup and phone pairing are separate from a guest link.
+- For a phone-sized web preview, open the browser’s **⋯ → Viewport Size** menu and choose **Mobile S**, **Mobile M** or **Mobile L**. To run a native app, open the emulator pane with an Android emulator or a supported simulator configured on that host. For remote control from a phone, use the mobile pairing settings. A thread invitation grants neither device access nor phone pairing.
 - If joining fails, check the expiry, make sure the host is open and confirm that the guest’s configured SSH alias still reaches the host. Follow the [pairing and recovery steps](install.md). Leave the room listener on loopback.
 - [Build Point Native](https://github.com/kapilnchauhan77/build-point/tree/native-blood) has its own profile and `buildpoint://` invitations. The desktop can offer to open those in the installed native edition. To use the desktop workspace on both ends, create a fresh invitation from the full desktop.

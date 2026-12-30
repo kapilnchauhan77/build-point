@@ -21,9 +21,21 @@ async function verify(stage, window) {
   const writes = []
   let reads = 0
   let denyCopy = false
+  let nativeWrites = 0
+  let webWrites = 0
+  window.api = {
+    ui: {
+      writeClipboardText: async (text) => {
+        nativeWrites++
+        if (denyCopy) throw new Error('Desktop clipboard unavailable')
+        writes.push(text)
+      }
+    }
+  }
   Object.defineProperty(window.navigator, 'clipboard', {
     value: {
       writeText: async (text) => {
+        webWrites++
         if (denyCopy) throw new Error('Permission denied')
         writes.push(text)
       },
@@ -38,7 +50,8 @@ async function verify(stage, window) {
     activeWorktreeId: 'project',
     activeWorkspaceExecutionHostId: 'local',
     activeGroupIdByWorktree: { project: 'group' },
-    groupsByWorktree: {}
+    groupsByWorktree: {},
+    ensureWorktreeRootGroup: (id) => 'root-' + id
   }
   let joined
   window.buildPointDock = {
@@ -56,6 +69,8 @@ async function verify(stage, window) {
     leave: (handle) => closed.add(handle)
   }
   const passthrough = ({ children }) => children
+  let availability = { state: 'enabled', provider: 'local-client' }
+  let request
   const mocks = {
     react: require('react'),
     'react/jsx-runtime': require('react/jsx-runtime'),
@@ -90,7 +105,11 @@ async function verify(stage, window) {
     '#shared/identifiers/non-secure-context-uuid': {
       createNonSecureContextUuid: () => crypto.randomUUID()
     },
-    '#shared/execution-host/execution-host': { LOCAL_EXECUTION_HOST_ID: 'local' },
+    '#shared/execution-host/execution-host': {
+      LOCAL_EXECUTION_HOST_ID: 'local',
+      parseExecutionHostId: (host) =>
+        host === 'local' || /^(ssh|runtime):[a-z]+$/.test(host) ? { kind: host.split(':')[0] } : null
+    },
     '#shared/workspace/identity/floating-workspace-worktree': {
       isFloatingWorkspaceId: () => false
     },
@@ -109,13 +128,16 @@ async function verify(stage, window) {
     },
     '@/lib/workspace/creation/surface-policy/client-creation-action-policy': {
       getClientCreationActionPolicy: () => ({
-        'managed-browser': { state: 'enabled', provider: 'local-client' }
+        'managed-browser': availability
       })
     },
     '@/store/actions': {
       appStoreActions: {
         showRightSidebarFiles: () => actions.push('files'),
-        openNewBrowserTabInActiveWorkspace: (group) => actions.push(['browser', group]),
+        openNewBrowserTabInActiveWorkspace: (group, _split, options) => {
+          request = options
+          actions.push(['browser', group])
+        },
         openModal: (kind) => actions.push(kind)
       }
     }
@@ -233,13 +255,14 @@ async function verify(stage, window) {
     })
     await respond('Alpha beta gamma')
     assert.equal(reply.textContent, 'Alpha beta')
+    assert.ok(button('Jump to latest'))
     await act(async () => {
       selection.removeAllRanges()
       document.dispatchEvent(new Event('selectionchange'))
     })
     assert.match(el.textContent, /gamma/)
 
-    // Only the selected code goes to the browser clipboard, including during a stream.
+    // Only an explicit click sends the selected code to the trusted desktop bridge.
     // Neither raw markup nor link-like prose can become an active element.
     const code = '  const card = "<script>ignored</script>"\n  const n = 1  '
     const prefix = '[open](https://example.invalid/) <img src="file:///private">\n```ts\n'
@@ -267,7 +290,12 @@ async function verify(stage, window) {
     await click('Expand TypeScript code')
     denyCopy = true
     await click('Copy code')
-    assert.match(el.textContent, /Copy unavailable/)
+    assert.match(el.textContent, /Code selected/)
+    assert.equal(selection.toString(), updated)
+    await click('Jump to latest')
+    assert.equal(selection.rangeCount, 0)
+    assert.equal(nativeWrites, 2)
+    assert.equal(webWrites, 0)
     assert.deepEqual(writes, [code])
     denyCopy = false
     await click('Copy code')
@@ -312,6 +340,36 @@ async function verify(stage, window) {
       ['reveal', 'project', 'local'],
       ['browser', 'group']
     ])
+    assert.equal(request.isCurrentRequest(), true)
+    state.activeWorkspaceExecutionHostId = 'ssh:studio'
+    assert.equal(request.isCurrentRequest(), false)
+    await render()
+    assert.match(el.textContent, /Remote · Local copy/)
+    await click('Files')
+    delete state.activeGroupIdByWorktree.project
+    await click('Browser')
+    assert.deepEqual(actions.slice(-4), [
+      ['reveal', 'project', 'ssh:studio'],
+      'files',
+      ['reveal', 'project', 'ssh:studio'],
+      ['browser', 'root-project']
+    ])
+    availability = { state: 'enabled', provider: 'paired-runtime' }
+    state.activeWorkspaceExecutionHostId = 'runtime:peer'
+    assert.equal(request.canActivateBrowser('stale-tab'), false)
+    await render()
+    await click('Browser')
+    assert.deepEqual(actions.slice(-2), [
+      ['reveal', 'project', 'runtime:peer'],
+      ['browser', 'root-project']
+    ])
+    assert.equal(request.canActivateBrowser('new-tab'), true)
+    availability = { state: 'disabled', reason: 'offline' }
+    await click('Browser')
+    assert.equal(actions.at(-1), 'Browser access is unavailable for this workspace.')
+    state.activeWorkspaceExecutionHostId = null
+    await render()
+    assert.ok(!button('Browser') && !button('Files'))
     state.activeWorkspaceExecutionHostId = 'remote'
     await render()
     assert.ok(!button('Browser') && !button('Files'))
@@ -425,6 +483,24 @@ async function verify(stage, window) {
     await click('Copy code')
     assert.equal(writes.at(-1), '<a href="javascript:void(0)">Literal</a>')
     assert.equal(reads, 0)
+    assert.equal(nativeWrites, 5)
+    assert.equal(webWrites, 0)
+    // Browsers and separate guests have no dock bridge. Even a browser API
+    // polyfill on window.api must not route those writes to a desktop.
+    const bridge = window.buildPointDock
+    window.buildPointDock = undefined
+    await click('Copy code')
+    assert.equal(nativeWrites, 5)
+    assert.equal(webWrites, 1)
+    assert.equal(writes.length, 5)
+    denyCopy = true
+    await click('Copy code')
+    assert.equal(writes.length, 5)
+    assert.equal(nativeWrites, 5)
+    assert.equal(webWrites, 2)
+    assert.equal(reads, 0)
+    assert.match(el.textContent, /Code selected|Copy unavailable/)
+    window.buildPointDock = bridge
     state.activeOrcaProfileId = 'another'
     await render()
     assert.ok(closed.has(viewer.handle))
@@ -461,7 +537,7 @@ for (const key of [
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 try {
   await verify(stage, window)
-  console.log('Shared thread dock, live replies, local project actions and permissions passed')
+  console.log('Shared thread dock, live replies, local and remote workspace actions and permissions passed')
 } finally {
   await window.happyDOM.close()
 }

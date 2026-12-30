@@ -128,6 +128,7 @@ async function pack() {
     copy("node_modules/tweetnacl/" + item, path.join(payload, "tweetnacl", item));
   }
   copy("out/build-point-server", path.join(payload, "build-point-server"));
+  copy("resources/skills", path.join(payload, "skills"));
   for (const part of ["Package.swift", "Sources", "Tests"]) {
     copy("native/computer-use-macos/" + part, path.join(payload, "computer-use-macos", part));
   }

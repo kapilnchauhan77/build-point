@@ -52,10 +52,21 @@ export function useGuestViewport(latest: RoomPage | undefined, active: boolean) 
   }
 
   function jump() {
+    const selection = document.getSelection()
+    const el = viewport.current
+    if (
+      selection &&
+      !selection.isCollapsed &&
+      el?.contains(selection.anchorNode) &&
+      el.contains(selection.focusNode)
+    ) {
+      selection.removeAllRanges()
+    }
     setReading(undefined)
     setReviewing(false)
     follow.current = true
     scrollToEnd()
   }
-  return { viewport, onScroll, reviewing, jump, page }
+  // A selection also pauses the visible feed, even when scrolled to the end.
+  return { viewport, onScroll, reviewing: reviewing || !!reading, jump, page }
 }

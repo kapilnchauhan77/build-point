@@ -261,6 +261,26 @@ def verify_workspace_assets(assets):
     print("Verified browser driver and required terminal, worktree, plugin and speech resources", flush=True)
 
 
+def install_skill_catalog(stock, payload, assets):
+    """Only agent-browser comes from the donor. Installer records match the local CLI."""
+    source = payload / "skills"
+    manifest = json.loads((source / "current-manifest.json").read_text())
+    ledger = json.loads((source / "released-digests.json").read_text())
+    require(manifest["schemaVersion"] == 3 and ledger["schemaVersion"] == 1,
+            "Unsupported skill catalog")
+    current = {entry["name"]: entry["files"][0]["textNormalizedSha256"] for entry in manifest["skills"]}
+    require(len(current) == 11 == len(manifest["skills"]) and
+            all(re.fullmatch(r"build-point-[a-z0-9-]+", name) and re.fullmatch(r"[0-9a-f]{64}", sha)
+                for name, sha in current.items()) and current.keys() == ledger["skills"].keys() and
+            all(sha in ledger["skills"][name] for name, sha in current.items()),
+            "Bundled skill metadata mismatch")
+    dest = assets / "skills"
+    dest.mkdir()
+    copy_item(stock / "skills/agent-browser", dest / "agent-browser")
+    for item in ["current-manifest.json", "released-digests.json"]:
+        copy_item(source / item, dest / item)
+
+
 def install_resources(stock, payload, target, meta):
     assets = target / ASSETS
     for name, version in meta["nativeDependencies"].items():
@@ -271,7 +291,8 @@ def install_resources(stock, payload, target, meta):
                 "Pinned native dependency mismatch for " + name)
     for name in ["app.asar", "app.asar.unpacked", "build-point.json", "room_guest.py"]:
         (payload / name).rename(assets / name)
-    for name in ["bin", "node_modules", "ripgrep", "skills", "skill-data", "plugins",
+    install_skill_catalog(stock, payload, assets)
+    for name in ["bin", "node_modules", "ripgrep", "skill-data", "plugins",
                  "native-chat-visuals", "relay"]:
         copy_item(stock / name, assets / name)
     driver = browser_driver_name()

@@ -23,7 +23,7 @@ import { joinDockedRoom } from './room-dock-host'`],
           id: 'build-point-join-room-window',
           label: 'Join in Separate Window from Clipboard',
           click: () => { void joinSharedRoom() }`],
-    ["use Rooms → Join Shared Room from Clipboard.", "use Rooms → Join Shared Thread from Clipboard. The dock opens next to your local workspace."],
+    ["use Rooms → Join Shared Room from Clipboard.", "use Rooms → Join Shared Thread from Clipboard. The dock opens next to your selected workspace."],
   ]);
   edit("src/preload/index.ts", [
     ["    contextBridge.exposeInMainWorld('api', api)", `    contextBridge.exposeInMainWorld('api', api)

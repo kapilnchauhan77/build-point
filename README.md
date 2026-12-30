@@ -13,7 +13,7 @@
 
 1. Open a project and start a chat with Claude, Codex or another configured agent. Use **Share** in the thread. Make a separate, expiring invitation for each person.
 2. Give a **Viewer** read access. A **Contributor** can send requests to the host’s agent, including requests that use the host’s files or tools. Invite trusted collaborators only.
-3. On a paired Build Point desktop, copy the invitation and choose **Rooms → Join Shared Thread from Clipboard**. Open **Files** or **Browser** beside the conversation. Those controls work on the guest’s local project. Sharing a thread leaves each person’s files and tabs separate.
+3. On a paired Build Point desktop, copy the invitation and choose **Rooms → Join Shared Thread from Clipboard**. Open **Files** or **Browser** beside the conversation. Those controls follow the guest’s selected local or remote workspace. A thread invitation grants access to the conversation only.
 4. In **Bots**, share a group discussion when several agents should reply to the same post. Revoke a person’s link from **Share** on the host.
 
 Use **Build Point** for the full desktop. [Build Point Native](https://github.com/kapilnchauhan77/build-point/tree/native-blood) is a separate Blood application with its own profile and invitation format. You can keep both installed.

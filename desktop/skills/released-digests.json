@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "skills": {
+    "build-point-cli": [
+      "71293bbb0d42e954dc8e5d202f0a2635a9783bb6cf7ec820952265338229d8c2"
+    ],
+    "build-point-computer-use": [
+      "3e072a908f2dadb5ec6da9cc3ee886922dc0e5c08ec3d6880cbac4e12bd28781"
+    ],
+    "build-point-emulator": [
+      "00807f267c9aa27c97ab2673b2cc2055f4499810ce046bd58110fed7200fd322"
+    ],
+    "build-point-emulator-android": [
+      "a57b420bd35edb202f655fc3298436031abe83dbb8dc36a4b4dec5a62c96512f"
+    ],
+    "build-point-jira": [
+      "24041b221a9df846b43589f08881873508147395730d5c0b124b3cd8128f21bc"
+    ],
+    "build-point-jira-tickets": [
+      "96c094ea523e08f462836f7ec6789b0bd809ecab90b8a420e896b812c846a958"
+    ],
+    "build-point-linear": [
+      "e9e2960336de169f695a941d88c112593ef46ff99ccb444bae19bad18dfd1bcf"
+    ],
+    "build-point-linear-tickets": [
+      "98087a49e2a4d3ab5546c4c2321cb3305599d80c2931bd8543d97149070de73c"
+    ],
+    "build-point-orchestration": [
+      "4d8e7267937181211112bb00f0b2c1a4a85a26dde975449531fdb1fecd6ef333"
+    ],
+    "build-point-per-workspace-env": [
+      "e402ab6bb6399382c7f978889a625253a3fc9b1c34c26b9b42e483c95c6ba3af"
+    ],
+    "build-point-plugin-authoring": [
+      "e00fcb31fdde12bde967000d086437e72397888753880d7f4ef8d35997d3f09f"
+    ]
+  }
+}

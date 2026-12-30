@@ -38,6 +38,7 @@ export PATH="$stage:$PWD/node_modules/.bin:$PATH"
 echo 'Building workspace packages before checking CLI and worker handoff'
 timeout 440 pnpm build:packages
 timeout 390 node "$here/branding/apply.cjs"
+timeout 100 node "$stage/project/desktop/skills/verify.mjs" "$stage/source" --staged
 echo 'Checking the desktop, renderer and command line'
 timeout 480 pnpm tc:node --bun-threads=2 --bun-concurrency=1
 timeout 610 pnpm tc:web --bun-threads=2 --bun-concurrency=1
@@ -52,6 +53,6 @@ timeout 610 pnpm build:mobile-web
 echo 'Building the matching remote workspace server for managed SSH hosts'
 timeout 300 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON "$here/server.mjs"
 echo 'Verifying and packaging the shared application payload'
-timeout 240 node "$here/pack.cjs"
+timeout 480 node "$here/pack.cjs"
 timeout 210 tar --sort=name --mtime=@0 --owner=0 --group=0 -C "$stage/payload" -czf "$stage/build-point.tar.gz" .
 sha256sum "$stage/build-point.tar.gz"

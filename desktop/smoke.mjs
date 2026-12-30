@@ -179,7 +179,7 @@ try {
 
 // Evaluate the staged source with a synthetic Electron boundary. Never read the
 // host clipboard, contact an SSH host, create a window or touch a real profile.
-function isolatedModule(file, platform, env, mocks, log = console, uid = 1000) {
+function isolatedModule(file, platform, env, mocks, log = console, uid = 1000, argv = []) {
   const source = readFileSync(join(stage, "src/main", file), "utf8");
   const { code } = esbuild.transformSync(source, { loader: "ts", format: "cjs", target: "node22" });
   const run = compileFunction(code, ["module", "exports", "require", "process", "console"]);
@@ -187,7 +187,7 @@ function isolatedModule(file, platform, env, mocks, log = console, uid = 1000) {
   run(mod, mod.exports, (name) => {
     assert(Object.hasOwn(mocks, name), "Unmocked dependency " + name);
     return mocks[name];
-  }, { platform, env, getuid: () => uid }, log);
+  }, { platform, argv, env, getuid: () => uid }, log);
   return mod.exports;
 }
 
@@ -241,6 +241,7 @@ function verifyProfile(platform, xdg, expected) {
   const directories = [];
   isolatedModule("startup/build-point-environment.ts", platform, env, {
     electron: { app: { isPackaged: true, setPath: (key, value) => { paths[key] = value; } } },
+    "./terminal-hook-consent": { approved: () => true, canConfigureHooks: () => false },
     "node:fs": { mkdirSync: (path) => directories.push(path) },
     "node:os": { homedir: () => "/disposable" },
     "node:path": require("node:path").posix,
@@ -516,6 +517,10 @@ if (app.buildPointProduction) {
   await verifyThreadRooms(stage);
   const { verifyThreadUI } = await import("./threads/verify-thread-ui.mjs");
   await verifyThreadUI(stage);
+  const { verifyDesktopSkills } = await import("./skills/verify.mjs");
+  await verifyDesktopSkills(stage);
+  const { verifyTerminalConsent } = await import("./hooks/verify-consent.mjs");
+  await verifyTerminalConsent(isolatedModule);
   verifyLockTemp();
   verifyProfile("linux", "/xdg", "/xdg");
   verifyProfile("linux", "relative", "/disposable/.config");

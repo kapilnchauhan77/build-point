@@ -1,6 +1,6 @@
 {
   "name": "build-point",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "The focal point for creative building. Shared coding sessions and durable agents.",
   "private": true,
   "type": "module",

@@ -81,6 +81,31 @@ class NativeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "bundled-plugins.json"):
                     native.verify_workspace_assets(self.root)
 
+    def test_skills_select_local_catalog_and_keep_the_donor_browser(self):
+        stock, payload, assets = [self.root / name for name in ("stock", "payload", "assets")]
+        (stock / "skills/agent-browser").mkdir(parents=True)
+        (stock / "skills/agent-browser/SKILL.md").write_text("browser")
+        (stock / "skills/current-manifest.json").write_text("old")
+        (stock / "skills/released-digests.json").write_text("old")
+        (payload / "skills").mkdir(parents=True)
+        assets.mkdir()
+        skills = {"build-point-skill-" + str(i): [f"{i:064x}"] for i in range(11)}
+        manifest = [{"name": name, "files": [{"textNormalizedSha256": values[0]}]}
+                    for name, values in skills.items()]
+        catalog = payload / "skills/current-manifest.json"
+        ledger = payload / "skills/released-digests.json"
+        catalog.write_text(json.dumps({"schemaVersion": 3, "skills": manifest}))
+        ledger.write_text(json.dumps({"schemaVersion": 1, "skills": {}}))
+        with self.assertRaisesRegex(ValueError, "metadata mismatch"):
+            native.install_skill_catalog(stock, payload, assets)
+        self.assertFalse((assets / "skills").exists())
+        ledger.write_text(json.dumps({"schemaVersion": 1, "skills": skills}))
+        native.install_skill_catalog(stock, payload, assets)
+        self.assertEqual((assets / "skills/agent-browser/SKILL.md").read_text(), "browser")
+        for source in [catalog, ledger]:
+            self.assertEqual(native.digest(source), native.digest(assets / "skills" / source.name))
+        self.assertEqual((stock / "skills/current-manifest.json").read_text(), "old")
+
     def remote_fixture(self):
         stock, payload, assets = [self.root / name for name in ("stock", "payload", "assets")]
         stage = stock / "orcad-template"

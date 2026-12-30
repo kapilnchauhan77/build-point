@@ -23,7 +23,7 @@ import { cn } from '@/lib/class-names'
 import { appStoreActions } from '@/store/actions'
 import { useAppStore } from '@/store'
 import { useActiveWorktree } from '@/store/workspaces/selection/use-selected-worktree'
-import { LOCAL_EXECUTION_HOST_ID } from '#shared/execution-host/execution-host'
+import { LOCAL_EXECUTION_HOST_ID, parseExecutionHostId } from '#shared/execution-host/execution-host'
 import { getKnownExecutionHostIdForWorktree } from '@/lib/workspace/ownership/worktree-runtime-owner'
 import { isFloatingWorkspaceId } from '#shared/workspace/identity/floating-workspace-worktree'
 import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-activation'
@@ -39,52 +39,49 @@ function ProjectActions({ minimize, compact }: { minimize: () => void; compact: 
   const workspace = useActiveWorktree()
   const host = useAppStore((state) => getKnownExecutionHostIdForWorktree(state, workspace?.id))
   const [busy, setBusy] = useState(false)
-  const local =
-    workspace && !isFloatingWorkspaceId(workspace.id) && host === LOCAL_EXECUTION_HOST_ID
+  // A guest grant authorizes only room traffic. These actions follow the workspace
+  // the local user selected and its existing host connection, never the room peer.
+  const selected =
+    workspace && !isFloatingWorkspaceId(workspace.id) && host && parseExecutionHostId(host)
+  const local = host === LOCAL_EXECUTION_HOST_ID
 
   async function open(kind: 'files' | 'browser') {
-    if (!local || busy) return
+    if (!selected || !workspace || !host || busy) return
     const id = workspace.id
-    const isCurrent = (state: ReturnType<typeof useAppStore.getState>) =>
-      state.activeWorktreeId === id &&
-      getKnownExecutionHostIdForWorktree(state, id) === LOCAL_EXECUTION_HOST_ID
-    if (!isCurrent(useAppStore.getState())) return
-    if (
-      !activateAndRevealWorkspace(id, {
-        executionHostId: LOCAL_EXECUTION_HOST_ID,
-        providesInitialSurface: true
-      })
-    ) {
-      toast.error('Select a local project to open its workspace.')
+    const isCurrentRequest = () => {
+      const state = useAppStore.getState()
+      return state.activeWorktreeId === id && getKnownExecutionHostIdForWorktree(state, id) === host
+    }
+    if (!isCurrentRequest()) return
+    if (!activateAndRevealWorkspace(id, { executionHostId: host, providesInitialSurface: true })) {
+      toast.error('Select an available project to open its workspace.')
       return
     }
-    const state = useAppStore.getState()
-    if (!isCurrent(state)) return
-    if (compact) minimize()
+    if (!isCurrentRequest()) return
     if (kind === 'files') {
+      if (compact) minimize()
       appStoreActions.showRightSidebarFiles()
       return
     }
     setBusy(true)
     try {
+      const state = useAppStore.getState()
       const policy = getClientCreationActionPolicy(state, id)['managed-browser']
-      if (policy.state !== 'enabled' || policy.provider === 'paired-runtime') {
-        toast.error('The local browser is unavailable for this workspace.')
+      if (policy.state !== 'enabled') {
+        toast.error('Browser access is unavailable for this workspace.')
         return
       }
-      const groupId = state.activeGroupIdByWorktree[id] ?? state.groupsByWorktree[id]?.[0]?.id
-      if (groupId) {
-        await appStoreActions.openNewBrowserTabInActiveWorkspace(groupId)
-      } else {
-        appStoreActions.createBrowserTab(id, state.browserDefaultUrl ?? 'about:blank', {
-          title: 'New Browser Tab',
-          focusAddressBar: true,
-          executionHostId: LOCAL_EXECUTION_HOST_ID,
-          browserRuntimeEnvironmentId: null
-        })
-      }
+      // Use the same creation path as the workspace tab bar for local, SSH and
+      // paired browsers. Never substitute a local tab for a remote-only project.
+      const groupId = state.activeGroupIdByWorktree[id] ?? state.ensureWorktreeRootGroup(id)
+      if (!isCurrentRequest()) return
+      await appStoreActions.openNewBrowserTabInActiveWorkspace(groupId, undefined, {
+        isCurrentRequest,
+        canActivateBrowser: isCurrentRequest
+      })
+      if (compact && isCurrentRequest()) minimize()
     } catch {
-      toast.error('Couldn’t open a browser in this project.')
+      if (isCurrentRequest()) toast.error('Couldn’t open a browser in this project.')
     } finally {
       setBusy(false)
     }
@@ -93,22 +90,22 @@ function ProjectActions({ minimize, compact }: { minimize: () => void; compact: 
   return (
     <div
       role="group"
-      aria-label="Local project tools"
+      aria-label="Your project tools"
       className="flex min-w-0 items-center gap-1 border-b border-border px-3 py-1.5"
     >
       <span
         className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
-        title="Files and browser tabs stay on this computer."
+        title="Uses your selected workspace and its own access permissions."
       >
-        {local ? (
+        {selected && workspace ? (
           <span>
-            Local · <bdi>{workspace.displayName}</bdi>
+            {local ? 'Local' : 'Remote'} · <bdi>{workspace.displayName}</bdi>
           </span>
         ) : (
           'On this computer'
         )}
       </span>
-      {local ? (
+      {selected && workspace ? (
         <>
           <Button variant="ghost" size="xs" onClick={() => void open('files')}>
             <Files className="size-3.5" /> Files
