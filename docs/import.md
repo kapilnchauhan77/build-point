@@ -23,7 +23,7 @@ Choose **Continue in new chat**, edit the suggested excerpt, and click **Open dr
 | Data | Result |
 | --- | --- |
 | Local projects and folders | Rebuilt with fresh identifiers and existing local paths. A unique local repository match can preserve project members, short codes and workspace links. Supported workspace labels, pins and project groups carry over. Ambiguous memberships and unsupported host setups are skipped. Missing and remote locations appear in the preview where identified. Build Point checks whether folders inherit a remote host from their group or repository before matching local paths. Reconnect remote hosts separately. |
-| Native chats | Local saved prompts, public replies, code and available tool output are preserved as a searchable read-only archive. Imported text can contain confidential data. |
+| Native chats | Local saved prompts, public replies, code and available tool output are preserved as a searchable read-only archive. Messages delivered by agents carry an Agent label. An interrupted turn or unfinished tool preview can trigger a partial-history warning. Imported text can contain confidential data. |
 | Terminal chat previews | For an unambiguous local workspace, Orca’s saved terminal session can supply the last prompt and reply. These appear as partial previews. Full provider transcripts stay with the provider. |
 | Multi-agent groups | Local group discussions, their additional threads and saved replies are archived when membership can be attributed to the profile. Bots remain inactive. |
 | Provider settings | Supported agent choices, disabled agents, models, reasoning effort for individual models, display labels and account reminders. The preview lists imported preferences separately from account reminders. Managed accounts, credentials, API keys, active logins and their filesystem roots stay behind. An independently signed-in system CLI may already be available. |
@@ -31,7 +31,11 @@ Choose **Continue in new chat**, edit the suggested excerpt, and click **Open dr
 | Cloud-linked profiles | Only data stored locally. Build Point does not download cloud history, transfer an organization membership or reuse a sign-in. |
 | Other data | Sidebar-only titles and snoozes, unsent drafts, active processes, pending work, tool permissions, shell commands, browser sessions, plugins, hook configuration, trust grants and room invitations are outside the import. |
 
+When a project spans several computers, Build Point can keep its local members and short code if it can verify one local checkout and identify the other registrations as remote. No remote registration is created. If a saved active model is unavailable, supported effort settings for other models can still carry over. Choose the model to use its saved setting.
+
 Only claimed, available uploads are copied. A missing history or attachment is reported when recognized. A conversation that cannot be attributed to one profile may be omitted. Teammates’ private bot chats are excluded. The importer never follows paths to outside provider transcripts. Keep the original installation for anything it stored separately.
+
+Each import reflects what the importer could read at the time. Updating Build Point leaves existing copies unchanged. In a copy created before 0.7.7, a message from another agent may be labeled **You** and an interrupted turn may lack a warning. Review the source in Orca before using older text as instructions.
 
 ## Upgrading from 0.7.3
 

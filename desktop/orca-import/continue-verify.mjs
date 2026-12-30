@@ -256,6 +256,13 @@ async function verifyArchiveReads({
   assert.match(context, /most recent question/)
   assert.match(context, /“Thread”/)
   assert.doesNotMatch(context, /private tool output|together|archive-only-preview/)
+  const excerpt = draftContext({ title: 'Thread' }, [
+    { role: 'user', author: 'Agent', text: '🌲'.repeat(7_000) },
+    { role: 'user', text: 'My own question' }
+  ])
+  assert.match(excerpt, /<excerpt>\nAgent\n🌲+\n\nYou\nMy own question\n<\/excerpt>/u)
+  assert.ok(excerpt.isWellFormed())
+  assert.ok(excerpt.split('<excerpt>\n')[1].split('\n</excerpt>')[0].length <= 14_000)
   const skipped = new AbortController()
   skipped.abort()
   const offline = {

@@ -26,6 +26,8 @@ async function bundle(root) {
       loader: 'ts',
       resolveDir: join(root, 'src/main'),
       contents: `
+        export { historyLines } from ${JSON.stringify(join(here, 'history-lines.ts'))}
+        export { archivePage, createArchive } from ${JSON.stringify(join(here, 'archive-store.ts'))}
         export { readHistory } from ${JSON.stringify(join(here, 'history-reader.ts'))}
         export { findOwner, owners } from ${JSON.stringify(join(here, 'catalog-utils.ts'))}
         export { collectTerminalPreviews, writeTerminalPreviews } from ${JSON.stringify(join(here, 'terminal-previews.ts'))}
@@ -70,6 +72,20 @@ const workspace = 'workspace-1'
 const wall = 'echo regular output\n'.repeat(2048)
 const message = (role, text) => ({ kind: 'message', role, blocks: [{ type: 'text', text }] })
 
+const agentRequest = (text) => ({
+  ...message('user', text),
+  from: {
+    kind: 'agent',
+    senders: [
+      {
+        name: 'You',
+        party: { address: 'private-address', terminalHandle: null, orcaSessionId: null }
+      }
+    ],
+    orchestration: null
+  }
+})
+
 function seed(api, folder) {
   const old = join(folder, 'agent-session-journal.db')
   const current = join(folder, 'agent-session-domain.db')
@@ -103,6 +119,7 @@ function seed(api, folder) {
       add(legacy, id)
       legacy.prepare('INSERT INTO journal_sessions VALUES(?,?,?)').run(id, workspace, 'e1')
       const base = { v: 2, epoch: 'e1', fence: 1, ts: 10 }
+      const saved = (text) => (id === converted ? agentRequest(text) : message('assistant', text))
       api.insertJournalRow(legacy, id, {
         ...base,
         seq: 1,
@@ -116,7 +133,7 @@ function seed(api, folder) {
         kind: 'item',
         revision: 1,
         itemId: 'answer',
-        body: message('assistant', 'earlier')
+        body: saved('earlier')
       })
       api.insertJournalRow(legacy, id, {
         ...base,
@@ -124,7 +141,7 @@ function seed(api, folder) {
         kind: 'item',
         revision: 2,
         itemId: 'answer',
-        body: message('assistant', 'archive')
+        body: saved('archive')
       })
     }
   } finally {
@@ -270,6 +287,103 @@ function seed(api, folder) {
     db.close()
   }
   return [current, old]
+}
+
+// A completed message isn't evidence of a completed turn. Keep the fragment and
+// the authorship of user-role deliveries through storage, list and draft reads.
+function checkArchivedTurns(api, folder) {
+  const report = { threads: 0, messages: 0, incomplete: 0 }
+  const archive = api.createArchive(folder, folder, {}, report)
+  const save = (project, ...bodies) => {
+    const updatedAt = report.threads + 1
+    archive.start({ title: 'codex', provider: 'codex', updatedAt, closed: true }, project)
+    const lines = api.historyLines(archive, assert.fail)
+    bodies.forEach((body) => lines.item({ body }))
+    lines.finish()
+  }
+  const tool = { kind: 'tool-call', name: 'Read', state: 'failed', input: {} }
+  const turn = { kind: 'turn', turnId: 'fixture-turn' }
+  const fragment = { ...message('assistant', 'Saved fragment'), state: 'completed' }
+  try {
+    save(
+      'Interrupted turn',
+      agentRequest('Review the plan'),
+      { ...message('user', 'CLI delivery'), typedBy: { by: 'agent', deviceId: 'private-device' } },
+      { ...message('user', 'From phone'), typedBy: { by: 'device', deviceId: 'private-device' } },
+      { ...message('user', 'Automation'), origin: 'automation-run' },
+      { ...message('user', 'Posted elsewhere'), origin: 'connector' },
+      { ...message('user', 'Shared context'), quoted: [[0, 14]] },
+      { ...message('user', 'My reply'), typedBy: { by: 'host' } },
+      fragment,
+      { ...turn, state: 'interrupted' }
+    )
+    save('Finished', message('user', 'Local opening'), fragment, tool, {
+      ...turn,
+      state: 'completed'
+    })
+    save('Running', fragment, { ...turn, state: 'running' })
+    save('Unverifiable', fragment, { ...turn, state: 'unverifiable' })
+    save('Old status', fragment, {
+      kind: 'status',
+      text: 'private-status',
+      turnLifecycle: { turnId: turn.turnId, state: 'interrupted' }
+    })
+    save('Stopped', fragment, {
+      kind: 'status',
+      text: 'private-status',
+      orcaStop: { cause: 'quit' }
+    })
+    save('Lost tool', fragment, { ...tool, endedAs: 'unverifiable' })
+    save('Stopped tool', fragment, { ...tool, endedAs: 'interrupted' })
+    save('Embedded tool', {
+      ...fragment,
+      blocks: [
+        ...fragment.blocks,
+        { type: 'tool-call', name: 'Read', state: 'failed', endedAs: 'interrupted' }
+      ]
+    })
+    save('Preview', fragment, {
+      ...tool,
+      state: 'completed',
+      codexHelperPreview: true,
+      output: { head: 'Preview only', byteLength: 12, digest: 'd', truncated: false }
+    })
+    archive.commit()
+  } finally {
+    archive.close()
+  }
+  const list = api.archivePage(folder, { action: 'list', query: '', offset: 0 }).results
+  assert.equal(list.length, 10)
+  for (const row of list) {
+    assert.equal(row.incomplete, row.project !== 'Finished', row.project)
+    assert.equal(row.firstPrompt, row.project === 'Finished' ? 'Local opening' : undefined)
+  }
+  assert.equal(report.incomplete, 9)
+  const read = (project) => {
+    const { id } = list.find((row) => row.project === project)
+    return api.archivePage(folder, { action: 'messages', thread: id, before: 0 })
+  }
+  const page = read('Interrupted turn')
+  assert.deepEqual(page.recent, page.results)
+  assert.deepEqual(
+    page.results.map(({ role, author, text }) => [role, author, text]),
+    [
+      ['user', 'Agent', 'Review the plan'],
+      ['user', 'Agent', 'CLI delivery'],
+      ['user', 'Paired device', 'From phone'],
+      ['user', 'System', 'Automation'],
+      ['user', 'Connector', 'Posted elsewhere'],
+      ['user', 'Quoted input', 'Shared context'],
+      ['user', '', 'My reply'],
+      ['assistant', '', 'Saved fragment']
+    ]
+  )
+  assert.doesNotMatch(JSON.stringify(page), /private-|fixture-turn/)
+  assert.deepEqual(
+    read('Old status').results.map((line) => line.text),
+    ['Saved fragment']
+  )
+  assert.equal(read('Preview').results.at(-1).text, 'Preview only')
 }
 
 function checkTerminalPreviews(api, folder, files) {
@@ -540,6 +654,7 @@ export async function verifyHistory(stage) {
         ['archive']
       )
     }
+    assert.equal(result.get(converted).lines[0].author, 'Agent')
     assert.equal(result.get('missing-state').head.closed, false)
     assert.deepEqual(
       result.get('incomplete').lines.map((line) => line.text),
@@ -572,6 +687,7 @@ export async function verifyHistory(stage) {
       files.map((file) => readFileSync(file)),
       snapshots
     )
+    checkArchivedTurns(api, folder)
     checkTerminalPreviews(api, folder, files)
   } finally {
     rmSync(folder, { force: true, recursive: true })
