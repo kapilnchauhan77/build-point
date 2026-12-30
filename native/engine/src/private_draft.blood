@@ -30,6 +30,7 @@ priv fn fork_draft(db: u64, q: wire.Request, now: u64) -> wire.Response needs { 
     }
     let created = save_private_draft(db, note)?
     if !created.ok { fail .Storage }
+    if !q.subject_owner.is_empty() { register_subject(db, q, created.thread)? }
     created
 }
 

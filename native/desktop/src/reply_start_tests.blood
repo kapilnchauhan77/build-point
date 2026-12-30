@@ -1,0 +1,50 @@
+namespace studio
+
+test "Start of reply • a long code answer opens at its first lines and returns to the live tail" {
+    for width in [390.0f32, 941.0f32] {
+        let s = earlier_fixture()
+        let input = s.draft.clone()
+        let pos = compose_range(s)
+        assert reply_start(s) == 84
+        let start = Msg.ReplyStart { visit: current_visit(s), id: 84 }
+        event(mut s, move start)
+        assert s.history.opening && s.history.id == 84 && reply_start(s) == 0
+        let scene = ui.Scene.new<Msg>(width, 320.0)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+        let first = history_rect(scene, 84)
+        assert first.y >= 0.0 && first.y <= 164.0 && first.bottom() > 320.0
+        let wheel = history_shift(s, width, 320.0, 34.0)
+        assert !wheel.opening && wheel.id == 84
+        scene.input_with(mut s, .Wheel { x: 254.0, y: 93.0, dy: 34.0, precise: true }, history_draw, history_receive)
+        assert s.history.id == wheel.id && !s.history.opening
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+        scene.input_with(mut s, .Key { key: .End, mods: ui.Mods { ctrl: true } }, history_draw, history_receive)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, history_draw)
+        assert s.history.id == 0 && history_rect(scene, 84).bottom() == 320.0
+        let after = compose_range(s)
+        assert s.draft == input && after.anchor == pos.anchor && after.caret == pos.caret && s.pending.op.is_empty()
+    }
+}
+
+test "Start of reply • a changed target or a different activity cannot move the transcript" {
+    for mode in ["thread", "visit", "project", "newer", "search", "expanded", "page", "tail", "owner", "ended", "short", "context"] {
+        let s = earlier_fixture()
+        s.snapshot.lines[2].body = "a".repeat(860)
+        let jump = Msg.ReplyStart { visit: current_visit(s), id: reply_start(s) }
+        if mode == "thread" { s.snapshot.thread += 1 }
+        if mode == "visit" { s.thread += 1 }
+        if mode == "project" { s.project += 1 }
+        if mode == "newer" { s.snapshot.lines[2].id += 1 }
+        if mode == "search" { s.lookup.open = true }
+        if mode == "expanded" { s.expanded_draft = true }
+        if mode == "page" { s.page = .Files }
+        if mode == "tail" { s.previous = true }
+        if mode == "owner" { s.snapshot.lines[2].kind = "user" }
+        if mode == "ended" { s.ended = true }
+        if mode == "short" { s.snapshot.lines[2].body = "OK" }
+        if mode == "context" { s.context.kind = .Tools }
+        event(mut s, move jump)
+        assert s.history.id == 0 && s.draft == "Private follow-up"
+    }
+}

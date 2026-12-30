@@ -1,0 +1,91 @@
+namespace studio
+
+priv fn returned_subject() -> State {
+    // There is no window-local draft or first-message memory after restart.
+    let s = State { me: "Pat", reopen: Visit { project: 3, thread: 8 } }
+    let q = next_request(mut s, 1)
+    assert q.op == "list" && q.subject_owner == "Pat"
+    let list = visit_catalog()
+    list.threads[0].title = "Codex 3"
+    list.threads[0].local_subject = "Track orders"
+    assert receive(mut s, q, move list, 2)
+    assert s.project == 3 && s.thread == 8 && s.side_labels.is_empty()
+    s
+}
+
+test "Thread labels • restart restores one owner label across chat, file, provider, search and Fleet" {
+    let s = returned_subject()
+    assert thread_name(s, 8) == "Codex 3" && chat_caption(s) == "Track orders · Codex 3"
+    assert tab_subject(s, 8, "Codex 3") == "Track orders"
+    s.nav.query = "track orders"
+    let found = commands(s)
+    assert found.len() == 1 && found[0].thread == 8
+    for page in [Page.Chat, Page.Reader, Page.Files, Page.Checks, Page.Tasks, Page.Fleet] {
+        s.page = page
+        assert confirmed_subject(s, s.catalog.threads[0]) == "Track orders"
+    }
+    assert task_thread_name(s, wire.Job { project: 3, thread: 8 }) == "Track orders · Codex 3"
+    assert task_thread_name(s, wire.Job { project: 4, thread: 8 }) == "Thread #8"
+    s.aux.peer = "studio"
+    assert task_thread_name(s, wire.Job { project: 3, thread: 8 }) == "Codex 3"
+}
+
+test "Thread labels • no owner captions on another host, shared, remote or approval surfaces" {
+    for mode in ["owner", "project", "guest", "access", "remote", "peer", "share", "grant", "ended",
+        "denied", "archive", "preview", "limited", "invalid"] {
+        let s = returned_subject()
+        if mode == "owner" { s.me = "Jo" }
+        if mode == "project" { s.project = 4 }
+        if mode == "guest" { s.token = "guest" }
+        if mode == "access" { s.snapshot.role = "viewer" }
+        if mode == "remote" { s.remote = "studio" }
+        if mode == "peer" { s.aux.peer = "studio" }
+        if mode == "share" { s.page = .Share }
+        if mode == "grant" { s.snapshot.grants = [wire.Grant { id: 28 }] }
+        if mode == "ended" { s.ended = true }
+        if mode == "denied" {
+            assert receive(mut s, wire.Request { op: "read", thread: 8 }, wire.Response { denied: true }, 5)
+            assert s.subject_owner.is_empty()
+            continue
+        }
+        if mode == "archive" { s.page = .Archive }
+        if mode == "preview" { s.page = .Preview }
+        if mode == "limited" { s.deferred_archive = true }
+        if mode == "invalid" { s.catalog.threads[0].local_subject = "first\nsecond" }
+        assert confirmed_subject(s, s.catalog.threads[0]).is_empty()
+    }
+}
+
+test "Thread labels • a newer owner list supersedes a cached receipt and aliases are scoped" {
+    let s = returned_subject()
+    s.side_labels = [SideLabel { visit: Visit { project: 3, thread: 8 }, owner: "Pat",
+        folder: "", title: "Codex 3", confirmed: true, first: "Old label" }]
+    let q = wire.Request { op: "select_login", thread: 8, project: 3, agent: "codex", account: "team" }
+    assert receive(mut s, q, wire.Response { ok: true, thread: 8, project: 3 }, 3)
+    assert s.reload && chat_caption(s) == "Codex 3" && s.side_labels.is_empty()
+    let list = next_request(mut s, 4)
+    assert list.op == "list" && list.subject_owner == "Pat"
+    let newer = s.catalog.clone()
+    assert receive(mut s, list, move newer, 5)
+    assert chat_caption(s) == "Codex 3"
+    s.me = "Jo"
+    assert !receive(mut s, list, visit_catalog(), 6)
+    assert chat_caption(s) == "Codex 3"
+}
+
+test "Thread labels • only automatically named starts opt in and only the chosen provider opens" {
+    for typed in [true, false] {
+        let s = tab_session()
+        event(mut s, .NewThread(3))
+        if typed { event(mut s, .Title("Codex 3")) }
+        let .Some(offer) = quick_offer(s, "codex") else { assert false; return }
+        event(mut s, .StartAgent(move offer))
+        assert s.pending.title == "Codex 3" && s.pending.subject_owner.is_empty() == typed
+        assert quick_status(s, "codex") == "Opening…" && quick_status(s, "claude") == "Please wait…"
+        let _ = next_request(mut s, 10)
+        s.busy = "agent_draft"
+        assert quick_status(s, "codex") == "Opening…"
+        s.me = "Jo"
+        assert quick_status(s, "codex") == "Please wait…"
+    }
+}

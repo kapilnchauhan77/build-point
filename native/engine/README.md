@@ -35,4 +35,8 @@ Guests can read and post notes on older supported profiles. Starting a new worke
 
 The 0.6 preview adds an optional `desktop_drafts` table when the local owner first saves a draft. It keeps the body, selected targets, provider names and a version per thread. The owner desktop checks versions to avoid overwriting another window's edits. Opening a thread as a guest, worker or mobile client never returns the private draft. This extension is compatible with version 5. Older desktops ignore it.
 
+The desktop creates an optional `desktop_subjects` table for automatically named agent drafts and side notes. It records the original thread and project identity, the local host alias, login choices and a reference to the first message sent from the owner desktop. It stores no message or draft text. Explicitly named and older threads keep their titles, including names such as `Codex 5`.
+
+Only a local owner `list` request with a matching `subject_owner` can return a short `local_subject`. The project, title, permissions and logins must still match, and the thread must be active without an open invitation. The desktop uses this label when displaying local tasks. Fleet responses, guest views, archive entries and ordinary thread reads keep their existing titles. The database stays at version 5.
+
 Run `blood test point --release --guard` and `blood lint point` from the native workspace. Archive tests use disposable profiles and in-memory databases.

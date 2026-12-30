@@ -1,0 +1,158 @@
+namespace point
+
+priv fn listed_subject(home: str, id: u64, owner: str = "work.local") -> str needs { Access } {
+    let list = request(wire.Request { op: "list", subject_owner: owner.clone() }, home, false)
+    assert list.ok
+    for t in list.threads { if t.id == id { return t.local_subject.clone() } }
+    ""
+}
+
+test "Only a marked desktop draft remembers the first committed owner line across connections" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-subject")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let dir = tmp.join("project")?
+        std.sys.Fs.create_dir(dir)?
+        let project = request(wire.Request { op: "project", path: dir }, home, false).project
+        let q = wire.Request { op: "agent_draft", project, title: "Codex 5",
+            agents: ["codex"], codex_account: "desk" }
+        let named = request(q, home, false)
+        assert named.ok && listed_subject(home, named.thread).is_empty()
+        let send = wire.Request { op: "post", project, thread: named.thread, resume_draft: true,
+            draft_version: 1, client: "first", body: "Explicit name", agents: ["codex"], codex_account: "desk" }
+        assert request(send, home, false).ok
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        assert !has_subjects(db)?
+
+        q.subject_owner = "work.local"
+        let made = request(q, home, false)
+        let id = made.thread
+        assert made.ok && id != named.thread && made.draft_version == 1 && has_subjects(db)?
+        let edit = wire.Request { op: "save_draft", thread: id, project, draft_version: 1, body: "Private edit" }
+        assert request(edit, home, false).draft_version == 2
+        assert listed_subject(home, id).is_empty()
+        send.thread = id
+        send.body = "  Trace 北  \r\nSecond line"
+        let sent = request(send, home, false)
+        assert sent.ok && sent.revision > 0 && sent.draft_changed && sent.subject_changed == .Some(true)
+        let replay = request(send, home, false)
+        assert replay.revision == sent.revision && replay.subject_changed.is_none()
+        send.body = "Different message"
+        assert !request(send, home, false).ok
+        send.client = "second"
+        assert request(send, home, false).ok
+        assert listed_subject(home, named.thread).is_empty() && listed_subject(home, id) == "Trace 北"
+        assert listed_subject(home, id, "another").is_empty() && listed_subject(home, id, "").is_empty()
+        let local = request(wire.Request { op: "list", subject_owner: "work.local" }, home, false)
+        assert local.threads.len() == 2 && local.threads[0].title == "Codex 5" && local.threads[1].title == "Codex 5"
+        for hidden in ["Private edit", "Second line", "Different message", "Explicit name", "work.local", "desk"] {
+            assert !std.json.encode(local).contains(hidden)
+        }
+        let read = request(wire.Request { op: "read", thread: id, resume_draft: true }, home, false)
+        assert read.ok && read.title == "Codex 5" && read.draft_body == edit.body && read.lines.len() == 2
+        assert !std.json.encode(read).contains("local_subject")
+        for op in ["list", "fleet"] {
+            let plain = request(wire.Request { op: op.clone() }, home, false)
+            assert plain.ok && !std.json.encode(plain).contains("Trace 北") && !std.json.encode(plain).contains("local_subject")
+        }
+        assert scalar(db, "PRAGMA user_version", [])? == "5"
+        assert scalar(db, "SELECT line FROM desktop_subjects WHERE thread=?", ["$id"])? == "${sent.revision}"
+    }
+}
+
+test "Side note subjects stay scoped to the host, project, logins and active local access" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-side-scope")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let dir = tmp.join("project")?
+        std.sys.Fs.create_dir(dir)?
+        let source = setup_test(home, dir, true)
+        let project = request(wire.Request { op: "list" }, home, false).projects[0].id
+        let q = wire.Request { op: "fork_draft", project, thread: source, title: "Side note 2",
+            body: "Unsent selection", subject_owner: "work.local" }
+        let made = request(q, home, false)
+        let id = made.thread
+        assert made.ok && listed_subject(home, id).is_empty()
+        let share = wire.Request { op: "grant", thread: id, name: "Sam", role: "contributor" }
+        let grant = request(share, home, false)
+        assert grant.ok
+        let visitor = wire.Request { op: "post", token: grant.token.clone(), thread: id,
+            client: "one", body: "Guest note", resume_draft: true }
+        assert request(visitor, home, true).ok
+        let catalog = wire.Request { op: "list", subject_owner: "work.local", token: grant.token.clone() }
+        assert !request(catalog, home, true).ok && !request(catalog, home, false).ok
+        let revoke = wire.Request { op: "revoke", thread: id, grant: grant.grants[0].id }
+        assert request(revoke, home, false).ok && !request(visitor, home, true).ok
+        let phone = wire.Request { op: "post", thread: id, body: "Phone note", client: "phone" }
+        assert request(phone, home, false).ok && listed_subject(home, id).is_empty()
+        let send = wire.Request { op: "post", thread: id, project, resume_draft: true,
+            draft_version: 1, body: "Reviewed line\nDetails", client: "one" }
+        assert request(send, home, false).ok && listed_subject(home, id) == "Reviewed line"
+        let shared = request(share, home, false)
+        assert shared.ok && listed_subject(home, id).is_empty()
+        let view = request(wire.Request { op: "read", token: shared.token.clone() }, home, true)
+        assert view.ok && view.title == "Shared thread" && !std.json.encode(view).contains("local_subject")
+        revoke.grant = shared.grants[0].id
+        assert request(revoke, home, false).ok && listed_subject(home, id) == "Reviewed line"
+        for provider in ["codex", "claude"] {
+            let login = wire.Request { op: "select_login", project, thread: id, agent: provider.clone(), account: "new" }
+            assert request(login, home, false).ok && listed_subject(home, id).is_empty()
+            login.account = ""
+            assert request(login, home, false).ok && listed_subject(home, id) == "Reviewed line"
+        }
+        assert request(wire.Request { op: "archive", project, thread: id }, home, false).ok
+        let archived = request(wire.Request { op: "archived" }, home, false)
+        assert archived.ok && !std.json.encode(archived).contains("Reviewed line") && listed_subject(home, id).is_empty()
+        assert request(wire.Request { op: "restore", project, thread: id }, home, false).ok
+        assert listed_subject(home, id) == "Reviewed line"
+        let db = connect(profile(home, false)?)?
+        defer disconnect(db)
+        apply(db, "UPDATE projects SET writable=0", [])?
+        assert listed_subject(home, id).is_empty()
+        apply(db, "UPDATE projects SET writable=1,path='/other'", [])?
+        assert listed_subject(home, id).is_empty()
+        apply(db, "UPDATE projects SET path=?", [std.sys.Fs.resolve(dir)?])?
+        assert listed_subject(home, id) == "Reviewed line"
+        apply(db, "UPDATE threads SET title='Deliberate' WHERE id=?", ["$id"])?
+        assert listed_subject(home, id).is_empty()
+    }
+}
+
+test "Rejected sends cannot set a subject and an unsafe opening line is never replaced" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("bp-subject-guard")?
+        defer tmp.close_quiet()
+        let home = tmp.join("home")?
+        let dir = tmp.join("project")?
+        std.sys.Fs.create_dir(dir)?
+        let project = request(wire.Request { op: "project", path: dir }, home, false).project
+        let q = wire.Request { op: "agent_draft", project, agents: ["claude"],
+            title: "Claude 1", subject_owner: "untrusted/name" }
+        assert !request(q, home, false).ok
+        q.subject_owner = "work.local"
+        for op in ["thread", "parallel_draft", "fleet", "read", "archived"] {
+            let bad = wire.Request { op: op.clone(), project, title: q.title.clone(), subject_owner: q.subject_owner.clone() }
+            assert !request(bad, home, false).ok
+        }
+        for title in ["Claude 0", "Claude 01", "Claude review", "Codex 1"] {
+            let bad = q.clone()
+            bad.title = title.clone()
+            assert !request(bad, home, false).ok
+        }
+        assert request(wire.Request { op: "list" }, home, false).threads.is_empty()
+        let id = request(q, home, false).thread
+        let send = wire.Request { op: "post", thread: id, project: project + 1, resume_draft: true,
+            draft_version: 1, body: "Rolled back", client: "first" }
+        assert !request(send, home, false).ok && listed_subject(home, id).is_empty()
+        send.project = project
+        send.body = "\nNot a subject"
+        assert request(send, home, false).ok
+        send.body = "A later post"
+        send.draft_version = 2
+        send.client = "later"
+        assert request(send, home, false).ok && listed_subject(home, id).is_empty()
+    }
+}

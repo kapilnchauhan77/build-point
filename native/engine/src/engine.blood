@@ -52,7 +52,7 @@ priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str, schema
         require_open(db, q.thread)?
     }
     match q.op {
-        "list" => catalog(db)?,
+        "list" => catalog(db, false, q.subject_owner, now)?,
         "archived" => archive_catalog(db)?,
         "archive" | "restore" => set_archive(db, q, now, root)?,
         "fleet" => {
@@ -97,6 +97,8 @@ priv fn route(db: u64, q: wire.Request, guest: bool, now: u64, root: str, schema
 
 priv fn execute(q: wire.Request, home: str, guest: bool) -> wire.Response needs { Access } fails { Issue } {
     if thread_search_op(q.op) || !q.query.is_empty() || q.case_sensitive { fail .Restricted }
+    if !q.subject_owner.is_empty() && (guest || !q.token.is_empty() || !subject_host(q.subject_owner) ||
+        (q.op != "list" && q.op != "agent_draft" && q.op != "fork_draft")) { fail .Restricted }
     let change = q.op == "archive" || q.op == "restore"
     if (change || q.op == "archived") && (guest || !q.token.is_empty()) { fail .ArchiveOwner }
     if guest && !token_format(q.token) { fail .Denied }

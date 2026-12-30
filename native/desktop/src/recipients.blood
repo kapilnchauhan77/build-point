@@ -185,6 +185,21 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
     let accounts = if paid && !compact {
         std.num.min(493.0, width - std.num.max(267.0, audience + access + extra + 52.0))
     } else { 0.0 }
+    // Spend unused single-login space on the actual chat. A nearby provider
+    // shortcut may point to another thread. Never crowd out access warnings.
+    let destination = 0.0
+    if accounts > 0.0 && !shared && s.targets.len() == 1 && s.thread != 0 && s.page == .Chat &&
+        local_draft_channel(s) && !s.deferred_archive && !s.expanded_draft && !context_open(s) &&
+        !draft_finding(s) && s.draft.len() < wire.PROMPT_LIMIT * 3 / 4 && account_issue(s).is_empty() {
+        let provider = s.targets[0]
+        let login = "${agent_label(provider)}   ${active_alias(s, provider)}"
+        let need = 59.0 + v.measure_text(login, ui.Font.sized(12.5, ui.FACE_MEDIUM))
+        let spare = accounts - std.num.max(159.0, need)
+        if spare >= 113.0 {
+            destination = std.num.min(197.0, spare)
+            accounts -= destination
+        }
+    }
     if compact {
         v.row("logins", ui.Box { gap: 4.0, h: .Fixed(27.0), align: .Center }) { mut v =>
             login_strip(s, mut v, width)
@@ -211,6 +226,16 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
                 command_button(mut v, "private", "lock", "Private thread", .PrivateThread(s.thread), .Quiet, .Hug, 25.0)
             } else {
                 icon_button(mut v, "private", "lock", "Start a private thread", .PrivateThread(s.thread), .Quiet, 25.0, 14.0)
+            }
+        }
+        if destination > 0.0 {
+            let here = chat_caption(s)
+            let face = message_face(here, ui.FACE_MEDIUM)
+            let name = fitted(mut v, here, destination - 36.0, 12.5, face)
+            if !name.is_empty() {
+                v.spacer("between", .Fixed(5.0), .Fixed(1.0))
+                icon(mut v, "bubble", "message-square", 13.0, PRIMARY)
+                label(mut v, "destination", name, 12.5, TEXT, face)
             }
         }
         gap(mut v, "gap")
@@ -240,7 +265,7 @@ priv fn delivery(s: State, mut v: ui.View<Msg>, width: f32) {
             label(mut v, "limit", "${s.draft.len()} / ${wire.PROMPT_LIMIT} bytes", 12.0,
                 if s.draft.len() > wire.PROMPT_LIMIT { DANGER } else { WARNING })
         } else {
-            let reserved = accounts + audience + access + 15.0
+            let reserved = accounts + destination + audience + access + 15.0
             enter_choice(s, mut v, width - reserved - extra - if show_saved { 101.0 } else { 0.0 })
         }
     }

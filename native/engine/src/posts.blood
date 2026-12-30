@@ -100,6 +100,9 @@ priv fn post(db: u64, q: wire.Request, who: Principal, now: u64, owner_draft: bo
     }, q, agents, now)?
     let sent = wire.Response { ok: true, thread: thread_id, revision: id }
     if owner_draft { retire_private_draft(db, q, mut sent)? }
+    if owner_draft && q.resume_draft && who.id == 0 && confirm_subject(db, q, agents, id)? {
+        sent.subject_changed = .Some(true)
+    }
     sent
 }
 

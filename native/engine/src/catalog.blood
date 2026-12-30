@@ -48,7 +48,8 @@ priv fn thread(db: u64, q: wire.Request, now: u64) -> wire.Response needs { Nati
     wire.Response { ok: true, project: q.project, thread: id }
 }
 
-priv fn catalog(db: u64, fleet: bool = false) -> wire.Response needs { Native } fails { Issue } {
+priv fn catalog(db: u64, fleet: bool = false, owner: str = "", now: u64 = 0)
+    -> wire.Response needs { Native } fails { Issue } {
     let response = wire.Response { ok: true }
     let projects = if fleet {
         "SELECT id,replace(title,path,'[project]'),'',writable FROM projects ORDER BY id"
@@ -60,21 +61,24 @@ priv fn catalog(db: u64, fleet: bool = false) -> wire.Response needs { Native } 
             id: number(row[0])?, title: row[1].clone(), path: row[2].clone(), write: row[3] == "1",
         })
     }
+    let local = !fleet && !owner.is_empty() && has_subjects(db)?
     let threads = if fleet {
         """
         SELECT t.id,t.project,replace(t.title,p.path,'[project]'),t.updated
         FROM threads t JOIN projects p ON p.id=t.project
         WHERE t.id NOT IN (SELECT thread FROM archived_threads) ORDER BY t.updated DESC,t.id DESC
         """
-    } else {
+    } else if local { SUBJECT_CATALOG } else {
         """
         SELECT id,project,title,updated FROM threads
         WHERE id NOT IN (SELECT thread FROM archived_threads) ORDER BY updated DESC,id DESC
         """
     }
-    for row in query(db, threads, [])? {
+    let args: Vec<str> = if local { [owner.clone(), "$now"] } else { [] }
+    for row in query(db, threads, args)? {
         response.threads.push(wire.Thread {
             id: number(row[0])?, project: number(row[1])?, title: row[2].clone(), updated: number(row[3])?,
+            local_subject: if local { wire.subject_line(row[4]) } else { "" },
         })
     }
     response

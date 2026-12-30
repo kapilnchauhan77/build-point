@@ -1,8 +1,8 @@
 namespace studio
 
-// Only a neutral, automatically named draft made in this window qualifies.
-// Register its identity without text. A matched receipt later supplies the
-// first *sent* line, which may be entirely different from the cut text.
+// A local receipt can precede the catalog of a newly created thread.
+// Keep an in-flight identity without text. Once the owner catalog arrives
+// it is authoritative, including when it suppresses the display label.
 priv struct SideLabel {
     visit: Visit
     owner: str
@@ -39,6 +39,25 @@ priv fn prune_sides(mut s: State) {
     for item in prior { if listed_side(s, item) { s.side_labels.push(item.clone()) } }
 }
 
+priv fn forget_subjects(mut s: State) {
+    s.subject_owner = ""
+    s.side_labels = []
+    for i in 0..s.catalog.threads.len() { s.catalog.threads[i].local_subject = "" }
+}
+
+priv fn refresh_subject(mut s: State, id: u64) {
+    if id == 0 || !local_draft_channel(s) { return }
+    s.side_labels.retain(|entry| entry.visit.thread != id)
+    if s.subject_owner.is_empty() { return }
+    for i in 0..s.catalog.threads.len() {
+        if s.catalog.threads[i].id == id {
+            s.catalog.threads[i].local_subject = ""
+            break
+        }
+    }
+    s.reload = true
+}
+
 priv fn confirm_side(mut s: State, q: wire.Request, r: wire.Response) {
     if s.side_labels.is_empty() || !local_draft_channel(s) || s.deferred_archive || !r.ok ||
         r.denied || r.archived || r.revision == 0 || q.thread != s.thread || r.thread != q.thread ||
@@ -64,8 +83,15 @@ priv fn confirm_side(mut s: State, q: wire.Request, r: wire.Response) {
 // Keep the shared name on all invitation, access, and export surfaces.
 // The editor's unsent draft hint is separate and never used for lookup.
 priv fn confirmed_subject(s: State, t: wire.Thread) -> str {
-    if s.side_labels.is_empty() || t.project != s.project || !local_draft_channel(s) || s.deferred_archive ||
-        (s.page != .Chat && s.page != .Files && s.page != .Reader && s.page != .Checks) { return "" }
+    if t.project != s.project || !local_draft_channel(s) || s.deferred_archive || !s.aux.peer.is_empty() ||
+        (s.page != .Chat && s.page != .Files && s.page != .Reader && s.page != .Checks &&
+            s.page != .Fleet && s.page != .Tasks) { return "" }
+    if t.id == s.thread && (!s.snapshot.grants.is_empty() || s.issued.id != 0) { return "" }
+    if !s.subject_owner.is_empty() {
+        if s.subject_owner != s.me || !s.catalog.ok || t.local_subject.is_empty() ||
+            t.local_subject.len() > 99 || !wire.valid_literal(t.local_subject) { return "" }
+        return t.local_subject.clone()
+    }
     for item in s.side_labels {
         if item.confirmed && item.visit.thread == t.id && item.visit.project == t.project &&
             item.title == t.title && listed_side(s, item) {
@@ -82,8 +108,17 @@ priv fn thread_caption(s: State, t: wire.Thread) -> str {
 }
 
 priv fn chat_caption(s: State) -> str {
-    if !s.side_labels.is_empty() && local_draft_channel(s) {
-        for t in s.catalog.threads { if t.id == s.thread { return thread_caption(s, t) } }
+    if local_draft_channel(s) {
+        for t in s.catalog.threads {
+            if t.id == s.thread && t.project == s.project { return thread_caption(s, t) }
+        }
     }
     thread_name(s, s.thread)
+}
+
+priv fn task_thread_name(s: State, job: wire.Job) -> str {
+    for t in s.catalog.threads {
+        if t.id == job.thread && t.project == job.project { return thread_caption(s, t) }
+    }
+    "Thread #${job.thread}"
 }

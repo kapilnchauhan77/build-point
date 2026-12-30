@@ -28,13 +28,15 @@ Use a disposable project to try this preview. Keep backups of important work. Th
 
 ## Write a prompt and read code
 
-**Switch between Claude and Codex.** The tabs above the conversation show your last thread for each agent. Use **Ctrl+1** for Claude and **Ctrl+2** for Codex, or Command on macOS. The first use starts a private draft. Choose **+** to start another one. In short windows and while you search or expand the prompt, look below the project list for the same shortcuts.
+**Switch between Claude and Codex.** The tabs above the conversation show your last thread for each agent. **Open** takes you to a different conversation. In a wide window with one provider selected, the composer shows the destination beside your login and permissions. Use **Ctrl+1** for Claude and **Ctrl+2** for Codex, or Command on macOS. The first use starts a private draft. Choose **+** to start another one. In short windows and while you search or expand the prompt, look below the project list for the same shortcuts.
 
 **Start a named draft.** In a local project press **Ctrl+N**, optionally name the thread, and choose Claude or Codex. The buttons show the login and file permissions. Use **Ctrl+Shift+1** or **Ctrl+Shift+2** while this form is open. You can also start a named thread without an agent. Opening a thread never submits a prompt. Check the login and recipients before sending.
 
 Sending to Claude or Codex alone updates that provider’s shortcut for the current project. A multi-agent send leaves both shortcuts in place. The local shortcut file holds up to 32 project, provider and thread references. It contains no messages or account names. Guests stay in the conversation that the host shared.
 
 Each thread has its own draft, login and recipients. Wait for the thread title to change before typing. If you edit the original prompt or file while the new thread opens, Build Point keeps you in the original thread. Select the shortcut again when you’re ready. If you start typing before a saved draft loads, check the selected agents. **Note only** means sending will post a message without running an agent. People in a shared thread can read posted notes.
+
+For a long answer, choose **Start of reply** in the header to see the opening lines. Choose **Latest** to return. Your draft stays open.
 
 At the bottom of a long reply, **You wrote** previews the first line of your last message. Choose **Read** to see the full text and press Escape to return to the same draft. The preview appears in a local owner thread when your sent message immediately precedes the reply. In a conversation with several agents, that order alone cannot tell you which request started the job.
 
@@ -62,7 +64,9 @@ Everyone in a shared thread can see what you send, even when no agent is selecte
 
 To keep one selected agent, choose the **New thread** button that names Codex or Claude. Check the login on that button. This option appears in a private local thread when the provider is available and the full login fits. The new draft opens for review. Sending still takes a separate action.
 
-Build Point gives the thread a neutral name. Before sending, you can see the first line of the draft in the chat sidebar. Once the host confirms the first message, its opening line helps you recognize the thread in the sidebar, above the chat and in Ctrl+K. This label stays in this window while you work in the project. Other windows and invites use the original name.
+Build Point gives the thread a neutral name. An unsent excerpt stays in the local draft view. After the first confirmed desktop message, its opening line helps you recognize a new automatically named thread in the project sidebar, chat, agent tabs, Ctrl+K and local Fleet. It stays available after you reopen the same local workspace. To keep a neutral label, type your own title before creating the thread.
+
+The label comes from the sent message. Invitations, remote Fleet and shared titles keep the original name. Changes to your login, host identity, project or sharing permissions can hide the label. Older threads keep their existing names.
 
 For a custom name, press Ctrl+N after the cut, enter a title, then choose **New thread with cut text**. This uses the original cut even if the clipboard changes. Use × to dismiss the offer. Return with Ctrl+[ and undo once to restore the original selection, including any blank line you removed as part of the cut. The new thread stays intact.
 

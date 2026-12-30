@@ -4,6 +4,8 @@ on:
     branches: [native-blood]
   pull_request:
     branches: [native-blood]
+  # Also allow a device build on the newer Apple silicon runner pool.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,7 +16,9 @@ jobs:
       fail-fast: false
       matrix:
         # Run on the minimum Apple silicon version of the pinned compiler.
-        os: [ubuntu-24.04, macos-15]
+        os:
+          - ubuntu-24.04
+          - ${{ github.event_name == 'workflow_dispatch' && 'macos-26' || 'macos-15' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
@@ -46,7 +50,7 @@ jobs:
       - name: Check tracked files
         run: git diff --exit-code
       - name: Package the tested Apple silicon build
-        if: github.event_name == 'push' && runner.os == 'macOS'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/native-blood' && runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
@@ -59,7 +63,7 @@ jobs:
           COPYFILE_DISABLE=1 tar -czf "$archive" -T "$RUNNER_TEMP/payload" SHA256SUMS
           shasum -a 256 "$archive"
       - name: Keep the verified Mac payload for device testing
-        if: github.event_name == 'push' && runner.os == 'macOS'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/native-blood' && runner.os == 'macOS'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-point-macos-arm64-${{ github.sha }}

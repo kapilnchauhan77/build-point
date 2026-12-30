@@ -14,7 +14,8 @@ priv fn next_request(mut s: State, now: u64) -> wire.Request {
     if pending_note(s, now) is .Some(note) { return note }
     if !guest(s) && s.reload {
         s.reload = false
-        return wire.Request { op: "list" }
+        let owner = if local_draft_channel(s) && s.aux.peer.is_empty() && !s.deferred_archive { s.me.clone() } else { "" }
+        return wire.Request { op: "list", subject_owner: move owner }
     }
     if next_search(mut s) is .Some(q) { return move q }
     if now < s.next_poll { return wire.Request {} }
@@ -125,12 +126,14 @@ priv fn apply_snapshot(mut s: State, move r: wire.Response) -> bool {
         let present = for grant in r.grants { if grant.id == s.issued.id { break true } } else { false }
         if !present { forget_code(mut s) }
     }
+    let access_change = grants_changed(s.snapshot.grants, r.grants)
     let changed = s.snapshot.revision != r.revision || s.snapshot.thread != r.thread ||
         s.snapshot.read_only_agents != r.read_only_agents ||
         s.snapshot.active_tasks != r.active_tasks ||
-        s.snapshot.role != r.role || grants_changed(s.snapshot.grants, r.grants) ||
+        s.snapshot.role != r.role || access_change ||
         jobs_changed(s.snapshot.jobs, r.jobs)
     if !changed { return false }
+    if access_change { refresh_subject(mut s, r.thread) }
     if s.snapshot.role != r.role || s.thread != r.thread { forget_file_visits(mut s) }
     s.thread = r.thread
     if s.previous {
@@ -158,7 +161,7 @@ priv fn apply_snapshot(mut s: State, move r: wire.Response) -> bool {
     }
     s.snapshot = move r
     if s.notice == VERIFY_FORK && !verifying_fork(s) { s.notice = "" }
-    if !local_project_labels(s) { s.nav.project_labels = []; s.side_labels = [] }
+    if !local_project_labels(s) { s.nav.project_labels = []; forget_subjects(mut s) }
     true
 }
 
@@ -178,7 +181,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
     }
     s.next_poll = now + 600_000_000
     if !r.ok {
-        if r.denied { s.nav.project_labels = []; s.side_labels = []; forget_file_visits(mut s) }
+        if r.denied { s.nav.project_labels = []; forget_subjects(mut s); forget_file_visits(mut s) }
         if q.op == "read" { s.lookup.earlier = false }
         if q.op == "post" && q.thread == s.thread { recover_delivery(mut s) }
         if !guest(s) && r.archived && s.thread != 0 && q.thread == s.thread {
@@ -206,6 +209,8 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
     }
     match q.op {
         "list" => {
+            if !local_draft_channel(s) || q.subject_owner != s.me || !s.aux.peer.is_empty() { return false }
+            s.subject_owner = q.subject_owner.clone()
             apply_catalog(mut s, move r)
             s.next_poll = if s.page == .Archive && s.archived.ok { now + 4_000_000_000 } else { 0 }
         },
@@ -268,6 +273,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
                 r.thread != q.thread || r.project != q.project { return false }
             s.notice = ""
             reconcile_receipt(mut s, q.agent, q.account)
+            refresh_subject(mut s, q.thread)
             if q.agent == "claude" { s.claude = q.account.clone() }
             if q.agent == "codex" { s.codex = q.account.clone() }
             // Changing a selection must not shift the list under the pointer.
@@ -304,7 +310,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
                 if s.previous && !r.lines.is_empty() { r.after = r.lines[r.lines.len() - 1].id }
                 if s.snapshot.role != r.role { forget_file_visits(mut s) }
                 s.snapshot = move r
-                if !local_project_labels(s) { s.nav.project_labels = []; s.side_labels = [] }
+                if !local_project_labels(s) { s.nav.project_labels = []; forget_subjects(mut s) }
                 if s.lookup.earlier { found_previous(mut s, q.before) }
                 return true
             }
@@ -330,6 +336,8 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
             close_context(mut s)
             forget_messages(mut s)
             confirm_side(mut s, q, r)
+            if r.subject_changed == .Some(true) && q.resume_draft && r.thread == q.thread &&
+                q.token.is_empty() && r.revision != 0 { refresh_subject(mut s, q.thread) }
             confirm_agent_tab(mut s, q, r)
             delivered_note(mut s, q, r)
             if s.submitting is .Some(item) && item.client == q.client { s.submitting = .None }
@@ -353,6 +361,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
         "grant" => {
             if s.page != .Share || s.thread != q.thread || r.grants.len() != 1 { return false }
             s.invite_page = 0
+            refresh_subject(mut s, q.thread)
             s.issued = r.grants[0].clone()
             s.code = move r.token
             s.notice = ""
@@ -361,6 +370,7 @@ priv fn receive(mut s: State, q: wire.Request, move r: wire.Response, now: u64) 
         },
         "revoke" => {
             if s.issued.id == q.grant { clear_invite(mut s) }
+            refresh_subject(mut s, q.thread)
             s.notice = "Access revoked for invite #${q.grant}."
             s.next_poll = 0
         },

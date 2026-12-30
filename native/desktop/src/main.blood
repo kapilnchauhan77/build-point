@@ -1,6 +1,6 @@
 namespace studio
 
-priv const APP_VERSION: str = "Build Point Native 0.6.0-preview.23"
+priv const APP_VERSION: str = "Build Point Native 0.6.0-preview.24"
 
 priv fn private_window(s: State) -> bool {
     s.page == .Share || s.page == .Join || s.page == .Accounts || s.page == .Mobile ||
@@ -201,10 +201,14 @@ priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
     if task.op == "check-peer" { s.notice = "Checking SSH and the guest service…" }
     r.invalidate_all()
     loop {
+        let before = p.out.len()
         let .Ok(done) = try exchange(mut child, mut p, detach) else { break }
         if done { completed = true; break }
         if std.sys.Clock.now() >= deadline { break }
-        let delay = if task.op == "agent" || task.op == "folder" { 65u64 }
+        // A large snapshot arrives in many pipe reads. Keep processing user
+        // events and validating the request, but sleep only if the pipe stalls.
+        let delay = if task.op == "local-preview" && p.out.len() > before { 0u64 }
+            else if task.op == "agent" || task.op == "folder" { 65u64 }
             else if task.op == "browse" || task.op == "suggest" || task.op == "local-preview" { 3u64 } else { 16u64 }
         flow = turn(mut r, mut s, mut core, mut f, address, delay)
         if flow != .More || s.thread != task.thread || task.page != s.page || !s.aux.running { break }
@@ -221,7 +225,8 @@ priv fn drive_task(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State,
         child.abort()
         if task.op == "local-preview" {
             if completed {
-                let text = p.out.to_str() ?? ""
+                let output = std.mem.take(mut p.out)
+                let text = output.into_str() ?? ""
                 finish_local_page(mut r, mut s, task, text)
             } else { local_page_error(mut s, task, "timeout") }
         } else if completed {

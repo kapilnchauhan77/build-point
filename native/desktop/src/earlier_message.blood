@@ -4,6 +4,25 @@ namespace studio
 priv const EARLIER_EXTRA: f32 = 20.0
 priv const EARLIER_LINE: f32 = 17.0
 
+// At the tail, the author and opening of a long answer can be offscreen.
+// Bound the scan even for a very large message. The same header slot takes
+// the reader back to Latest without disturbing their draft or cursor.
+priv fn reply_start(s: State) -> u64 {
+    if s.page != .Chat || s.history.id != 0 || s.previous || s.expanded_draft || s.lookup.open ||
+        s.nav.drawer || s.nav.search || s.context.kind != .Closed || !s.editor.marked.is_empty() ||
+        s.thread == 0 || s.ended || !s.snapshot.ok || s.snapshot.thread != s.thread ||
+        s.snapshot.lines.is_empty() { return 0 }
+    let line = s.snapshot.lines[s.snapshot.lines.len() - 1]
+    if line.kind != "assistant" || line.id == 0 { return 0 }
+    if line.body.len() >= 860 { return line.id }
+    let breaks = 0u64
+    for i in 0..line.body.len() {
+        if line.body.byte(i) == 10 { breaks += 1 }
+        if breaks == 18 { return line.id }
+    }
+    0
+}
+
 // Neighboring lines are chronological. They do not establish which task
 // produced a reply. Never cross another author or search beyond this page.
 priv fn has_earlier_message(s: State, index: u64) -> bool {

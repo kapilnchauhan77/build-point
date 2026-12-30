@@ -60,6 +60,10 @@ priv fn quick_login(s: State, name: str) -> str {
 }
 
 priv fn quick_status(s: State, name: str) -> str {
+    if (s.pending.op == "agent_draft" || s.busy == "agent_draft") && s.tab_start is .Some(offer) &&
+        offer.from == current_visit(s) && offer.owner == s.me && offer.folder == current_folder(s) {
+        return if offer.provider == name { "Opening…" } else { "Please wait…" }
+    }
     if quick_checking(s) { return "Checking…" }
     if missing_cli(s, name) { return "CLI not found" }
     if !available_login(s, name) { return "Login missing" }

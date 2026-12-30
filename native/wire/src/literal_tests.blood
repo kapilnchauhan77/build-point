@@ -1,5 +1,22 @@
 namespace wire
 
+test "A desktop subject is one bounded safe line and absent on older wire data" {
+    assert subject_line("  Pack 北  \r\nPrivate details") == "Pack 北"
+    for bad in ["", "\nsecond", "   \nother", "a\tb", "a\u{202e}b", "a\u{2028}b"] {
+        assert subject_line(bad).is_empty()
+    }
+    let prefix = "a".repeat(95)
+    assert subject_line("${prefix}北") == "$prefix…"
+    assert subject_line("北".repeat(100)) == "${"北".repeat(32)}…"
+    let old = std.json.decode<Thread>("{\"title\":\"Claude 3\"}")?
+    assert old.local_subject.is_empty() && !std.json.encode(old).contains("local_subject")
+    let list = std.json.decode<Request>("{\"op\":\"list\"}")?
+    assert list.subject_owner.is_empty() && !std.json.encode(list).contains("subject_owner")
+    let t = Thread { title: "Claude 3", local_subject: "Pack 北" }
+    let decoded = std.json.decode<Thread>(std.json.encode(t))?
+    assert decoded.local_subject == "Pack 北" && decoded.title == "Claude 3"
+}
+
 test "Literal byte ranges select full Unicode scalars and preserve the original case" {
     let source = "KßﬃİÉx"
     assert first_literal(source, literal("k")) == .Some((0, 3))

@@ -109,6 +109,19 @@ pub fn valid_literal(text: str) -> bool {
     true
 }
 
+// One bounded physical line. A blank or unsafe first line must not cause
+// the next line (or a later message) to become a conversation label.
+pub fn subject_line(value: str) -> str {
+    let end = std.text.floor_char_boundary(value, std.num.min(128u64, value.len()))
+    let sample = value[0..end]
+    let stop = std.text.find_from(sample, "\n", 0) ?? end
+    let first = sample[0..stop].trim()
+    if !valid_literal(first) { return "" }
+    if first.len() <= 96 { return first }
+    let cut = std.text.floor_char_boundary(first, 96)
+    "${first[0..cut]}…"
+}
+
 pub struct Snippet {
     pub offset: u64
     pub text: str

@@ -10,6 +10,9 @@ pub const OUTCOME_LIMIT: u64 = 256
 
 @derive(std.Json)
 pub struct Request {
+    // The local host alias opts in only when creating an automatically
+    // named desktop draft or requesting the local owner's catalog.
+    @std.Json(omit_empty) pub subject_owner: str = ""
     // Local desktop thread search only. Never put a search term in a post.
     @std.Json(omit_empty) pub query: str = ""
     pub case_sensitive: bool = false
@@ -56,6 +59,8 @@ pub struct Thread {
     pub project: u64 = 0
     pub title: str = ""
     pub updated: u64 = 0
+    // Display only. Ordinary catalogs, Fleet and snapshots keep the title.
+    @std.Json(omit_empty) pub local_subject: str = ""
 }
 
 @derive(std.Json)
@@ -109,6 +114,9 @@ pub struct Response {
     @std.Json(omit_empty) pub draft_body: str = ""
     @std.Json(omit_empty) pub draft_agents: Vec<str> = Vec.new<str>()
     pub draft_changed: bool = false
+    // A new local owner post acquired the automatic display name. Only
+    // the owner catalog can resolve the text under the current login.
+    @std.Json(omit_empty) pub subject_changed: Option<bool> = .None
     // Only returned on a local owner's initial thread read. Choices are
     // login aliases, never credential paths, keys or provider session IDs.
     @std.Json(omit_empty) pub claude_account: str = ""

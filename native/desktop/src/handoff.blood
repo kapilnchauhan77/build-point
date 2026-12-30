@@ -103,6 +103,9 @@ priv fn create_thread(mut s: State) {
             return
         }
         q.op = if s.handoff.parallel { "parallel_draft" } else { "fork_draft" }
+        if s.handoff.side_note && !s.handoff.parallel && local_draft_channel(s) {
+            q.subject_owner = s.me.clone()
+        }
         q.thread = s.thread
         q.body = s.handoff.body.clone()
         q.agents = s.handoff.agents.clone()

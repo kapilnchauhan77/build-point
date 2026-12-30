@@ -15,7 +15,7 @@ priv fn tabs_by_thread(s: State, height: f32) -> bool {
 // Mirror the local conversation heading after a confirmed first post.
 // Never use a private draft preview for the label or a navigation target.
 priv fn tab_subject(s: State, id: u64, title: str) -> str {
-    if id == 0 || s.side_labels.is_empty() || s.page != .Chat { return title.clone() }
+    if id == 0 || s.page != .Chat { return title.clone() }
     for t in s.catalog.threads {
         if t.project == s.project && t.id == id && t.title == title {
             let first = confirmed_subject(s, t)
@@ -44,7 +44,11 @@ priv fn agent_tab_view(s: State, mut v: ui.View<Msg>, name: str, width: f32, key
     let show_key = !rail && width >= 290.0
     let with_title = !rail && width >= 134.0
     let show_name = !with_title || id == 0 || width >= 192.0
-    let provider = if id == 0 && with_title { "New $caption" } else { caption.clone() }
+    // A saved shortcut can lead somewhere other than the visible chat.
+    // Make it a verb so it cannot be mistaken for the send destination.
+    let provider = if id == 0 && with_title { "New $caption" }
+        else if id != s.thread && !rail && width >= 270.0 { "Open $caption" }
+        else { caption.clone() }
     let label_w = if show_name { 5.0 + v.measure_text(provider, ui.Font.sized(12.5, ui.FACE_SEMIBOLD)) } else { 0.0 }
     let keys = shortcut(key)
     let key_w = if show_key { v.measure_text(keys, ui.Font.sized(11.0, ui.FACE_MEDIUM)) + 10.0 } else { 0.0 }

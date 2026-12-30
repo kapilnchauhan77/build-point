@@ -165,6 +165,7 @@ priv fn activate_agent_tab(mut s: State, from: Visit, name: str, target: u64, fr
     let title = if form { s.title.trim() } else { "" }
     let q = wire.Request { op: "agent_draft", project: s.project, thread: s.thread,
         title: if title.is_empty() { side_title(s, agent_label(name)) } else { title.clone() }, agents: [name.clone()] }
+    if title.is_empty() { q.subject_owner = s.me.clone() }
     if name == "claude" { q.claude_account = login.clone() }
     else { q.codex_account = login.clone() }
     s.tab_origin = s.page

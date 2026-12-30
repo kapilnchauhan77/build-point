@@ -84,7 +84,7 @@ priv fn offline_child(mut cmd: std.sys.Command, input: str, start: u64) -> Optio
     let .Ok(exit) = try child.wait_within(OFFLINE_DEADLINE_NS - used) else { return .None }
     let .Some(status) = exit else { return .None }
     if status != .Code(0) { return .None }
-    let .Ok(raw) = try output.to_str() else { return .None }
+    let .Ok(raw) = try output.into_str() else { return .None }
     if !offline_record(raw) || std.sys.Clock.now() - start >= OFFLINE_DEADLINE_NS { return .None }
     .Some(move raw)
 }

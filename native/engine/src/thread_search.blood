@@ -16,7 +16,7 @@ priv fn thread_search_op(op: str) -> bool {
 priv fn check_search(q: wire.Request) fails { Issue } {
     if q.project > LINE_MAX || q.thread > LINE_MAX || q.line > LINE_MAX ||
         q.before > LINE_MAX || q.after > LINE_MAX { fail .Invalid }
-    if q.resume_draft || q.draft_version != 0 || q.write || q.job != 0 || q.grant != 0 ||
+    if !q.subject_owner.is_empty() || q.resume_draft || q.draft_version != 0 || q.write || q.job != 0 || q.grant != 0 ||
         q.ttl != 0 || !q.body.is_empty() || !q.client.is_empty() || !q.agent.is_empty() ||
         !q.agents.is_empty() || !q.account.is_empty() || !q.claude_account.is_empty() ||
         !q.codex_account.is_empty() || !q.lease.is_empty() || !q.session.is_empty() ||

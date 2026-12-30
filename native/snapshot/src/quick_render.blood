@@ -71,7 +71,7 @@ priv fn quick_cli() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, st
     let result = render_local()
     let body = std.json.encode(result)
     if body.len() >= 4_194_304 { return 1 }
-    std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$body\n").view_of()) catch {
+    std.sys.Stdio.write_out_no_sigpipe("$body\n") catch {
         std.sys.IoError { .. } => return 1,
     }
     0

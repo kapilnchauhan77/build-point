@@ -140,6 +140,9 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) needs {
             if reading { body -= 37.0 }
         }
     }
+    let start = if !reading && body >= 128.0 { reply_start(s) } else { 0u64 }
+    let start_text = start != 0 && body >= 299.0 && !small
+    if start != 0 { body -= if start_text { 141.0 } else if small { 37.0 } else { 41.0 } }
     let returning = body >= 144.0 && return_available(s)
     if returning { body -= if small { 35.0 } else { 39.0 } }
     let recent: f32 = if !can_return_file(s) || body < 122.0 { 0.0 }
@@ -186,6 +189,14 @@ priv fn top(s: State, mut v: ui.View<Msg>, available: f32, hidden: bool) needs {
             else { icon(mut v, "copied", "check", 15.0, PRIMARY) }
             v.describe(0u8, "Copied")
             v.describe_live_polite()
+        }
+        if start != 0 {
+            let jump = Msg.ReplyStart { visit: current_visit(s), id: start }
+            if start_text {
+                command_button(mut v, "reply-start", "chevrons-up", "Start of reply", move jump, .Plain, .Hug, 32.0)
+            } else {
+                icon_button(mut v, "reply-start", "chevrons-up", "Start of reply", move jump, .Plain)
+            }
         }
         if reading {
             if available > 658.0 {

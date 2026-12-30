@@ -183,10 +183,13 @@ priv fn tasks(s: State, mut v: ui.View<Msg>, data: wire.Response, width: f32) {
                 }
             }
             if s.page == .Fleet {
-                let name = "${short(project_name(s, job.project), 20)}   /   ${short(thread_name(s, job.thread), 29)}"
                 if remote {
                     help(mut v, "thread", remote_job(data, job))
-                } else { nav(mut v, "thread", name, false, .Open { id: job.thread, project: job.project }) }
+                } else {
+                    let name = "${short(project_name(s, job.project), 20)}   /   ${short(task_thread_name(s, job), 48)}"
+                    let fit = fitted(mut v, name, width - 61.0, 13.0, ui.FACE_MEDIUM)
+                    nav(mut v, "thread", fit, false, .Open { id: job.thread, project: job.project })
+                }
             }
             if !job.error.is_empty() { label(mut v, "err", short(job.error, 65), 13.0, DANGER) }
         }

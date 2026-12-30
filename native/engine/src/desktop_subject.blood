@@ -1,0 +1,81 @@
+namespace point
+
+// The alias scopes a display preference. It never authorizes the caller.
+// Only the trusted local owner transport may opt in.
+priv fn subject_host(name: str) -> bool {
+    if name.is_empty() || name.len() > 63 || !std.text.is_ascii_alnum(name.byte(0)) { return false }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn has_subjects(db: u64) -> bool needs { Native } fails { Issue } {
+    scalar(db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='desktop_subjects'", [])? == "1"
+}
+
+// A title alone cannot distinguish "Codex 5" typed by the owner from an
+// automatic name. Only the explicit creation gesture can register a new ID.
+priv fn register_subject(db: u64, q: wire.Request, id: u64) needs { Native } fails { Issue } {
+    let prefix = if q.op == "agent_draft" {
+        if q.agents[0] == "claude" { "Claude " } else { "Codex " }
+    } else {
+        if q.op != "fork_draft" || q.agents.len() > 1 ||
+            (!q.agents.is_empty() && q.agents[0] != "claude" && q.agents[0] != "codex") { fail .Invalid }
+        "Side note "
+    }
+    let .Ok(suffix) = try std.text.strip_prefix(q.title, prefix) else { fail .Invalid }
+    let n = std.num.parse_u64(suffix) ?? 0
+    if n == 0 || suffix != "$n" { fail .Invalid }
+    apply(db, """
+        CREATE TABLE IF NOT EXISTS desktop_subjects(
+            thread INTEGER PRIMARY KEY REFERENCES threads,
+            owner TEXT NOT NULL, title TEXT NOT NULL,
+            project INTEGER NOT NULL REFERENCES projects,
+            path TEXT NOT NULL, device TEXT NOT NULL, inode TEXT NOT NULL, writable INTEGER NOT NULL,
+            line INTEGER REFERENCES lines, claude TEXT, codex TEXT
+        )
+        """, [])?
+    apply(db, """
+        INSERT INTO desktop_subjects(thread,owner,title,project,path,device,inode,writable)
+        SELECT t.id,?1,t.title,p.id,p.path,p.device,p.inode,p.writable
+        FROM threads t JOIN projects p ON p.id=t.project WHERE t.id=?2
+        """, [q.subject_owner.clone(), "$id"])?
+}
+
+// Called only for a new desktop owner receipt, in the post transaction.
+// Store a reference even if the first line is blank or unsafe. An edit,
+// another window's draft or a subsequent post cannot replace this line.
+priv fn confirm_subject(db: u64, q: wire.Request, agents: Vec<str>, line: u64) -> bool needs { Native } fails { Issue } {
+    if !has_subjects(db)? { return false }
+    apply(db, """
+        UPDATE desktop_subjects SET line=?1,
+            claude=CASE WHEN ?4='1' THEN ?5 ELSE COALESCE(
+                (SELECT account FROM thread_logins WHERE thread=?2 AND provider='claude'),'') END,
+            codex=CASE WHEN ?6='1' THEN ?7 ELSE COALESCE(
+                (SELECT account FROM thread_logins WHERE thread=?2 AND provider='codex'),'') END
+        WHERE thread=?2 AND project=?3 AND line IS NULL
+        """, ["$line", "${q.thread}", "${q.project}",
+            bit(agents.contains("claude")), agent_account(q, "claude"),
+            bit(agents.contains("codex")), agent_account(q, "codex")])?
+    Native.changed(db) == 1
+}
+
+// One indexed lookup per active thread, independent of its history length.
+// SQLite returns at most 128 characters. The wire helper also bounds bytes.
+priv const SUBJECT_CATALOG: str = """
+    SELECT t.id,t.project,t.title,t.updated,COALESCE((
+        SELECT substr(l.body,1,128) FROM desktop_subjects s
+        JOIN projects p ON p.id=s.project
+        JOIN posts r ON r.line=s.line AND r.thread=s.thread AND r.principal=0
+        JOIN lines l ON l.id=r.line AND l.thread=s.thread AND l.kind='user'
+        WHERE s.thread=t.id AND s.project=t.project AND s.owner=?1 AND s.title=t.title
+          AND s.path=p.path AND s.device=p.device AND s.inode=p.inode AND s.writable=p.writable
+          AND s.claude=COALESCE((SELECT account FROM thread_logins WHERE thread=t.id AND provider='claude'),'')
+          AND s.codex=COALESCE((SELECT account FROM thread_logins WHERE thread=t.id AND provider='codex'),'')
+          AND NOT EXISTS(SELECT 1 FROM grants WHERE thread=t.id AND revoked=0 AND expires>?2)
+    ),'')
+    FROM threads t WHERE t.id NOT IN (SELECT thread FROM archived_threads)
+    ORDER BY t.updated DESC,t.id DESC
+    """

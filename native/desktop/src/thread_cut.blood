@@ -37,11 +37,7 @@ priv fn delete_prompt_span(mut s: State, span: ui.FieldSelection) {
 }
 
 priv fn draft_first_line(value: str) -> str {
-    let end = std.text.floor_char_boundary(value, std.num.min(128u64, value.len()))
-    let sample = value[0..end]
-    let first = sample[0..line_end(sample, 0)].trim()
-    if !wire.valid_literal(first) { return "" }
-    short(first, 96)
+    wire.subject_line(value)
 }
 
 // Derive only a window-local hint. Keep thread identity and all invite,
