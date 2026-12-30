@@ -75,7 +75,27 @@ function controllers(read, esbuild) {
     "./desktop-panels": desktop,
     "./compact-web-state": media,
   }, window).desktopPanels.enabled;
-  return { ...media, ...desktop, project, binds };
+  const { clampRightSidebarPanelWidth, selectRightSidebarActivityBarWidth } =
+    load(read("components/right-sidebar/layout/right-sidebar-width.ts"));
+  // Compare docked and closed projections using Orca's own Tools clamp, before
+  // the workbench's inner padding. No simulated width for a floating drawer.
+  function workbench(width, layout) {
+    const left = layout.appRailWidth + (layout.sidebarOpen ? layout.sidebarWidth : 0);
+    if (!layout.rightSidebarOpen) return width - left;
+    const taken = left + selectRightSidebarActivityBarWidth(layout);
+    return width - taken - clampRightSidebarPanelWidth(layout.rightSidebarWidth, width, taken);
+  }
+  const shortcuts = (desktopPanels, state) => load(read("app-shell/app-commands/settings-sidebar-ipc-bridge.ts"), {
+    "../chrome/compact-web": { desktopPanels },
+    "@/store/index": { useAppStore: { getState: () => state } },
+    "@/store/slices/right-sidebar/right-sidebar-visibility": { canShowRightSidebarForView: () => true },
+    "@/components/app-rail/app-rail-navigation": { showWorkspaceListThen: () => false },
+    "@/lib/plugins/commands/plugin-command-replacements": { runBuiltInOrReplacement: (_, run) => run() },
+    "@/components/browser-pane/assemble-chrome/address-bar/focus-active-browser-address-bar": {
+      tryFocusActiveBrowserAddressBar: () => true,
+    },
+  });
+  return { ...media, ...desktop, project, binds, workbench, shortcuts };
 }
 
 export async function verifyCompactDesktop(directory, { staged = true } = {}) {
@@ -106,8 +126,9 @@ export async function verifyCompactDesktop(directory, { staged = true } = {}) {
   const saved = Object.freeze({
     showSidebar: true, showRightSidebarControls: true, sidebarOpen: true, savedSidebarOpen: true,
     rightSidebarOpen: true, sidebarWidth: 280, rightSidebarWidth: 350, rightSidebarTab: "ports",
-    appRailWidth: 40, stackedSidebarOpen: false, listHiddenByRailPage: false,
+    appRailWidth: 40, activityBarPosition: "side", stackedSidebarOpen: false, listHiddenByRailPage: false,
   });
+  desktop.reservePanels(saved.sidebarWidth, saved.rightSidebarWidth, 80);
   const drawn = (layout = saved) => api.project(layout, desktop.snapshot());
   const sides = layout => [layout.sidebarOpen, layout.rightSidebarOpen];
   assert.deepEqual(sides(drawn()), [false, false]);
@@ -129,27 +150,85 @@ export async function verifyCompactDesktop(directory, { staged = true } = {}) {
   assert.deepEqual(sides(drawn(hidden)), [false, true]);
   assert.deepEqual(sides(drawn({ ...hidden, showRightSidebarControls: false })), [false, false]);
 
+  const writes = [];
+  const commands = api.shortcuts(desktop, {
+    ...route,
+    toggleSidebar: () => writes.push("left"),
+    toggleRightSidebar: () => writes.push("right"),
+  });
+  // Resizing from a tile into a medium window keeps explicit opens. A
+  // second press closes it, giving all the workbench space back to the draft.
   tile.resize(941);
+  commands.toggleRightSidebarFromShortcut({ preferBrowserAddressBar: true });
+  assert.equal(desktop.snapshot(), "tools");
+  commands.toggleRightSidebarFromShortcut();
+  assert.equal(desktop.snapshot(), "closed");
+  assert.equal(api.workbench(941, saved), 320);
+  assert.equal(api.workbench(941, drawn()), 941);
+  commands.toggleLeftSidebarFromShortcut();
+  assert.equal(desktop.snapshot(), "navigation");
+  desktop.requestTools(route);
+  assert.deepEqual(sides(drawn(hidden)), [false, true]);
+  desktop.reservePanels(saved.sidebarWidth, saved.rightSidebarWidth, 80);
+  tile.resize(1229);
+  assert.equal(desktop.snapshot(), "tools");
+  assert.deepEqual(writes, []);
+  tile.resize(1230);
+  assert.equal(api.workbench(1230, drawn()), 520);
   assert.equal(drawn(), saved);
   assert.equal(drawn(hidden), hidden);
   assert.equal(desktop.reveal("tools"), false);
   assert.equal(desktop.toggle("navigation"), false);
+  commands.toggleLeftSidebarFromShortcut();
+  commands.toggleRightSidebarFromShortcut();
+  assert.deepEqual(writes, ["left", "right"]);
   tile.resize(545);
   assert.equal(desktop.snapshot(), "closed");
   assert(desktop.toggle("tools"));
-  tile.resize(941);
-  assert.deepEqual(states, ["navigation", "tools", "wide", "closed", "tools", "wide"]);
+  tile.resize(1230);
+  assert.deepEqual(states, [
+    "navigation", "tools", "closed", "navigation", "tools", "wide", "closed", "tools", "wide",
+  ]);
 
-  // A wider saved list can exhaust the same workbench at 941px. When a
-  // breakpoint changes, crossing the stale breakpoint must not close a drawer.
-  desktop.reserveList(500);
+  // A wider saved list can exhaust the same workbench at 1230px. Crossing
+  // the stale threshold in either direction must not close the active drawer.
+  desktop.reservePanels(500, 350, 80);
   assert.equal(desktop.snapshot(), "closed");
   assert(desktop.toggle("navigation"));
   tile.resize(860);
   assert.equal(desktop.snapshot(), "navigation");
   tile.resize(1050);
   assert.equal(desktop.snapshot(), "navigation");
+  tile.resize(1230);
+  assert.equal(desktop.snapshot(), "navigation");
   tile.resize(1440);
+  assert.equal(drawn(), saved);
+
+  // The list stays fixed. A saved wider Tools panel can trigger drawers,
+  // while moving a side activity rail to the top can make both fit again.
+  desktop.reservePanels(280, 220, 80);
+  tile.resize(1130);
+  assert.equal(desktop.snapshot(), "wide");
+  desktop.reservePanels(280, 260, 80);
+  assert.equal(desktop.snapshot(), "closed");
+  desktop.requestTools(route);
+  assert.equal(desktop.snapshot(), "tools");
+  desktop.reservePanels(280, 260, 40);
+  assert.equal(desktop.snapshot(), "wide");
+  desktop.reservePanels(280, 260, 80);
+  assert.equal(desktop.snapshot(), "closed");
+
+  // Keep the old narrow floor with both rails off. A 4000px preference
+  // must still leave a way to restore the resize handles on a large window.
+  desktop.reservePanels(220, 220, 0);
+  tile.resize(900);
+  assert.equal(desktop.snapshot(), "closed");
+  tile.resize(960);
+  assert.equal(desktop.snapshot(), "wide");
+  desktop.reservePanels(280, 4000, 80);
+  tile.resize(1279);
+  assert.equal(desktop.snapshot(), "closed");
+  tile.resize(1280);
   assert.equal(drawn(), saved);
   tile.resize(545);
   assert.equal(desktop.snapshot(), "closed");
@@ -162,7 +241,7 @@ export async function verifyCompactDesktop(directory, { staged = true } = {}) {
   phone.toggle("navigation");
   disabled.requestTools(route);
   assert.equal(disabled.toggle("tools"), false);
-  disabled.reserveList(500);
+  disabled.reservePanels(500, 4000, 80);
   assert.equal(phone.snapshot(), "navigation");
   assert.equal(disabled.snapshot(), "wide");
   tile.resize(941);

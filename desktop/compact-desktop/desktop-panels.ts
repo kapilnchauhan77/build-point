@@ -6,6 +6,9 @@ type Route = Pick<
   'activeView' | 'activeWorktreeId' | 'persistedUIReady' | 'rightSidebarRouteWorktreeId'
 >
 
+const READING_WIDTH = 520
+const LARGE_DESKTOP_WIDTH = 1280
+
 export function createDesktopPanels(
   panels: ReturnType<typeof createWebPanels>,
   media: ((query: string) => MediaQueryList) | null
@@ -13,12 +16,17 @@ export function createDesktopPanels(
   let limit = 0
   const snapshot = (): CompactWebPanel => (media ? panels.snapshot() : 'wide')
 
-  function reserveList(width: number): void {
+  function reservePanels(list: number, tools: number, rails: number): void {
     if (!media) {
       return
     }
-    // Stock clamps Tools to 220px. Keep two 40px rails and the workbench's 320px minimum.
-    const next = Math.max(280, Math.ceil(width)) + 220 + 80 + 320
+    // Keep the narrow layout's existing floor. At medium widths, budget for both
+    // saved panels, even when closed: showing a drawer must never move its breakpoint.
+    const floor = Math.max(280, Math.ceil(list)) + 220 + 80 + 320
+    const readable = Math.ceil(list + Math.max(220, tools) + rails + READING_WIDTH)
+    // A large saved Tools width can be up to 4000px. Restore the stock clamp
+    // and resize handles on large desktops so that width can still be adjusted.
+    const next = Math.max(floor, Math.min(readable, LARGE_DESKTOP_WIDTH) - 1)
     if (limit === next) {
       return
     }
@@ -48,6 +56,6 @@ export function createDesktopPanels(
     reveal('tools')
   }
 
-  reserveList(280)
-  return { enabled: Boolean(media), snapshot, reserveList, toggle, reveal, requestTools }
+  reservePanels(280, 280, 80)
+  return { enabled: Boolean(media), snapshot, reservePanels, toggle, reveal, requestTools }
 }

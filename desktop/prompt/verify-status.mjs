@@ -75,8 +75,15 @@ export async function checkPromptStatus({ read, require, chat, quotes }) {
     values['#shared/text/prompt-hidden-characters'] = load(
       'src/shared/text/prompt-hidden-characters.ts'
     )
+    const commands = 'src/shared/native-chat/input/commands/'
+    values['./native-chat-side-chat-quote-scan'] = load(
+      commands + 'native-chat-side-chat-quote-scan.ts'
+    )
+    values['#shared/native-chat/input/commands/native-chat-side-chat-command'] = load(
+      commands + 'native-chat-side-chat-command.ts'
+    )
     const { usePromptSelection } = load(quotes + 'use-prompt-selection.ts')
-    const { PromptStatusProvider, PromptStatus } = load(chat + 'composer/controls/PromptStatus.tsx')
+    const { promptFooter, PromptStatus } = load(chat + 'composer/controls/PromptStatus.tsx')
     win.buildPointRooms = {}
     let onSelect
     const input = {
@@ -91,6 +98,7 @@ export async function checkPromptStatus({ read, require, chat, quotes }) {
       draftScopeKey: 'chat-two',
       draft: input.value,
       agent: 'codex',
+      sideChat: true,
       onTextareaSelect() {},
       textareaRef: { current: input },
       imeEnterGesture: { isComposing: () => false },
@@ -100,10 +108,9 @@ export async function checkPromptStatus({ read, require, chat, quotes }) {
     function Test() {
       const { editorSelect, selectionWords } = usePromptSelection(props)
       onSelect = () => act(() => editorSelect(input))
-      return react.createElement(
-        PromptStatusProvider,
-        { scope: props.draftScopeKey, agent: props.agent, words: selectionWords },
-        react.createElement(PromptStatus, target)
+      return promptFooter(
+        { ...props, workspaceFooter: react.createElement(PromptStatus, target) },
+        selectionWords
       )
     }
     const view = render(react.createElement(Test))
@@ -112,6 +119,33 @@ export async function checkPromptStatus({ read, require, chat, quotes }) {
       return view.container.textContent
     }
     try {
+      assert.match(visible(), /Codex.*2.*Audit/)
+      // The same chat can offer /side for a whole session. Only a command
+      // that changes this draft's destination should hide the normal target.
+      for (const command of ['/side', '  /btw explain', '> quoted text\n\n/side explain']) {
+        props.draft = command
+        assert.equal(visible(), '', command)
+      }
+      for (const message of ['Mention /btw', '/sidebar', 'What does /side do?']) {
+        props.draft = message
+        assert.match(visible(), /Codex.*2.*Audit/)
+      }
+      props.sideChat = false
+      props.draft = '/btw handled by the current provider'
+      assert.match(visible(), /Codex.*2.*Audit/)
+      props.sideChat = true
+      props.draft = input.value
+      for (const [key, value] of [
+        ['disabled', true],
+        ['goalMode', { active: true }],
+        ['isDictating', true],
+        ['draft', '']
+      ]) {
+        const before = props[key]
+        props[key] = value
+        assert.equal(visible(), '', key)
+        props[key] = before
+      }
       assert.match(visible(), /Codex.*2.*Audit/)
       onSelect()
       assert.match(visible(), /2 words selected/)

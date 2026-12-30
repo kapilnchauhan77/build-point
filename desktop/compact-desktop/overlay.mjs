@@ -46,8 +46,8 @@ import { isWebClientLocation }`],
 
 export const isDesktopWindow = desktopPanels.enabled
 
-export function useDesktopPanelWidth(width: number): void {
-  useLayoutEffect(() => desktopPanels.reserveList(width), [width])
+export function useDesktopPanelWidths(list: number, tools: number, rails: number): void {
+  useLayoutEffect(() => desktopPanels.reservePanels(list, tools, rails), [list, tools, rails])
 }
 
 export function useDesktopPanel(): CompactWebPanel {
@@ -57,9 +57,12 @@ export function useDesktopPanel(): CompactWebPanel {
 export const closeWebPanel = web.close`],
   ]);
   edit(chrome + "use-app-chrome-layout.ts", [
-    ["import { useCompactWebViewport }", "import { useCompactWebViewport, useDesktopPanelWidth }"],
-    ["  const sidebarWidth = useAppStoreKey('sidebarWidth')", `  const sidebarWidth = useAppStoreKey('sidebarWidth')
-  useDesktopPanelWidth(sidebarWidth)`],
+    ["import { useCompactWebViewport }", `import { selectRightSidebarActivityBarWidth } from '@/components/right-sidebar/layout/right-sidebar-width'
+import { useCompactWebViewport, useDesktopPanelWidths }`],
+    ["  const appRailWidth = workspaceWindowMode ? 0 : rawAppRailWidth", `  const appRailWidth = workspaceWindowMode ? 0 : rawAppRailWidth
+  const toolsRailWidth = useAppStore(selectRightSidebarActivityBarWidth)
+  const toolsWidth = useAppStoreKey('rightSidebarWidth')
+  useDesktopPanelWidths(sidebarWidth, toolsWidth, appRailWidth + toolsRailWidth)`],
   ]);
   edit(chrome + "CompactWebToolbar.tsx", [
     ["import { closeWebPanel, toggleWebPanel }", `import { CompactDesktopTitlebar } from './CompactDesktopTitlebar'

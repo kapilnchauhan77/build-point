@@ -45,7 +45,15 @@ export function prepareCompactWeb({ edit, write, read }) {
     ["  const workspaceWindowMode = isSingleWorkspaceWindow()", "  const compact = useCompactWebViewport()\n  const workspaceWindowMode = isSingleWorkspaceWindow()"],
     ["  }, [sidebarOpen, rightSidebarOpen, appRailWidth])", "  }, [sidebarOpen, rightSidebarOpen, appRailWidth, compact])"],
     ["    leftTitlebarChromeLayout.isFloating,\n    sidebarOpen,", "    leftTitlebarChromeLayout.isFloating,\n    compact,\n    sidebarOpen,"],
-    ["  const effectiveCollapsedSidebarHeaderWidth = Math.max(", "  const effectiveCollapsedSidebarHeaderWidth = compact ? 0 : Math.max("],
+    [
+      `  const effectiveCollapsedSidebarHeaderWidth = Math.max(
+    0,
+    collapsedSidebarHeaderWidth - appRailWidth
+  )`,
+      `  const effectiveCollapsedSidebarHeaderWidth = compact
+    ? 0
+    : Math.max(0, collapsedSidebarHeaderWidth - appRailWidth)`,
+    ],
   ]);
   patch("components/tab-group/panel/TabGroupHeaderStrip.tsx", "useCompactWebViewport", [
     ["  const reserveRightTitlebarSpace = reserveClosedExplorerToggleSpace && !rightSidebarOpen", `  const compact = useCompactWebViewport()

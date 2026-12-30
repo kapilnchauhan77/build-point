@@ -1,4 +1,5 @@
 import { createContext, useContext, useMemo } from 'react'
+import { nativeChatSideChatCommandToken } from '#shared/native-chat/input/commands/native-chat-side-chat-command'
 import { stripHiddenPromptCharacters } from '#shared/text/prompt-hidden-characters'
 import type { Tab } from '#shared/workspace-layout/tab-groups/tab-types'
 import { openChatChoices } from '@/components/tab-bar/strip/open-chat-choices'
@@ -28,7 +29,14 @@ export function promptFooter(props: NativeChatComposerFieldProps, words?: number
   if (!workspaceFooter) {
     return null
   }
-  const hidden = disabled || sideChat || !draft || goalMode?.active || isDictating
+  // sideChat indicates that the composer can fork. Only a matching command
+  // redirects this draft, including when it follows a quoted passage.
+  const hidden =
+    disabled ||
+    !draft ||
+    goalMode?.active ||
+    isDictating ||
+    (sideChat && nativeChatSideChatCommandToken(draft) !== null)
   return (
     <PromptStatusProvider scope={draftScopeKey} agent={hidden ? undefined : agent} words={words}>
       {workspaceFooter}
