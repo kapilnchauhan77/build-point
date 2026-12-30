@@ -9,6 +9,7 @@ import { readBotHostListed, readBotHostState } from '@/lib/bot-catalog-snapshot'
 import { botRefKey } from '@/lib/bot-hosts'
 import { useAppStore } from '@/store'
 import { useAppStoreFieldsWhen } from '@/store/use-app-store-keys'
+import { useExistingGroup } from './use-existing-group'
 import { matchesReview, projectPair, undoPair } from './project-pair'
 
 function ready(): boolean {
@@ -46,6 +47,13 @@ export function useProjectPair(
   const pair = state && projectId ? projectPair(state, projectId, bots, ready()) : null
   const [picked, setPicked] = useState<Choice>()
   const stale = picked && picked.identity !== pair?.identity
+  const reviewed =
+    !stale &&
+    selected.length === 2 &&
+    pair?.members.every((bot) => selected.includes(botRefKey(bot)))
+      ? pair
+      : null
+  const existing = useExistingGroup(reviewed, ready)
   const changed = t('bots.groups.projectPairChanged', 'The pair changed. Check the members again.')
   function current(identity: string, visible: number): boolean {
     if (!projectId || !ready() || !readBotsEnabled()) {
@@ -107,6 +115,7 @@ export function useProjectPair(
     ) : null
   return {
     action,
+    existing,
     choose,
     detail,
     project: pair?.project,
@@ -114,7 +123,7 @@ export function useProjectPair(
       pair && picked && !stale && picked.keys.length === 2 && selected.length === 2
         ? t(
             'bots.groups.pairReplies',
-            '{{claude}} (Claude) replies by default. Use @everyone to ask {{codex}} (Codex) too.',
+            'In a new group, {{claude}} (Claude) replies by default. Use @everyone to ask {{codex}} (Codex) too.',
             { claude: pair.members[0].name, codex: pair.members[1].name }
           )
         : null,

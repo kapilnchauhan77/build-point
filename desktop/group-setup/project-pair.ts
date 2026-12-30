@@ -82,7 +82,7 @@ export function projectPair(
     !sources.size ||
     repos.length !== sources.size ||
     new Set(repos.map((repo) => repo.id)).size !== sources.size ||
-    !repos.every(local)
+    !repos.every((repo) => local(repo) && repo.hiddenAt == null && Boolean(repo.path?.trim()))
   ) {
     return null
   }
@@ -124,10 +124,12 @@ export function projectPair(
       bot.agent,
       bot.name,
       bot.permissionMode,
-      bot.launchRevision
+      bot.launchRevision,
+      bot.folder,
+      bot.chatAgent
     ])
   ])
-  return { identity, project: project.displayName, members }
+  return { identity, projectId, project: project.displayName, members }
 }
 
 export function matchesReview(

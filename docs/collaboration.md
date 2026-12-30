@@ -37,7 +37,13 @@ Files and browser tabs follow the workspace you selected. Starting with 0.7.1 th
 
 ## Share several agents
 
-Choose **Rooms → Set Up Multi-Agent Group…**. Pick a local project and use the Claude and Codex buttons to create the agents you want, or select existing bots. Review permissions and account choices in each form. Click **Choose members**. When there is one eligible local Claude and one eligible local Codex, **Select Claude + Codex** selects the pair. Check both names and permissions. Use **Undo pair** to change your selection. If you have several matching bots, pick the members individually. Give the group a name and click **Create**. Claude is the default responder for the shortcut. Address `@everyone` to ask both agents.
+Choose **Rooms → Set Up Multi-Agent Group…** and pick a local project. Use existing bots, or review the account, provider and permissions before creating each one. Each bot runs in its own folder on the host. The project gives it repository context. For a joint edit, name the exact checkout and agree on which files each agent will change.
+
+Click **Choose members**. If the project has one eligible local Claude and one eligible local Codex, use **Select Claude + Codex**. Check the names and permissions. Choose **Undo pair** to start over or select members individually.
+
+If the pair has one unambiguous local group, **Open existing group** shows its name and default responders. Check them before opening the original room. The match uses the bots’ current project assignments. Reopening a room leaves its history and permissions in place. To return to another discussion or choose among multiple matches, open **Bots**.
+
+To start a new group, give it a name and click **Create**. Claude is the default responder when you use the pair shortcut. Address `@everyone` to ask both agents.
 
 Open the group or a discussion within it and use **Share**. From the guest panel, select one or more agents before sending a request. Check the names next to the prompt. If a selected agent disappears or changes names, clear the selection and choose again before sending. Deselect all agents to post a note. Each agent has its own turn. Guests see explicitly public text as it becomes available and each published answer. Private work between tools stays with the host. A project chat always targets its own agent.
 

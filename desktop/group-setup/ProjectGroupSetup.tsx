@@ -116,8 +116,8 @@ function ChooseLocalBots({ onClose }: { onClose: () => void }) {
         <DialogHeader>
           <DialogTitle>Set up a multi-agent group</DialogTitle>
           <DialogDescription>
-            Use existing bots or add one at a time. Each new bot starts its agent on this computer
-            when you confirm Create. Check the provider and project first.
+            Each bot runs in its own folder on this computer. Check the provider, account and
+            project before you choose Create to start a new bot.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
@@ -195,7 +195,8 @@ function ChooseLocalBots({ onClose }: { onClose: () => void }) {
             ) : null}
           </div>
           <p className="text-xs text-muted-foreground">
-            Choose members and give the group a name. To invite people, use Share in the group.
+            Choose members to reopen a matching group or name a new one. Invite people separately
+            with Share.
           </p>
         </div>
         <DialogFooter>

@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 
 export function prepareGroupSetup({ edit, write }) {
   const renderer = 'src/renderer/src/';
-  for (const file of ['ProjectGroupMount.tsx', 'ProjectGroupSetup.tsx', 'project-pair.ts', 'use-project-pair.tsx']) {
+  for (const file of ['ProjectGroupMount.tsx', 'ProjectGroupSetup.tsx', 'project-pair.ts', 'use-project-pair.tsx',
+    'existing-group.ts', 'use-existing-group.tsx']) {
     write(renderer + 'components/bots/groups/' + file, readFileSync(new URL(file, import.meta.url), 'utf8'));
   }
   edit(renderer + 'components/bots/groups/BotGroupMembersDialog.tsx', [
@@ -17,9 +18,20 @@ import { missingText }`],
     setSelected
   )
   const filterRef = useRef`],
-    ['  const missing = needsLocal', '  const missing = pair.issue ?? (needsLocal'],
+    ['  const [saving, setSaving] = useState(false)', `  const [submitting, setSaving] = useState(false)
+  const saving = submitting || pair.existing.opening`],
+    ['        {saving\n          ? t(', '        {submitting\n          ? t('],
+    ['            data-bot-dialog-name=""', '            data-bot-dialog-name=""\n            disabled={pair.existing.opening}'],
+    ['<BotNameSuggestion suggestion={suggestion} onTake={setName} compact={!group} />',
+      `<BotNameSuggestion
+          suggestion={pair.existing.opening ? null : suggestion}
+          onTake={setName}
+          compact={!group}
+        />`],
+    ['  const missing = needsLocal', '  const memberIssue = needsLocal'],
     ['missingText(botGroupMissing(order.length, name, group !== undefined))',
-      'missingText(botGroupMissing(order.length, name, group !== undefined)))'],
+      `missingText(botGroupMissing(order.length, name, group !== undefined))
+  const missing = pair.issue ?? memberIssue`],
     ['    setSelected(on ?', '    pair.choose(on ?'],
     ['purpose={purposes.get(key) ?? null}', 'purpose={pair.detail(bot, purposes.get(key) ?? null)}'],
     ['    setSaving(true)', `    const issue = pair.validate(picked.length)
@@ -35,8 +47,11 @@ import { missingText }`],
             </Label>
             {pair.action(saving, query)}`],
     ['          {showFilter ? (', `          {pair.summary ? (
-            <p role="status" className="text-xs break-words text-muted-foreground">{pair.summary}</p>
+            <p role="status" className="text-xs break-words text-muted-foreground">
+              {pair.summary}
+            </p>
           ) : null}
+          {pair.existing.action(saving, onClose)}
           {showFilter ? (`],
   ]);
   edit('src/main/menu/register-app-menu.ts', [

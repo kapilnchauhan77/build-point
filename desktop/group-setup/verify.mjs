@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { matchesReview, projectPair, undoPair } from './project-pair.ts'
+import { verifyExistingGroup } from './verify-existing.mjs'
 import { prepareGroupSetup } from './overlay.mjs'
 
 const project = { id: 'forest', displayName: 'Forest', sourceRepoIds: ['repo'] }
@@ -24,6 +25,7 @@ const agent = (id, name, agent) => ({
   hostId: 'local',
   paused: false,
   folderWorkspaceId: 'folder-' + id,
+  folder: 'home-' + id,
   members: []
 })
 const a = agent('a', 'Wren', 'claude')
@@ -55,6 +57,8 @@ for (const changes of [
   { projectHostSetups: [{ ...setup, setupState: 'setting-up' }] },
   { repos: [] },
   { repos: [repo, repo] },
+  { repos: [{ ...repo, hiddenAt: 1 }] },
+  { repos: [{ ...repo, path: '' }] },
   { repos: [{ ...repo, connectionId: 'ssh' }] },
   { repos: [{ ...repo, executionHostId: 'runtime:x' }] },
   { settings: { botsEnabled: false } },
@@ -103,17 +107,20 @@ assert.deepEqual(undoPair(['local\0b', 'local\0a', 'local\0c'], ['local\0a']), [
   'local\0c'
 ])
 console.log('Passed local pair eligibility, identity changes and undo.')
+const fixture = await verifyExistingGroup({ read, bots, pair })
 
-// Optional in-memory renderer staging against the pinned source. Never start the desktop.
+// Compare the shipped picker with an overlay of the original .327 picker.
+// Without a production directory, exercise the same changes entirely in memory.
 if (process.argv[2]) {
-  const root = resolve(process.argv[2])
-  const { parse } = createRequire(resolve(root, 'package.json'))('@babel/parser')
+  const original = resolve(process.argv[2])
+  const root = process.argv[3] ? resolve(process.argv[3]) : original
+  const ts = createRequire(resolve(root, 'package.json'))('typescript-api')
   const files = new Map()
   prepareGroupSetup({
     write: (file, text) => files.set(file, text),
     edit(file, changes) {
       if (!file.endsWith('/BotGroupMembersDialog.tsx')) return
-      let source = readFileSync(resolve(root, file), 'utf8')
+      let source = readFileSync(resolve(original, file), 'utf8')
       for (const [find, replace] of changes) {
         assert.equal(
           source.split(find).length,
@@ -126,7 +133,16 @@ if (process.argv[2]) {
     }
   })
   for (const [file, source] of files) {
-    parse(source, { sourceType: 'module', sourceFilename: file, plugins: ['typescript', 'jsx'] })
+    if (process.argv[3]) {
+      assert.equal(readFileSync(resolve(root, file), 'utf8'), source, 'Different staged picker file ' + file)
+    }
+    const result = ts.transpileModule(source, {
+      fileName: file, reportDiagnostics: true,
+      compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX }
+    })
+    assert.deepEqual(result.diagnostics, [], file)
   }
-  console.log('Parsed the .327 member dialog and staged group setup files in memory.')
+  console.log('Verified the .327 member dialog and group setup files in memory.')
+  const { verifyGroupAction } = await import('./verify-group-action.mjs')
+  await verifyGroupAction(root, { ...fixture, state, bots, picked })
 }

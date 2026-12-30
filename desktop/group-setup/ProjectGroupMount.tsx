@@ -13,9 +13,13 @@ export function ProjectGroupMount(): React.JSX.Element | null {
   const profile = useAppStoreKey('activeOrcaProfileId')
   const [active, setActive] = useState<{ profile: typeof profile } | null>(null)
   useEffect(() => {
-    if (!window.buildPointRooms) return
+    if (!window.buildPointRooms) {
+      return
+    }
     const show = () => {
-      if (active) return
+      if (active) {
+        return
+      }
       if (document.querySelector('[role="dialog"][data-state="open"],[role="alertdialog"]')) {
         toast.info('Finish the open dialog before setting up a group.')
         return
