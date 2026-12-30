@@ -4,6 +4,10 @@ Build Point 0.7 runs alongside Orca, Kapil Code and Build Point Native. Look for
 
 The installer builds on x86-64 Linux. It can also install the same desktop payload on an Apple Silicon Mac over SSH. This is a local build for machines you control. The Mac signs its own copy with an ad hoc signature. A local signature does not provide Apple Developer ID verification or notarization. No system security settings need to change.
 
+## Bring your work over
+
+In 0.7.3, use **Settings → General → Import from Orca** to preview local projects, conversations, provider choices and preferences. Each selection gets its own profile. [Review the import steps and exclusions](import.md) before switching.
+
 ## Try a shared session
 
 1. Open a disposable project in **Build Point**. Start a local agent chat, send a short prompt and wait for the reply. Open a second thread in that project and give it a different message.

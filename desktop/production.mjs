@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { prepareCliBrand, prepareTerminalAlias } from "./cli-brand.mjs";
 import { prepareDesktopSkills } from "./skills/overlay.mjs";
+import { prepareOneTimeImport } from "./orca-import/overlay.mjs";
 import { prepareGroupSetup } from "./group-setup/overlay.mjs";
 import { prepareCodeDraft } from "./code-draft/overlay.mjs";
 import { prepareDraftNavigation } from "./prompt/overlay.mjs";
@@ -370,4 +371,5 @@ import { joinSharedRoom } from './share-room'`],
   prepareCodeDraft({ edit, read, write });
   prepareDraftNavigation({ edit, write });
   prepareGroupSetup({ edit, write });
+  prepareOneTimeImport({ edit, write });
 }

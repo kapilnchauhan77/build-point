@@ -233,6 +233,8 @@ const displayOnlyName =
   /(?:\/(?:window|tray|menu|push)\/|(?:bot-items-mail-text|bot-memory-journal|profile-cloud-callback-page|mobile-attention|bot-item-actor-name|connector-failure-copy|queued-message-edit|teammate-view-browser-host|local-connector-replies|slack-mirror-cloud|lark-host-service|telegram-reply-drain|bot-tool-oauth-sign-in)\.ts$)/;
 function editable({ file, p, node, context, raw }) {
   const value = node.text;
+  // The one-time importer names the source app. Never translate the data folder or source label.
+  if (file.includes("/build-point-import/") || /^Import from Orca(?:…)?$/.test(value)) return false;
   if (
     /\/(?:__fixtures__|bundled-skill-sources\.ts|cli\/skills\/|test-fixtures|fixture-data)|(?:^|[-.])fixture[s]?[.-]|-fixture\./.test(
       file,

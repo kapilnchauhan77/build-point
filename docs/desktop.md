@@ -21,6 +21,10 @@ node desktop/stage.mjs ../build-point-desktop ../orca
 
 The smoke command bundles the staged TypeScript store in memory and uses a temporary SQLite database populated with invented messages. It writes with the original decoder, reopens with Blood, restores a guest and pending work, finishes an operation and reopens in the original mode. It checks thread filtering, worker assignments, rejected rows, object isolation and same-sequence edits. Counters observe actual Wasm calls, so silent fallback on every row will fail the check. The command also checks launch settings with a synthetic environment. No Electron, live profiles, models, sockets or desktop packages are needed for this check.
 
+## Check the one-time importer
+
+The production stage also includes [Import from Orca](import.md). After installing its locked dependencies, run `node desktop/orca-import/verify.mjs /path/to/production/source` from this checkout. Use synthetic data for desktop UI checks. Never publish a real profile, transcript or preview.
+
 ## Launch the development app
 
 Follow the [desktop build prerequisites](https://github.com/kapilnchauhan77/orca/blob/aebefc7b95df37c9c22fa4e3618775224de6b0dc/.github/CONTRIBUTING.md#local-setup). The pinned checkout uses pnpm 12.18.0 and Bun 1.5.0. Native builds require Python 3, a C++ toolchain and your platform’s Electron prerequisites. The browser client build lets guests open a shared room.

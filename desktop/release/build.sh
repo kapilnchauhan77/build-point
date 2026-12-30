@@ -39,6 +39,7 @@ export TMPDIR="${BUILD_POINT_TOOL_TMP:-$TMPDIR}"
 echo 'Building workspace packages before checking CLI and worker handoff'
 timeout 440 pnpm build:packages
 timeout 75 node "$stage/project/desktop/dock/verify-renderer.mjs" "$stage/source"
+timeout 300 node "$stage/project/desktop/orca-import/verify.mjs" "$stage/source"
 timeout 390 node "$here/branding/apply.cjs"
 timeout 100 node "$stage/project/desktop/skills/verify.mjs" "$stage/source" --staged
 echo 'Checking the desktop, renderer and command line'
@@ -50,6 +51,7 @@ timeout 50 node config/scripts/cli-build/verify-cli-bin.mjs --fix-executable --f
 timeout 120 pnpm verify:built-skills-cli
 echo 'Building desktop, room web client and mobile web assets'
 timeout 1100 node config/scripts/development/launch/run-electron-vite-targets-in-parallel.mjs --serial
+timeout 160 node "$stage/project/desktop/orca-import/build-worker.mjs" "$stage/source"
 timeout 160 pnpm build:web-from-renderer:manifest
 timeout 610 pnpm build:mobile-web
 echo 'Building the matching remote workspace server for managed SSH hosts'

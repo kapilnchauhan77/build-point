@@ -7,7 +7,11 @@
 
 **Build Point** is a collaborative development desktop for Linux and Apple Silicon Macs. It combines the [Orca 1.4.327 desktop](https://github.com/stablyai/orca/tree/v1.4.327) with shared project threads, multi-agent groups and resumable work. The editor, browser, terminal, Git tools, worktrees and agent controls run in the same workspace.
 
-[Install or update](docs/install.md) · [Test a shared thread](docs/collaboration.md) · [Develop the desktop](docs/desktop.md) · [Contribute](CONTRIBUTING.md)
+[Install or update](docs/install.md) · [Import from Orca](docs/import.md) · [Test a shared thread](docs/collaboration.md) · [Develop the desktop](docs/desktop.md) · [Contribute](CONTRIBUTING.md)
+
+## Bring existing work over
+
+Open **Settings → General → Import from Orca** for a one-time preview. Projects use their existing folders. Open **Imported chats** in the new profile to search saved replies or start a new draft. [See what transfers](docs/import.md).
 
 ## Work together
 

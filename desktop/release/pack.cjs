@@ -29,6 +29,7 @@ const validate = [
   "out/main/orchestration-reader-entry.js",
   "out/main/daemon-entry.js",
   "out/main/bots-db-worker-entry.js",
+  "out/main/build-point-import-entry.js",
   "out/cli/index.js",
   "out/renderer/index.html",
   "out/renderer/.orca-web-client-files.json",
@@ -171,6 +172,9 @@ async function pack() {
     assert.ok(chunk && fs.statSync(path.join(renderer, chunk)).size > 0, "Missing workspace module " + name);
   }
   console.log("Verified", required.length, "workspace and collaboration modules in the packaged renderer");
+  assert.ok(cmd("build-point:profile-import", main) > 0);
+  assert.ok(cmd("build-point:profile-import", path.join(main, "../preload")) > 0);
+  assert.ok(cmd("Import from Orca", renderer) > 0);
   assert.ok(cmd("build-point:dock-pending", main) > 0);
   assert.ok(cmd("build-point:dock-pending", path.join(main, "../preload")) > 0);
   assert.ok(cmd("window.buildPointDock", renderer) > 0);
