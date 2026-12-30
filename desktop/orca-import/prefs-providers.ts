@@ -74,11 +74,8 @@ function selection(
 function chatPick(agent: TuiAgent, value: unknown) {
   const entry = fields(value)
   const active = selection(agent, entry, false)?.model
-  if (entry.model !== undefined && !active) {
-    return
-  }
-  // The last model is independent of the preferences a user saved on other
-  // models. Validate every effort against its own catalog before retaining it.
+  // Even a rejected active model can have valid sibling preferences. Keep
+  // each independently validated effort dormant until its model is selected.
   const saved = fields(entry.valuesByModel)
   const valuesByModel: Record<string, { effort: string }> = {}
   const models = new Set(Object.keys(saved).slice(0, 128))

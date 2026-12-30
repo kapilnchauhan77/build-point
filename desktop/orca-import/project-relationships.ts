@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { basename, isAbsolute, relative, sep } from 'node:path'
+import { parseExecutionHostId } from '#shared/execution-host/execution-host'
+import { getProjectIdentityKey } from '#shared/project/host-setup/project-host-setup-projection'
 import type { PersistedState } from '#shared/orca-profiles/persisted-state-types'
 import type { ProjectMember } from '#shared/project/project-config-types'
 import type { Project, ProjectHostSetup } from '#shared/project/project-types'
@@ -80,9 +82,39 @@ function readMember(row: Row, repos: Map<string, Repo>, blocked: string[]): Memb
   }
 }
 
-function sourceRepo(project: Row) {
-  const ids = project.sourceRepoIds
-  return project.isStandalone !== true && Array.isArray(ids) && ids.length === 1 ? key(ids[0]) : ''
+// Reproduce the stock identity before discarding upstream metadata.
+// A stale projection or malformed legacy icon cannot establish lineage.
+function matchesProjection(repo: Row, id: string, projectId: unknown) {
+  try {
+    return getProjectIdentityKey({ ...repo, id }) === projectId
+  } catch {
+    return false
+  }
+}
+
+// A missing or rejected local root must not look like a discarded remote.
+// Check the original ready projection without resolving remote filesystem paths.
+function remoteSource(repo: Row, setup: Row) {
+  const host = parseExecutionHostId(key(setup.hostId))
+  if (!host || host.kind === 'local' || host.id !== setup.hostId) {
+    return false
+  }
+  const connection = key(repo.connectionId).trim()
+  return (
+    (repo.executionHostId == null
+      ? host.kind === 'ssh' && host.targetId === connection
+      : repo.executionHostId === host.id) &&
+    (repo.connectionId == null ||
+      (!!connection && (host.kind !== 'ssh' || host.targetId === connection))) &&
+    (repo.hostId == null || repo.hostId === host.id) &&
+    (setup.executionHostId ?? null) === (repo.executionHostId ?? null) &&
+    (setup.connectionId ?? null) === (repo.connectionId ?? null) &&
+    setup.memberId == null &&
+    setup.setupState === 'ready' &&
+    !!key(repo.path) &&
+    setup.path === repo.path &&
+    setup.kind === repo.kind
+  )
 }
 
 function ready(setup: Row, root: string, kind: unknown, blocked: string[]) {
@@ -139,14 +171,46 @@ export function restoreProjectRelationships(
     }
   }
 
-  // Repo identity can change after dropping remotes. Match the single source
-  // repo to its new projection, never by URL, title or old project id alone.
+  // A .327 project may merge registrations across hosts. Only one original
+  // registration may survive locally, with every other owner proven remote.
   function anchorFor(row: Row) {
-    const old = sourceRepo(row)
+    if (!Array.isArray(row.sourceRepoIds)) {
+      return
+    }
+    const mixed = row.sourceRepoIds.length > 1
+    let old = ''
+    for (const raw of row.sourceRepoIds) {
+      const id = key(raw)
+      const original = sources.get(id)
+      if (
+        !original ||
+        owners.get(id) !== row ||
+        (mixed && !matchesProjection(original, id, row.id))
+      ) {
+        return
+      }
+      if (repos.has(id)) {
+        if (old) {
+          return
+        }
+        old = id
+        continue
+      }
+      const other = setupRepos.get(id)
+      if (
+        !other ||
+        other.id !== id ||
+        setupIds.get(id) !== other ||
+        other.projectId !== row.id ||
+        !remoteSource(original, other)
+      ) {
+        return
+      }
+    }
     const repo = repos.get(old)
     const setup = repo && projectedSetups.get(repo.id)
     const project = setup && projected.get(setup.projectId)
-    if (!repo || !setup || !project || owners.get(old) !== row) {
+    if (!repo || !setup || !project) {
       return
     }
     const source = setupRepos.get(old)
@@ -154,7 +218,7 @@ export function restoreProjectRelationships(
     if (localSlot !== source) {
       return
     }
-    if (source === undefined && !setupIds.has(old) && row.id === `repo:${old}`) {
+    if (!mixed && source === undefined && !setupIds.has(old) && row.id === `repo:${old}`) {
       return { project, repo }
     }
     if (

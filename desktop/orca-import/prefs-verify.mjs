@@ -33,7 +33,7 @@ function mapper(stage) {
 
 // Run the actual .327 settings normalization and chat launch selection in memory.
 // Keep this separate from the importer's stricter no-imports test above.
-function verifyFirstLoad(stage, settings) {
+function verifyFirstLoad(stage, settings, inactive) {
   const require = createRequire(join(stage, 'package.json'))
   const { outputFiles } = require('esbuild').buildSync({
     absWorkingDir: stage,
@@ -77,19 +77,35 @@ function verifyFirstLoad(stage, settings) {
     home
   )
   const api = mod.exports
-  const state = api.getDefaultPersistedState(home)
-  state.chatUiLaunchTipAudience = api.NEW_PROFILE_CHAT_UI_LAUNCH_TIP_AUDIENCE
-  Object.assign(state.settings, settings)
-  const saved = JSON.parse(JSON.stringify(state))
-  const terminal = api.prepareLoadedTerminalSettings(saved, () => {})
-  const profile = api.prepareLoadedProfileSettings(saved, terminal.defaults, () => {})
-  const normalized = api.normalizeLoadedGlobalSettings(saved, terminal, profile)
-  const cohort = new api.LoadedCohortMigrationOperations({ load: { requestSave() {} } })
-  const restored = cohort.carryChatUiChoices(
-    { ...saved, settings: normalized },
-    saved,
-    cohort.captureChatUiLaunchTipAudience(saved)
-  ).settings
+  function reload(settings) {
+    const state = api.getDefaultPersistedState(home)
+    state.chatUiLaunchTipAudience = api.NEW_PROFILE_CHAT_UI_LAUNCH_TIP_AUDIENCE
+    Object.assign(state.settings, settings)
+    const saved = JSON.parse(JSON.stringify(state))
+    const terminal = api.prepareLoadedTerminalSettings(saved, () => {})
+    const profile = api.prepareLoadedProfileSettings(saved, terminal.defaults, () => {})
+    const normalized = api.normalizeLoadedGlobalSettings(saved, terminal, profile)
+    const cohort = new api.LoadedCohortMigrationOperations({ load: { requestSave() {} } })
+    return cohort.carryChatUiChoices(
+      { ...saved, settings: normalized },
+      saved,
+      cohort.captureChatUiLaunchTipAudience(saved)
+    ).settings
+  }
+  const dormant = reload(inactive)
+  assert.deepEqual(dormant.nativeChatSessionOptions, inactive.nativeChatSessionOptions)
+  for (const [agent, model, effort] of [['codex', 'gpt-5.5', 'high'], ['claude', 'sonnet', 'medium']]) {
+    const seed = api.structuredLaunchSeedOptions(dormant, agent, 'chat')
+    assert.equal(seed?.model, undefined)
+    assert.equal(seed?.effort, undefined)
+    const options = api.applyNativeChatSessionOptionSettingsMutation(dormant.nativeChatSessionOptions, {
+      type: 'apply-picks', agent, picks: [{ modelId: model, optionId: 'model', value: model }]
+    })
+    const pick = api.interactiveChatPicks({ nativeChatSessionOptions: options }, agent)
+    assert.equal(pick.model, model)
+    assert.deepEqual(pick.valuesByModel[model], { effort })
+  }
+  const restored = reload(settings)
   assert.deepEqual(restored.agentLaunchChoices, settings.agentLaunchChoices)
   assert.deepEqual(restored.nativeChatSessionOptions, settings.nativeChatSessionOptions)
   assert.equal(api.structuredLaunchSeedOptions(restored, 'codex', 'chat').model, 'gpt-5.5')
@@ -172,7 +188,48 @@ function verifyIndependentChoices(stage, map) {
       }
     }
   })
-  verifyFirstLoad(stage, settings)
+  const inactive = map({
+    nativeChatSessionOptions: {
+      codex: {
+        model: '',
+        valuesByModel: { 'gpt-5.2-codex': { effort: 'medium' } },
+        interactive: {
+          model: '../retired',
+          valuesByModel: {
+            '../retired': { effort: 'low' },
+            'gpt-5.5': { effort: 'high', serviceTier: 'fast', token: 'EXCLUDE' },
+            'gpt-5.6-luna': { effort: 'ultra' },
+            'gpt-5.2-codex': { effort: '--help' },
+            ['__proto__']: { effort: 'low' }
+          }
+        }
+      },
+      claude: {
+        interactiveByAccount: {
+          system: {
+            model: null,
+            valuesByModel: {
+              sonnet: { effort: 'medium', fastMode: 'true' },
+              opus: { effort: 'max' },
+              fable: { effort: 'ultracode' }
+            }
+          },
+          'managed:EXCLUDE': { valuesByModel: { haiku: { effort: 'low' } } }
+        }
+      }
+    },
+    agentLaunchChoices: { codex: { model: '../retired', options: { effort: 'high' } } }
+  }).settings
+  assert.deepEqual(inactive, {
+    nativeChatSessionOptions: {
+      codex: {
+        valuesByModel: { 'gpt-5.2-codex': { effort: 'medium' } },
+        interactive: { valuesByModel: { 'gpt-5.5': { effort: 'high' } } }
+      },
+      claude: { interactiveByAccount: { system: { valuesByModel: { sonnet: { effort: 'medium' } } } } }
+    }
+  })
+  verifyFirstLoad(stage, settings, inactive)
   assert.deepEqual(
     map({
       agentLaunchChoices: {

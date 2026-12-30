@@ -152,6 +152,107 @@ export function verifyProjectRelationships(api, path) {
     assert.equal(setups[2].path, direct)
     assert.equal(setups[2].setupMethod, 'imported-existing-folder')
 
+    // Use the actual host projection. Orca can persist one project over
+    // several registrations, even when the local checkout was added last.
+    const upstream = { owner: 'old', repo: 'maple' }
+    const local = { ...repos[0], upstream }
+    const ssh = {
+      ...local,
+      id: 'EXCLUDE-ssh',
+      displayName: 'EXCLUDE',
+      path: direct,
+      connectionId: 'EXCLUDE host',
+      hookSettings: { setup: 'EXCLUDE' }
+    }
+    const runtime = {
+      ...ssh,
+      id: 'EXCLUDE-runtime',
+      executionHostId: 'runtime:EXCLUDE%3Atest',
+      connectionId: null
+    }
+    const crossHost = (sources) => {
+      const snapshot = api.mergeProjectHostSetupCompatibilityState(
+        { projects: [], projectHostSetups: [] },
+        sources
+      )
+      assert.equal(snapshot.projects.length, 1)
+      const shared = snapshot.projects[0]
+      assert.equal(shared.id, projectId)
+      assert.deepEqual(shared.sourceRepoIds, sources.map((r) => r.id))
+      return {
+        repos: [...sources, repos[1]],
+        projects: [
+          {
+            ...shared,
+            shortCode: 'map',
+            members: [
+              ...project.members,
+              { ...registered, id: 'ssh', repoId: ssh.id, displayName: 'EXCLUDE', sourcePath: direct },
+              { ...member, id: 'runtime', sourceHostId: runtime.executionHostId, displayName: 'EXCLUDE' }
+            ]
+          }
+        ],
+        projectHostSetups: [...snapshot.projectHostSetups, independent]
+      }
+    }
+    for (const sources of [
+      [ssh, local],
+      [local, { ...ssh, connectionId: null, executionHostId: 'ssh:EXCLUDE%20host' }],
+      [local, runtime],
+      [{ ...runtime, connectionId: 'EXCLUDE nested SSH' }, ssh, local]
+    ]) {
+      const accepted = read(crossHost(sources))
+      const row = accepted.derived
+      assert.equal(row.shortCode, 'MAP', 'Single local source in a mixed-host projection')
+      assert.equal(row.displayName, 'Maple')
+      assert.deepEqual(row.sourceRepoIds, [accepted.state.repos[0].id])
+      assert.equal(row.providerIdentity, undefined)
+      assert.equal(row.gitRemoteIdentity, undefined)
+      assert.deepEqual(row.members.map((m) => m.displayName), ['Maple', 'Extension', 'Design'])
+      assert.deepEqual(accepted.report.paths, [path, other, direct])
+      assert.equal(accepted.folderProject, row.id)
+      assert.equal(accepted.metadata.projectId, row.id)
+      assert.equal(accepted.metadata.projectHostSetupId, accepted.setups[0].id)
+      assert.equal(accepted.setups[2].memberId, row.members[2].id)
+      assert.ok(accepted.setups.every((s) => s.hostId === 'local'))
+    }
+
+    const pair = crossHost([local, ssh])
+    const [here, away] = pair.projectHostSetups
+    const [joined] = pair.projects
+    const second = { ...ssh, id: 'second-local', connectionId: null, displayName: 'Second local' }
+    for (const bad of [
+      crossHost([local, second]),
+      crossHost([ssh, second, local]),
+      { repos: [local, repos[1]] },
+      { repos: [...pair.repos, ssh] },
+      { repos: [local, { ...ssh, connectionId: null, displayName: 'Second local' }, repos[1]] },
+      { repos: [local, { ...ssh, connectionId: 'other' }, repos[1]] },
+      { repos: [local, { ...ssh, executionHostId: 'local' }, repos[1]] },
+      { repos: [local, { ...ssh, upstream: { ...upstream, repo: 'another' } }, repos[1]] },
+      { repos: [local, { ...ssh, upstream: { ...upstream, host: 4 } }, repos[1]] },
+      { repos: [local, { ...ssh, path: '', connectionId: null }, repos[1]] },
+      { projects: [{ ...joined, sourceRepoIds: ['primary', ssh.id, ssh.id] }] },
+      { projects: [joined, { ...joined, id: 'other', sourceRepoIds: [ssh.id] }] },
+      { projectHostSetups: [away] },
+      { projectHostSetups: [here] },
+      { projectHostSetups: [here, away, away] },
+      { projectHostSetups: [here, { ...away, hostId: 'local' }] },
+      { projectHostSetups: [here, { ...away, projectId: 'wrong' }] },
+      { projectHostSetups: [here, { ...away, setupState: 'error' }] },
+      { projectHostSetups: [here, { ...away, memberId: 'disk' }] },
+      { projectHostSetups: [here, { ...away, path: other }] },
+      { projectHostSetups: [{ ...here, path: other }, away] }
+    ]) {
+      const dropped = read({ ...pair, ...bad })
+      for (const project of dropped.state.projects) {
+        assert.equal(project.shortCode, undefined)
+        assert.equal(project.members, undefined)
+      }
+      assert.equal(dropped.folderProject, undefined)
+      assert.equal(dropped.metadata?.projectId, undefined)
+    }
+
     const legacy = read({ projects: [{ ...project, id: 'repo:primary' }], projectHostSetups: [] })
     assert.equal(legacy.derived.shortCode, 'MAP')
     const linked = read({
