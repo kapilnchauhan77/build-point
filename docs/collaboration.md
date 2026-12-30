@@ -15,6 +15,8 @@ Only send invitations privately. Anyone holding a contributor link can direct th
 
 ## Edit and preview changes
 
+On a completed native reply, open the code block menu and choose **Add code to draft**. Long prompts have start and end controls. When the workspace tab strip has enough room, its globe opens the embedded browser. The new-tab menu also offers the browser.
+
 Open **Files** in the shared panel. Choose a source file, edit it in the workspace and save with **Ctrl+S** or **⌘S**. Run your project’s development server in the workspace terminal. Click **Browser** and enter the URL the server printed. After another save, refresh the embedded page if the server lacks live reload. The shared panel can stay open while you work.
 
 Use **Wrap** for long lines in a guest reply. **Copy code** copies just the displayed block. If a separate guest window blocks clipboard writes, use the regular Copy shortcut on the selected text. Selecting text pauses visible updates so you can keep reading. Clear the selection or use **Jump to latest** to see new replies.
@@ -24,6 +26,8 @@ Starting with 0.7.2, a guest following a small active project thread can receive
 Files and browser tabs follow the workspace you selected. Starting with 0.7.1 the shared panel labels local and remote projects separately. Select an already connected workspace to use its files and browser. The browser needs support from that workspace’s host. An invitation shares the conversation. It does not synchronize two checkouts or give the guest a shell. To work on one tree, connect both workspaces to the same trusted development host with separately authorized SSH access. Agree on which files each person owns. For independent edits use separate worktrees and exchange Git commits. Check paths and the Git branch before saving.
 
 ## Share several agents
+
+In 0.7.3, choose **Rooms → Set Up Multi-Agent Group…**. Pick a local project and use the Claude and Codex buttons to create the agents you want, or select existing bots. Review permissions and account choices in each form. Open the group editor, choose the members, then share the group from its conversation.
 
 In **Bots**, set up the agents on the host and create a group. Open the group or a discussion within it and use **Share**. From the guest panel, select one or more agents before sending a request. Deselect all agents to post a note. Each agent has its own turn. Guests see explicitly public text as it becomes available and each published answer. Private work between tools stays with the host. A project chat always targets its own agent.
 

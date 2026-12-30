@@ -2,6 +2,10 @@
 import { readFileSync } from "node:fs";
 import { prepareCliBrand, prepareTerminalAlias } from "./cli-brand.mjs";
 import { prepareDesktopSkills } from "./skills/overlay.mjs";
+import { prepareGroupSetup } from "./group-setup/overlay.mjs";
+import { prepareCodeDraft } from "./code-draft/overlay.mjs";
+import { prepareDraftNavigation } from "./prompt/overlay.mjs";
+import { prepareCompactWeb } from "./compact-web/overlay.mjs";
 import { prepareWorkspacePanels } from "./workspace-panels/overlay.mjs";
 import { prepareLegacyApproval } from "./hooks/legacy-approval.mjs";
 import { prepareAgentDefaults } from "./hooks/agent-defaults.mjs";
@@ -362,4 +366,8 @@ import { joinSharedRoom } from './share-room'`],
   prepareLegacyApproval({ edit, read, write });
   prepareDesktopSkills({ edit, read, write });
   prepareWorkspacePanels({ edit, read, write });
+  prepareCompactWeb({ edit, read, write });
+  prepareCodeDraft({ edit, read, write });
+  prepareDraftNavigation({ edit, write });
+  prepareGroupSetup({ edit, write });
 }

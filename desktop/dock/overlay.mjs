@@ -46,11 +46,46 @@ import { AppShellLeftColumn }`],
     ["                    <SharedBotPendingPageHost />\n                  </div>",
       "                    <SharedBotPendingPageHost />\n                  </div>\n                  {window.buildPointDock && <ThreadDockMount />}"],
   ]);
-  // A terminal shortcut can open Files and leave a notice across the
-  // next chat's provider and Send controls. Keep it above the composer.
+  // Keep the terminal transcript and the composer readable when a shortcut opens Files.
+  copy(renderer + "lib/notifications/", "build-point-shortcut-hint.ts");
+  copy(renderer + "components/status-bar/", "ShortcutStatusSegment.tsx");
+  edit(renderer + "components/status-bar/StatusBarSurface.tsx", [
+    ["import { StatusBarUsageArea }", `import { ShortcutStatusSegment } from './ShortcutStatusSegment'
+import { StatusBarUsageArea }`],
+    ["      <StatusBarUsageArea view={controller} menu={controller} />", `      <ShortcutStatusSegment />
+      <StatusBarUsageArea view={controller} menu={controller} />`],
+  ]);
   edit(renderer + "lib/notifications/terminal-shortcut-capture-notification.tsx", [
     ["const NOTICE_DURATION_MS = 20_000", "const NOTICE_DURATION_MS = 6_000"],
-    ["  // Keep this longer-lived toast compact while showing shortcut and edit path.", "  // Keep the agent picker and Send button visible on smaller desktops."],
+    ["import { toast } from 'sonner'", `import { toast } from 'sonner'
+import { announceShortcutHint } from './build-point-shortcut-hint'`],
+    [`  // Keep this longer-lived toast compact while showing shortcut and edit path.
+  toast.message(
+    translate(
+      'auto.lib.terminal.shortcut.capture.notification.141ad6c004',
+      'Terminal shortcut handled'
+    ),`, `  const title = translate(
+    'auto.lib.terminal.shortcut.capture.notification.141ad6c004',
+    'Terminal shortcut handled'
+  )
+  const action = translate(
+    'auto.lib.terminal.shortcut.capture.notification.b0536028c9',
+    'Open Shortcuts'
+  )
+  if (announceShortcutHint({
+    title,
+    binding: description,
+    action,
+    open: openShortcutSettings,
+    duration: NOTICE_DURATION_MS
+  })) return
+  // A separate terminal window or a hidden status bar still needs feedback.
+  toast.message(
+    title,`],
+    [`        label: translate(
+          'auto.lib.terminal.shortcut.capture.notification.b0536028c9',
+          'Open Shortcuts'
+        ),`, "        label: action,"],
     ["      // Allow reading time for one-time shortcut rebinding without making the toast persistent.", `      id: 'build-point-shortcut-hint',
       position: 'top-center',
       style: { marginTop: 'var(--app-header-height, 36px)' },`],

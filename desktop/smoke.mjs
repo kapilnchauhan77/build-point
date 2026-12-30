@@ -521,6 +521,10 @@ if (app.buildPointProduction) {
   await verifyDesktopSkills(stage);
   const { verifyWorkspacePanels } = await import("./workspace-panels/verify.mjs");
   await verifyWorkspacePanels(stage);
+  const { verifyCompactWeb } = await import("./compact-web/verify.mjs");
+  await verifyCompactWeb(stage);
+  const { verifyCodeDraft } = await import("./code-draft/verify.mjs");
+  await verifyCodeDraft(stage);
   const { verifyTerminalConsent } = await import("./hooks/verify-consent.mjs");
   await verifyTerminalConsent(isolatedModule);
   verifyLockTemp();

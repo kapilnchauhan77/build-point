@@ -32,6 +32,10 @@ async function verifyShortcutNotice(stage) {
       loadChunkWithRetry: async () => ({ localizedKeybindingTitle: () => 'Show Explorer' })
     }
   })
+  const { registerShortcutHint } = load(
+    './build-point-shortcut-hint',
+    'renderer/src/lib/notifications/build-point-shortcut-hint.ts'
+  )
   const { showTerminalShortcutCaptureNotification: notify } = load(
     'shortcut',
     'renderer/src/lib/notifications/terminal-shortcut-capture-notification.tsx'
@@ -57,6 +61,27 @@ async function verifyShortcutNotice(stage) {
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(notices.length, 2)
   assert.ok(hint.id && hint.id === notices[1].id, 'Do not stack shortcut notices over the workspace')
+  const messages = []
+  const detachPrevious = registerShortcutHint(() => assert.fail('Unmounted bar received a hint'))
+  const detach = registerShortcutHint((message) => messages.push(message))
+  detachPrevious()
+  notify({ ...input, actionId: 'newTab' })
+  notify({ ...input, actionId: 'newTab' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(notices.length, 2, 'The status bar can show this shortcut without covering the terminal')
+  assert.equal(messages.length, 1)
+  assert.equal(messages[0].title, hint.title)
+  assert.equal(messages[0].action, hint.action.label)
+  assert.equal(messages[0].binding, hint.description)
+  assert.equal(messages[0].duration, hint.duration)
+  assert.deepEqual(opened, ['settings', 'terminal-shortcut-policy'])
+  messages[0].open()
+  assert.deepEqual(opened.slice(2), opened.slice(0, 2))
+  detach()
+  notify({ ...input, actionId: 'toggleTerminal' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(notices.length, 3)
+  assert.equal(messages.length, 1)
 }
 
 async function verify(stage, window) {

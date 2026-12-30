@@ -85,6 +85,10 @@ export async function verifyWorkspacePanels(directory, { staged = true } = {}) {
   assert.equal(app.getOptInOnlyExperimentVisibility(fresh).agentDashboard, true);
   assert.deepEqual(app.firstDesktopPanelSettings(false, true), {});
   assert.deepEqual(app.firstDesktopPanelSettings(true, false), {});
+  assert.deepEqual(app.desktopLayoutDefaults(false, true), {});
+  assert.deepEqual(app.desktopLayoutDefaults(true, false), {});
+  assert.deepEqual(app.desktopLayoutDefaults(false, false),
+    { sidebarWidth: 240, rightSidebarOpen: false, rightSidebarWidth: 280 });
   const upgraded = app.windowSettings(stock);
   assert.deepEqual(upgraded, { ...stock, workspaceBoardAvailable: true, skillsPageAvailable: true });
   assert.equal(app.shouldShowSkillsButton(upgraded), false);

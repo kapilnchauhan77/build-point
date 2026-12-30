@@ -45,6 +45,15 @@ export function desktopPanelUpdates(updates: Partial<GlobalSettings>): Partial<G
   return shown
 }
 
+
+// Set dimensions only on the desktop's first launch. A narrow laptop should
+// open with room to write, without erasing existing users' saved layouts.
+export function desktopLayoutDefaults(fileExisted: boolean, server: boolean | undefined) {
+  return fileExisted || server
+    ? {}
+    : { sidebarWidth: 240, rightSidebarOpen: false, rightSidebarWidth: 280 }
+}
+
 /** Only a first desktop launch gets a new shortcut. Customize owns it afterwards. */
 export function firstDesktopPanelSettings(
   fileExistedOnLoad: boolean,
@@ -81,8 +90,14 @@ import type { GlobalSettings }`],
 
   const load = "src/main/persistence/loading-store/profile-loading/loaded-cohort-migrations.ts";
   edit(load, [
-    ["import { randomUUID }", `import { firstDesktopPanelSettings } from '../${settings}'
+    ["import { randomUUID }", `import { desktopLayoutDefaults, firstDesktopPanelSettings } from '../${settings}'
 import { randomUUID }`],
+    ["ui: { ...state.ui, ...ONE_SHOT_MIGRATION_MARKERS.ui }",
+      `ui: {
+          ...state.ui,
+          ...ONE_SHOT_MIGRATION_MARKERS.ui,
+          ...desktopLayoutDefaults(fileExistedOnLoad, this.runtime.serverProfile)
+        }`],
     ["settings: { ...state.settings, ...ONE_SHOT_MIGRATION_MARKERS.settings },",
       `settings: {
           ...state.settings,
